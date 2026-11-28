@@ -13,6 +13,22 @@ data class Result<T>(
     val data: T? = null,
     val args: Array<out Any> = emptyArray(),
 ) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is Result<*>) return false
+
+        return errorCode == other.errorCode &&
+                data == other.data &&
+                args.contentEquals(other.args)
+    }
+
+    override fun hashCode(): Int {
+        var result = errorCode.hashCode()
+        result = 31 * result + data.hashCode()
+        result = 31 * result + args.contentHashCode()
+        return result
+    }
+
     companion object {
         fun <T> success(data: T? = null): Result<T> {
             return Result(
