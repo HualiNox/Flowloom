@@ -29,7 +29,7 @@ export const ZH_CN_MESSAGES = {
     unknownError: '登录失败，请稍后重试。',
   },
   setupHint: {
-    trigger: '首次启动如何获取初始密码？',
+    trigger: '第一次启动？',
     summary:
       '首次运行 Flowloom Core 时，系统会自动生成管理员账户，并将一次性初始密码写入宿主机的安全文件：',
     usernameLabel: '默认用户名：',

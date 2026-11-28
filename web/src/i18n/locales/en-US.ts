@@ -38,7 +38,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     unknownError: 'Sign-in failed. Please try again.',
   },
   setupHint: {
-    trigger: 'First-time launch? Locate your initial password',
+    trigger: 'First-time launch?',
     summary:
       'On first startup, Flowloom Core creates the administrator account and writes a generated password to disk:',
     usernameLabel: 'Default username:',
