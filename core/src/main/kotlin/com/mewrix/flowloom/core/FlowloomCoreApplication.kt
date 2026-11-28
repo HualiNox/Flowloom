@@ -11,9 +11,5 @@ import org.springframework.scheduling.annotation.EnableScheduling
 class FlowloomCoreApplication
 
 fun main(args: Array<String>) {
-    val launchOptions = LaunchOptions.parse(args)
-
-    runApplication<FlowloomCoreApplication>(*args) {
-        setDefaultProperties(launchOptions.toMap())
-    }
+    runApplication<FlowloomCoreApplication>(*args)
 }

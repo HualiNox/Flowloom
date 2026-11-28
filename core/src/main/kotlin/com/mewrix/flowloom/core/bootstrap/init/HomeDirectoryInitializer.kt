@@ -1,6 +1,6 @@
 package com.mewrix.flowloom.core.bootstrap.init
 
-import com.mewrix.flowloom.core.bootstrap.properties.LaunchOptionsProperties
+import com.mewrix.flowloom.core.storage.StorageProperties
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
@@ -22,7 +22,7 @@ import kotlin.io.path.isDirectory
  */
 @Component
 class HomeDirectoryInitializer(
-    launchOptionsProperties: LaunchOptionsProperties
+    storageProperties: StorageProperties
 ) {
     // 必须声明在 init 块之前，否则 init 里使用 log 时它还是 null
     private val log: Logger = LoggerFactory.getLogger(HomeDirectoryInitializer::class.java)
@@ -30,7 +30,7 @@ class HomeDirectoryInitializer(
     /**
      * home 目录的绝对路径
      */
-    val homeDir: Path = Path.of(launchOptionsProperties.home)
+    val homeDir: Path = Path.of(storageProperties.resolveHome())
         .toAbsolutePath()
         .normalize()
 
@@ -47,8 +47,8 @@ class HomeDirectoryInitializer(
             } catch (ex: IOException) {
                 throw IllegalStateException(
                     "Cannot create Flowloom home $homeDir (${ex.javaClass.simpleName}: ${ex.message}). " +
-                        "Make sure the parent directory exists and is writable, " +
-                        "or pass --flowloom.launch.home=<another directory>.",
+                            "Make sure the parent directory exists and is writable, " +
+                            "or pass --flowloom.launch.home=<another directory>.",
                     ex
                 )
             }
@@ -73,7 +73,7 @@ class HomeDirectoryInitializer(
         }
         check(missingPermissions.isEmpty()) {
             "Flowloom home $homeDir is missing permission(s): ${missingPermissions.joinToString()}. " +
-                "Fix the directory permissions or pass --flowloom.launch.home=<another directory>."
+                    "Fix the directory permissions or pass --flowloom.launch.home=<another directory>."
         }
 
         // 权限位检查发现不了只读文件系统等情况，所以再真正创建一个临时文件试一次
