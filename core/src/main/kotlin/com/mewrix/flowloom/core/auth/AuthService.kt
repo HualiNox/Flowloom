@@ -1,8 +1,8 @@
 package com.mewrix.flowloom.core.auth
 
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
-import com.mewrix.flowloom.core.bootstrap.BootstrapErrorCode
 import com.mewrix.flowloom.core.bootstrap.BootstrapService
+import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import com.mewrix.flowloom.core.user.UserService
@@ -14,7 +14,10 @@ class AuthService(
     private val sessionService: SessionService,
     private val bootstrapService: BootstrapService
 ) {
-    // 登录与两种凭据更新共用同一把锁，避免旧密码通过校验后签发新会话。
+    /**
+     * 登录、确认引导和凭据重置共用同一把锁，避免旧密码通过校验后签发新会话。
+     * 凭据始终只来自 admin.json，引导期间和引导完成后的登录没有区别。
+     */
     @Synchronized
     fun login(username: String, password: String, previousSessionId: String?): String? {
         if (!userService.authenticate(username, password)) {
@@ -24,24 +27,25 @@ class AuthService(
         return sessionService.createSession()
     }
 
+    /**
+     * 确认引导：重置管理员账号，并把引导期间的草稿写入文件。
+     * 成功后密码已变，所有会话失效，需用新凭据重新登录。
+     */
     @Synchronized
-    fun configureAdminAccount(request: ResetAdminAccountRequest): Result<Unit> {
-        // 请求可能在初始化完成前已通过过滤器，进入更新时需重新检查。
-        if (bootstrapService.isInitialized()) {
-            return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
-        }
-        val result = updateAdminCredentials(request)
+    fun confirmBootstrap(request: ResetAdminAccountRequest): Result<ConfirmBootstrapResponse> {
+        val result = bootstrapService.confirm(request)
         if (result.errorCode == CommonErrorCode.OK) {
-            bootstrapService.refreshInstanceState()
+            sessionService.removeAllSessions()
         }
         return result
     }
 
+    /**
+     * 引导完成后的管理员账号重置，成功后所有会话失效。
+     * 是否已完成引导由 BootstrapFilter 保证，这里不再检查。
+     */
     @Synchronized
-    fun resetAdminAccount(request: ResetAdminAccountRequest): Result<Unit> =
-        updateAdminCredentials(request)
-
-    private fun updateAdminCredentials(request: ResetAdminAccountRequest): Result<Unit> {
+    fun resetAdminAccount(request: ResetAdminAccountRequest): Result<Unit> {
         val result = userService.resetAdminAccount(request)
         if (result.errorCode == CommonErrorCode.OK) {
             sessionService.removeAllSessions()

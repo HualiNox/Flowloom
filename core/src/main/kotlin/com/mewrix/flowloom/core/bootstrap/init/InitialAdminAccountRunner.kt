@@ -1,29 +1,24 @@
 package com.mewrix.flowloom.core.bootstrap.init
 
-import com.mewrix.flowloom.core.bootstrap.BootstrapService
 import com.mewrix.flowloom.core.user.UserService
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
 import org.springframework.stereotype.Component
 
 /**
- * 在 Spring Boot 的启动回调中确保管理员账户存在。
+ * 在 Spring Boot 的启动回调中确保管理员账户存在。首次启动时会生成初始密码，
+ * 引导期间用它登录，并在向导的最后一步重置为自己的凭据。
  *
  * 只有这次启动新建了 admin 账户时，才会在终端打印提示：用户名，以及保存初始密码的文件路径。
  * 提示里不包含密码本身，避免密码进入日志。admin 账户已存在时什么都不打印。
  */
 @Component
 class InitialAdminAccountRunner(
-    private val userService: UserService,
-    private val bootstrapService: BootstrapService
+    private val userService: UserService
 ) : ApplicationRunner {
 
     override fun run(args: ApplicationArguments) {
-        val createdAccount = userService.createAdminAccountIfMissing()
-        bootstrapService.refreshInstanceState()
-        if (createdAccount == null) {
-            return
-        }
+        val createdAccount = userService.createAdminAccountIfMissing() ?: return
 
         val border = "*".repeat(80)
         println(

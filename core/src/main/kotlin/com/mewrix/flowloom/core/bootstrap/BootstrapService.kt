@@ -1,40 +1,257 @@
 package com.mewrix.flowloom.core.bootstrap
 
+import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
+import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.GetStatusResponse
+import com.mewrix.flowloom.core.bootstrap.dto.response.SetupStepStatus
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
-import com.mewrix.flowloom.core.bootstrap.instance.State
+import com.mewrix.flowloom.core.bootstrap.step.SetupStep
+import com.mewrix.flowloom.core.bootstrap.step.StepState
+import com.mewrix.flowloom.core.common.Result
+import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import com.mewrix.flowloom.core.user.UserService
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import tools.jackson.core.JacksonException
+import java.io.IOException
 
+/**
+ * 管理引导向导。
+ *
+ * 引导期间各步骤的数据只保存在内存草稿中，不写文件。最后一步是重置管理员账号，也就是 [confirm]：
+ * 校验通过后按顺序写入实例信息、各步骤的草稿，最后写入新的 admin.json，
+ * 其中的重置标记就是引导完成的标记。进程重启会丢弃未确认的草稿。
+ *
+ * 并发约定：[phase] 和 [drafts] 只在持有 [lock] 时读写；[snapshot] 是不可变对象，
+ * 每次状态变化后整体替换，所以读取（状态接口、过滤器）不需要加锁。
+ */
 @Service
 class BootstrapService(
     private val instanceService: InstanceService,
-    private val userService: UserService
+    private val userService: UserService,
+    registeredSteps: List<SetupStep<*>>
 ) {
+    companion object {
+        /** 写入 instance.json 失败时返回的 failedStep */
+        private const val INSTANCE_STEP_ID = "instance"
 
-    fun instanceStatus(): GetStatusResponse {
-        val setupState = refreshInstanceState()
-        return GetStatusResponse(
-            instanceId = instanceService.snapshot().instanceId,
-            instanceState = setupState.overallState(),
-            setupState = setupState
-        )
+        /** 写入 admin.json 失败时返回的 failedStep */
+        private const val ADMIN_STEP_ID = "admin"
+    }
+
+    private val log: Logger = LoggerFactory.getLogger(BootstrapService::class.java)
+
+    /** 按 [SetupStep.order] 排好序的草稿步骤，启动时检查 ID 不重复、依赖都排在前面 */
+    private val steps: List<SetupStep<*>> = registeredSteps.sortedBy { it.order }.also(::checkStepDefinitions)
+
+    private val lock = Any()
+
+    /** 各步骤已保存的草稿，key 是步骤 ID。只在持有 [lock] 时读写。 */
+    private val drafts = mutableMapOf<String, Any>()
+
+    /**
+     * 当前阶段，只在持有 [lock] 时读写。
+     * 启动时只读一次 admin.json 的重置标记：已重置为 INITIALIZED，否则为 EDITING。
+     * 此时 admin.json 可能还不存在（首次启动，由 InitialAdminAccountRunner 随后创建），按未重置处理。
+     */
+    private var phase: BootstrapPhase =
+        if (userService.adminCredentialsReset()) BootstrapPhase.INITIALIZED else BootstrapPhase.EDITING
+
+    /** 当前状态的快照，供无锁读取 */
+    @Volatile
+    private var snapshot: GetStatusResponse = buildSnapshot()
+
+    /** 返回内存中的状态快照，不读取文件 */
+    fun snapshot(): GetStatusResponse = snapshot
+
+    /** 引导是否已完成，基于内存快照，不读取文件，每个请求都会调用 */
+    fun isInitialized(): Boolean = snapshot.phase == BootstrapPhase.INITIALIZED
+
+    /**
+     * 写入或覆盖某个步骤的草稿，不写文件。已填写的步骤可以再次保存，相当于回退修改。
+     *
+     * 过滤器放行请求后，阶段仍可能被另一个请求改变（例如正在确认），
+     * 所以阶段和依赖在锁内检查，不能依赖过滤器的判断。
+     *
+     * @param prepare 校验请求并生成草稿，在锁内执行，保证校验和保存之间阶段不会变化
+     * @return 保存后的快照
+     */
+    fun <D : Any> saveDraft(step: SetupStep<D>, prepare: () -> Result<D>): Result<GetStatusResponse> {
+        require(step in steps) { "Setup step ${step.id} is not registered" }
+
+        synchronized(lock) {
+            when (phase) {
+                BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
+                BootstrapPhase.EDITING -> Unit
+            }
+
+            val missing = step.dependsOn.filterNot(drafts::containsKey)
+            if (missing.isNotEmpty()) {
+                return Result.error(BootstrapErrorCode.STEP_NOT_READY, missing.joinToString())
+            }
+
+            val prepared = prepare()
+            if (prepared.errorCode != CommonErrorCode.OK) {
+                return Result.error(prepared.errorCode, *prepared.args)
+            }
+
+            drafts[step.id] = checkNotNull(prepared.data) { "Setup step ${step.id} returned no draft" }
+            return Result.success(publishSnapshot())
+        }
     }
 
     /**
-     * 判断实例是否已初始化。
+     * 重置管理员账号并结束引导，是向导的最后一步。
      *
-     * @return [Boolean] 如果实例已初始化返回 true，否则返回 false。
+     * 1. 在锁内检查阶段和草稿是否齐全，并校验管理员请求（包括当前密码），然后切换到 CONFIRMING；
+     * 2. 在锁外依次写入实例信息、各步骤的草稿，最后写入 admin.json；
+     * 3. 全部成功后切换到 INITIALIZED 并清空草稿。
+     *
+     * 写文件放在锁外，是为了让状态接口读取快照时不被磁盘 IO 阻塞；
+     * CONFIRMING 阶段会拒绝其他修改和重复确认，所以不会有并发写入。
+     *
+     * 写入失败时回到编辑阶段并保留草稿，可以直接重试。admin.json 的重置标记最后写入，
+     * 在它写入前，已写入的其他文件不会被当作引导完成，下次确认时覆盖。
      */
-    fun isInitialized(): Boolean =
-        refreshInstanceState().overallState() == State.INITIALIZED
+    fun confirm(request: ResetAdminAccountRequest): Result<ConfirmBootstrapResponse> {
+        val (pending, newPasswordHash) = synchronized(lock) {
+            when (phase) {
+                BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
+                BootstrapPhase.EDITING -> Unit
+            }
 
-    /** 汇总各配置服务的状态，并同步实例文件中的整体状态。 */
-    @Synchronized
-    fun refreshInstanceState(): SetupState {
-        val adminAccount = if (userService.adminCredentialsReset()) State.INITIALIZED else State.UNINITIALIZED
-        val setupState = SetupState(adminAccount = adminAccount)
-        instanceService.updateInstanceState(setupState.overallState())
-        return setupState
+            val incomplete = steps.map { it.id }.filterNot(drafts::containsKey)
+            if (incomplete.isNotEmpty()) {
+                return Result.error(BootstrapErrorCode.BOOTSTRAP_INCOMPLETE, incomplete.joinToString())
+            }
+
+            val verified = userService.verifyAdminReset(request)
+            if (verified.errorCode != CommonErrorCode.OK) {
+                return Result.error(verified.errorCode, *verified.args)
+            }
+
+            // 在锁内把待写入的草稿取成列表，释放锁后只使用这份列表（草稿对象本身不会再被修改）
+            phase = BootstrapPhase.CONFIRMING
+            publishSnapshot()
+            steps.map { it.unchecked() to drafts.getValue(it.id) } to checkNotNull(verified.data)
+        }
+
+        val failedStep = try {
+            commitAll(pending, request.username, newPasswordHash)
+        } catch (ex: RuntimeException) {
+            // 非预期异常也要退出 CONFIRMING，否则之后所有修改都会被拒绝
+            reopenForEditing()
+            throw ex
+        }
+        if (failedStep != null) {
+            reopenForEditing()
+            return Result.error(
+                BootstrapErrorCode.CONFIRM_FAILED,
+                failedStep,
+                data = ConfirmBootstrapResponse(failedStep = failedStep)
+            )
+        }
+
+        synchronized(lock) {
+            phase = BootstrapPhase.INITIALIZED
+            drafts.clear()
+            publishSnapshot()
+        }
+        pending.forEach { (step, draft) -> step.afterConfirmed(draft) }
+
+        return Result.success(ConfirmBootstrapResponse(restartRequired = steps.any { it.requiresRestart }))
+    }
+
+    /**
+     * 按顺序写入：实例信息 → 各步骤草稿（按 order）→ 管理员账号。
+     * 遇到第一个失败就停止，后面的不再写。
+     *
+     * @return 写入失败的步骤 ID，全部成功时返回 null
+     */
+    private fun commitAll(
+        pending: List<Pair<SetupStep<Any>, Any>>,
+        adminUsername: String,
+        adminPasswordHash: String
+    ): String? {
+        if (!tryWrite(INSTANCE_STEP_ID) { instanceService.persist() }) {
+            return INSTANCE_STEP_ID
+        }
+        for ((step, draft) in pending) {
+            if (!tryWrite(step.id) { step.commit(draft) }) {
+                return step.id
+            }
+        }
+        // 最后写入，写入成功即代表引导完成
+        if (!tryWrite(ADMIN_STEP_ID) { userService.saveAdminAccount(adminUsername, adminPasswordHash) }) {
+            return ADMIN_STEP_ID
+        }
+        return null
+    }
+
+    /** 执行一次写入，I/O 和序列化失败只记录日志并返回 false，其他异常照常抛出 */
+    private fun tryWrite(stepId: String, write: () -> Unit): Boolean =
+        try {
+            write()
+            true
+        } catch (ex: IOException) {
+            log.error("Could not save bootstrap step $stepId", ex)
+            false
+        } catch (ex: JacksonException) {
+            log.error("Could not serialize bootstrap step $stepId", ex)
+            false
+        }
+
+    /** 确认失败后回到编辑阶段，草稿保留 */
+    private fun reopenForEditing() {
+        synchronized(lock) {
+            phase = BootstrapPhase.EDITING
+            publishSnapshot()
+        }
+    }
+
+    /** 根据当前阶段和草稿生成新快照并发布，必须在持有 [lock] 时调用 */
+    private fun publishSnapshot(): GetStatusResponse =
+        buildSnapshot().also { snapshot = it }
+
+    private fun buildSnapshot(): GetStatusResponse {
+        val editing = phase == BootstrapPhase.EDITING
+        val initialized = phase == BootstrapPhase.INITIALIZED
+
+        return GetStatusResponse(
+            instanceId = instanceService.snapshot().instanceId,
+            phase = phase,
+            canConfirm = editing && steps.all { it.id in drafts },
+            steps = steps.map { step ->
+                val draft = drafts[step.id]
+                SetupStepStatus(
+                    id = step.id,
+                    order = step.order,
+                    state = if (initialized || draft != null) StepState.COMPLETED else StepState.PENDING,
+                    editable = editing && step.dependsOn.all(drafts::containsKey),
+                    dependsOn = step.dependsOn,
+                    requiresRestart = step.requiresRestart,
+                    summary = draft?.let(step.unchecked()::summarize)
+                )
+            }
+        )
+    }
+}
+
+/** 草稿按步骤 ID 存放，取出时的类型由步骤自己保证。 */
+@Suppress("UNCHECKED_CAST")
+private fun SetupStep<*>.unchecked(): SetupStep<Any> = this as SetupStep<Any>
+
+/** 启动时检查步骤定义：ID 不能重复，依赖的步骤必须排在前面（也就不会有循环依赖） */
+private fun checkStepDefinitions(steps: List<SetupStep<*>>) {
+    val earlierSteps = mutableSetOf<String>()
+    for (step in steps) {
+        check(step.id !in earlierSteps) { "Duplicate setup step id: ${step.id}" }
+        check(step.dependsOn.all { it in earlierSteps }) {
+            "Setup step ${step.id} must be ordered after its dependencies ${step.dependsOn}"
+        }
+        earlierSteps += step.id
     }
 }
