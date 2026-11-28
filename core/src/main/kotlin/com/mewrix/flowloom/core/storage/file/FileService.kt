@@ -1,12 +1,14 @@
 package com.mewrix.flowloom.core.storage.file
 
-import com.mewrix.flowloom.core.bootstrap.init.HomeDirectoryInitializer
+import com.mewrix.flowloom.core.storage.StorageException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
+import tools.jackson.core.JacksonException
 import tools.jackson.core.type.TypeReference
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.module.kotlin.jacksonTypeRef
+import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -18,6 +20,10 @@ import kotlin.concurrent.withLock
 
 inline fun <reified T> FileService.loadFromJson(path: String): T? = loadFromJson(path, jacksonTypeRef<T>())
 
+/**
+ * 为本地文件持久化设施提供统一的文件读写、并发路径加锁、原子替换和权限控制能力。
+ * 底层 I/O 与序列化异常统一包装为 [StorageException]，避免向业务层扩散。
+ */
 @Service
 class FileService(
     homeDirectoryInitializer: HomeDirectoryInitializer,
@@ -25,18 +31,18 @@ class FileService(
 ) {
     private val log: Logger = LoggerFactory.getLogger(FileService::class.java)
     private val rootDir: Path = homeDirectoryInitializer.homeDir
+
     // 同一进程内按规范化后的目标路径协调读写和删除，锁的范围是单个文件。
     private val pathLocks = ConcurrentHashMap<Path, ReentrantLock>()
 
     /**
-     * 把相对于 home 的路径转成规范化的绝对路径。
-     * 检查只针对路径文本，不解析符号链接，调用方应传入受信任的内部路径。
+     * 返回相对于 home 的路径对应的规范化绝对路径文本（仅用于日志或提示，不向调用方暴露 Path）。
      */
-    fun getAbsolutePath(path: String): Path = resolveSafePath(path)
+    fun describeLocation(path: String): String = resolveSafePath(path).toString()
 
     /**
      * 读取 JSON 文件并反序列化为对象。
-     * 文件不存在时返回 null。
+     * 文件不存在时返回 null；读取或解析失败时抛出 [StorageException]。
      */
     fun <T> loadFromJson(path: String, typeRef: TypeReference<T>): T? {
         val target = resolveSafePath(path)
@@ -50,21 +56,61 @@ class FileService(
                 // 等待锁期间，另一个线程可能已删除文件。
                 return@withLock null
             }
-            Files.newBufferedReader(target, Charsets.UTF_8).use { reader ->
-                objectMapper.readValue(reader, typeRef)
+            try {
+                Files.newBufferedReader(target, Charsets.UTF_8).use { reader ->
+                    objectMapper.readValue(reader, typeRef)
+                }
+            } catch (ex: IOException) {
+                throw StorageException("Could not read JSON file: $target", ex)
+            } catch (ex: JacksonException) {
+                throw StorageException("Could not parse JSON file: $target", ex)
             }
         }
     }
 
     /**
      * 把对象序列化为 JSON 并写入文件，覆盖原有内容。
-     * 写入失败时不会删除原文件。
+     * 写入失败时不会删除原文件，并抛出 [StorageException]。
+     *
+     * @param ownerOnlyAccess 为 true 时，文件权限设为 600，所在目录（home 本身除外）设为 700
      */
-    fun <T> saveToJson(path: String, data: T) {
-        writeViaTempFile(resolveSafePath(path)) { tempFile ->
-            objectMapper
-                .writerWithDefaultPrettyPrinter()
-                .writeValue(tempFile.toFile(), data)
+    fun <T> saveToJson(path: String, data: T, ownerOnlyAccess: Boolean = false) {
+        val target = resolveSafePath(path)
+        try {
+            writeViaTempFile(target, restrictParentDirectory = ownerOnlyAccess) { tempFile ->
+                objectMapper
+                    .writerWithDefaultPrettyPrinter()
+                    .writeValue(tempFile.toFile(), data)
+                if (ownerOnlyAccess) {
+                    setOwnerOnlyPermissions(tempFile, isDirectory = false)
+                }
+            }
+        } catch (ex: IOException) {
+            throw StorageException("Could not write JSON file: $target", ex)
+        } catch (ex: JacksonException) {
+            throw StorageException("Could not serialize JSON file: $target", ex)
+        }
+    }
+
+    /**
+     * 读取 UTF-8 文本文件内容；文件不存在时返回 null，读取失败时抛出 [StorageException]。
+     */
+    fun loadText(path: String): String? {
+        val target = resolveSafePath(path)
+        if (!Files.exists(target)) {
+            return null
+        }
+
+        val lock = lockFor(target)
+        return lock.withLock {
+            if (!Files.exists(target)) {
+                return@withLock null
+            }
+            try {
+                Files.readString(target, Charsets.UTF_8)
+            } catch (ex: IOException) {
+                throw StorageException("Could not read text file: $target", ex)
+            }
         }
     }
 
@@ -75,11 +121,16 @@ class FileService(
      *                        只有当前系统用户能访问；Windows 等不支持 POSIX 权限的系统会跳过这一步
      */
     fun saveToText(path: String, content: String, ownerOnlyAccess: Boolean = false) {
-        writeViaTempFile(resolveSafePath(path), restrictParentDirectory = ownerOnlyAccess) { tempFile ->
-            Files.writeString(tempFile, content, Charsets.UTF_8)
-            if (ownerOnlyAccess) {
-                setOwnerOnlyPermissions(tempFile, isDirectory = false)
+        val target = resolveSafePath(path)
+        try {
+            writeViaTempFile(target, restrictParentDirectory = ownerOnlyAccess) { tempFile ->
+                Files.writeString(tempFile, content, Charsets.UTF_8)
+                if (ownerOnlyAccess) {
+                    setOwnerOnlyPermissions(tempFile, isDirectory = false)
+                }
             }
+        } catch (ex: IOException) {
+            throw StorageException("Could not write text file: $target", ex)
         }
     }
 
@@ -138,7 +189,7 @@ class FileService(
     }
 
     /**
-     * 删除文件或空目录。
+     * 删除文件或空目录。删除失败时抛出 [StorageException]。
      *
      * @param path 相对于 home 的路径
      * @return 文件存在并删除成功返回 true，否则返回 false
@@ -147,12 +198,17 @@ class FileService(
         val target = resolveSafePath(path)
         val lock = lockFor(target)
         return lock.withLock {
-            Files.deleteIfExists(target)
+            try {
+                Files.deleteIfExists(target)
+            } catch (ex: IOException) {
+                throw StorageException("Could not delete file: $target", ex)
+            }
         }
     }
 
     /**
      * 把相对于 home 的路径转成规范化的绝对路径。
+     * 检查只针对路径文本，不解析符号链接，调用方应传入受信任的内部路径。
      *
      * @param relativePath 相对于 home 的路径
      * @return 规范化的绝对路径

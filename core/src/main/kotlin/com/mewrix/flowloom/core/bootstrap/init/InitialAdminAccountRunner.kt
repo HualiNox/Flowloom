@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component
  * 在 Spring Boot 的启动回调中确保管理员账户存在。首次启动时会生成初始密码，
  * 引导期间用它登录，并在向导的最后一步重置为自己的凭据。
  *
- * 只有这次启动新建了 admin 账户时，才会在终端打印提示：用户名，以及保存初始密码的文件路径。
+ * 只有这次启动新建了 admin 账户时，才会在终端打印提示：用户名，以及保存初始密码的位置。
  * 提示里不包含密码本身，避免密码进入日志。admin 账户已存在时什么都不打印。
  */
 @Component
@@ -33,9 +33,9 @@ class InitialAdminAccountRunner(
 
                 Username: ${createdAccount.username}
 
-            The generated password is stored in this file (plain text):
+            The generated password is stored at (plain text):
 
-                ${createdAccount.passwordFile}
+                ${createdAccount.passwordLocation}
 
             $border
             $border

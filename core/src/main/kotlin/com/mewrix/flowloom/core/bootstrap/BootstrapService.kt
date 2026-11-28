@@ -9,18 +9,17 @@ import com.mewrix.flowloom.core.bootstrap.step.SetupStep
 import com.mewrix.flowloom.core.bootstrap.step.StepState
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
+import com.mewrix.flowloom.core.storage.StorageException
 import com.mewrix.flowloom.core.user.UserService
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
-import tools.jackson.core.JacksonException
-import java.io.IOException
 
 /**
  * 管理引导向导。
  *
- * 引导期间各步骤的数据只保存在内存草稿中，不写文件。最后一步是重置管理员账号，也就是 [confirm]：
- * 校验通过后按顺序写入实例信息、各步骤的草稿，最后写入新的 admin.json，
+ * 引导期间各步骤的数据只保存在内存草稿中，不持久化。最后一步是重置管理员账号，也就是 [confirm]：
+ * 校验通过后按顺序持久化实例信息、各步骤的草稿，最后更新管理员凭据，
  * 其中的重置标记就是引导完成的标记。进程重启会丢弃未确认的草稿。
  *
  * 并发约定：[phase] 和 [drafts] 只在持有 [lock] 时读写；[snapshot] 是不可变对象，
@@ -33,10 +32,10 @@ class BootstrapService(
     registeredSteps: List<SetupStep<*>>
 ) {
     companion object {
-        /** 写入 instance.json 失败时返回的 failedStep */
+        /** 持久化实例信息失败时返回的 failedStep */
         private const val INSTANCE_STEP_ID = "instance"
 
-        /** 写入 admin.json 失败时返回的 failedStep */
+        /** 持久化管理员账号失败时返回的 failedStep */
         private const val ADMIN_STEP_ID = "admin"
     }
 
@@ -52,8 +51,8 @@ class BootstrapService(
 
     /**
      * 当前阶段，只在持有 [lock] 时读写。
-     * 启动时只读一次 admin.json 的重置标记：已重置为 INITIALIZED，否则为 EDITING。
-     * 此时 admin.json 可能还不存在（首次启动，由 InitialAdminAccountRunner 随后创建），按未重置处理。
+     * 启动时只读一次管理员凭据的重置标记：已重置为 INITIALIZED，否则为 EDITING。
+     * 此时账户可能还不存在（首次启动，由 InitialAdminAccountRunner 随后创建），按未重置处理。
      */
     private var phase: BootstrapPhase =
         if (userService.adminCredentialsReset()) BootstrapPhase.INITIALIZED else BootstrapPhase.EDITING
@@ -62,14 +61,14 @@ class BootstrapService(
     @Volatile
     private var snapshot: GetStatusResponse = buildSnapshot()
 
-    /** 返回内存中的状态快照，不读取文件 */
+    /** 返回内存中的状态快照，不访问持久化存储 */
     fun snapshot(): GetStatusResponse = snapshot
 
-    /** 引导是否已完成，基于内存快照，不读取文件，每个请求都会调用 */
+    /** 引导是否已完成，基于内存快照，不访问持久化存储，每个请求都会调用 */
     fun isInitialized(): Boolean = snapshot.phase == BootstrapPhase.INITIALIZED
 
     /**
-     * 写入或覆盖某个步骤的草稿，不写文件。已填写的步骤可以再次保存，相当于回退修改。
+     * 写入或覆盖某个步骤的草稿，不持久化。已填写的步骤可以再次保存，相当于回退修改。
      *
      * 过滤器放行请求后，阶段仍可能被另一个请求改变（例如正在确认），
      * 所以阶段和依赖在锁内检查，不能依赖过滤器的判断。
@@ -106,14 +105,14 @@ class BootstrapService(
      * 重置管理员账号并结束引导，是向导的最后一步。
      *
      * 1. 在锁内检查阶段和草稿是否齐全，并校验管理员请求（包括当前密码），然后切换到 CONFIRMING；
-     * 2. 在锁外依次写入实例信息、各步骤的草稿，最后写入 admin.json；
+     * 2. 在锁外依次持久化实例信息、各步骤的草稿，最后持久化管理员凭据；
      * 3. 全部成功后切换到 INITIALIZED 并清空草稿。
      *
-     * 写文件放在锁外，是为了让状态接口读取快照时不被磁盘 IO 阻塞；
+     * 持久化放在锁外，是为了让状态接口读取快照时不被存储 I/O 阻塞；
      * CONFIRMING 阶段会拒绝其他修改和重复确认，所以不会有并发写入。
      *
-     * 写入失败时回到编辑阶段并保留草稿，可以直接重试。admin.json 的重置标记最后写入，
-     * 在它写入前，已写入的其他文件不会被当作引导完成，下次确认时覆盖。
+     * 持久化失败时回到编辑阶段并保留草稿，可以直接重试。管理员凭据的重置标记最后写入，
+     * 在它写入前，已写入的其他配置不会被当作引导完成，下次确认时覆盖。
      */
     fun confirm(request: ResetAdminAccountRequest): Result<ConfirmBootstrapResponse> {
         val (pending, newPasswordHash) = synchronized(lock) {
@@ -166,7 +165,7 @@ class BootstrapService(
     }
 
     /**
-     * 按顺序写入：实例信息 → 各步骤草稿（按 order）→ 管理员账号。
+     * 按顺序持久化：实例信息 → 各步骤草稿（按 order）→ 管理员账号。
      * 遇到第一个失败就停止，后面的不再写。
      *
      * @return 写入失败的步骤 ID，全部成功时返回 null
@@ -191,16 +190,13 @@ class BootstrapService(
         return null
     }
 
-    /** 执行一次写入，I/O 和序列化失败只记录日志并返回 false，其他异常照常抛出 */
+    /** 执行一次持久化操作，存储异常只记录日志并返回 false，其他异常照常抛出 */
     private fun tryWrite(stepId: String, write: () -> Unit): Boolean =
         try {
             write()
             true
-        } catch (ex: IOException) {
+        } catch (ex: StorageException) {
             log.error("Could not save bootstrap step $stepId", ex)
-            false
-        } catch (ex: JacksonException) {
-            log.error("Could not serialize bootstrap step $stepId", ex)
             false
         }
 

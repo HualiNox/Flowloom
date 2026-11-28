@@ -1,4 +1,4 @@
-package com.mewrix.flowloom.core.bootstrap.init
+package com.mewrix.flowloom.core.storage.file
 
 import com.mewrix.flowloom.core.storage.StorageProperties
 import org.slf4j.Logger
@@ -18,7 +18,7 @@ import kotlin.io.path.isDirectory
  * 3. 检查当前进程对 home 有读、写、进入权限，并实际创建一个临时文件验证能写入
  *
  * 任何一步失败都会抛出 IllegalStateException，应用启动终止，异常信息里写明原因和处理办法。
- * FileService 依赖本类，所以其他组件读写文件之前，这些检查一定已经完成。
+ * [FileService] 依赖本类，所以其他组件读写文件之前，这些检查一定已经完成。
  */
 @Component
 class HomeDirectoryInitializer(
