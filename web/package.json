@@ -1,0 +1,28 @@
+{
+  "name": "flowloom-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "preview": "vite preview",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.83.0",
+    "vue": "^3.5.46",
+    "vue-i18n": "^11.4.24",
+    "vue-router": "^5.5.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "@vue/tsconfig": "^0.9.1",
+    "prettier": "^3.10.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.0",
+    "vue-tsc": "^3.3.14"
+  }
+}

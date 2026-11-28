@@ -1,0 +1,123 @@
+/**
+ * 全局管理员会话与实例引导状态管理。
+ */
+
+import {computed, ref} from 'vue';
+import {
+  AUTH_ERROR_CODE,
+  login,
+  logout,
+  type LoginRequest,
+} from '@/api/auth/authApi';
+import {
+  BOOTSTRAP_PHASE,
+  getBootstrapStatus,
+  type BootstrapStatusResponse,
+} from '@/api/bootstrap/bootstrapApi';
+import {ApiRequestError} from '@/api/common/httpClient';
+
+const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
+const sessionChecked = ref<boolean>(false);
+const checkingSession = ref<boolean>(false);
+
+/** 合并路由守卫触发的并发初始会话探测请求。 */
+let pendingProbe: Promise<boolean> | null = null;
+
+/**
+ * 管理 Flowloom Core 的管理员登录会话及内存引导状态快照。
+ */
+export function useAuthSession() {
+  const isAuthenticated = computed(() => bootstrapStatus.value !== null);
+  const isInitialized = computed(
+    () => bootstrapStatus.value?.phase === BOOTSTRAP_PHASE.INITIALIZED,
+  );
+
+  /**
+   * 探测 `/api/v1/bootstrap/status` 以验证当前 Cookie 会话是否有效。
+   * 返回 true 表示已登录。
+   */
+  async function ensureSessionChecked(): Promise<boolean> {
+    if (sessionChecked.value) {
+      return isAuthenticated.value;
+    }
+
+    if (pendingProbe) {
+      return pendingProbe;
+    }
+
+    checkingSession.value = true;
+    pendingProbe = (async () => {
+      try {
+        bootstrapStatus.value = await getBootstrapStatus();
+        return true;
+      } catch (error) {
+        if (
+          error instanceof ApiRequestError &&
+          (error.status === 401 || error.code === AUTH_ERROR_CODE.UNAUTHORIZED)
+        ) {
+          bootstrapStatus.value = null;
+          return false;
+        }
+        // 首次探测若后端暂不可达，视为未登录以便落入登录页，避免阻塞渲染。
+        bootstrapStatus.value = null;
+        return false;
+      } finally {
+        sessionChecked.value = true;
+        checkingSession.value = false;
+        pendingProbe = null;
+      }
+    })();
+
+    return pendingProbe;
+  }
+
+  /**
+   * 刷新当前已登录会话的实例引导状态快照。
+   */
+  async function refreshStatus(): Promise<BootstrapStatusResponse> {
+    const status = await getBootstrapStatus();
+    bootstrapStatus.value = status;
+    sessionChecked.value = true;
+    return status;
+  }
+
+  /**
+   * 使用管理员凭据登录，并在成功后获取实例引导阶段。
+   */
+  async function signIn(
+    credentials: LoginRequest,
+  ): Promise<BootstrapStatusResponse> {
+    await login(credentials);
+    return refreshStatus();
+  }
+
+  /**
+   * 调用登出接口清除服务端会话 Cookie，并重置本地会话状态。
+   */
+  async function signOut(): Promise<void> {
+    try {
+      await logout();
+    } finally {
+      clearLocalSession();
+    }
+  }
+
+  /** 仅重置客户端本地会话状态，不发起网络请求（例如收到 401 时）。 */
+  function clearLocalSession(): void {
+    bootstrapStatus.value = null;
+    sessionChecked.value = true;
+  }
+
+  return {
+    bootstrapStatus: computed(() => bootstrapStatus.value),
+    isAuthenticated,
+    isInitialized,
+    sessionChecked: computed(() => sessionChecked.value),
+    checkingSession: computed(() => checkingSession.value),
+    ensureSessionChecked,
+    refreshStatus,
+    signIn,
+    signOut,
+    clearLocalSession,
+  };
+}

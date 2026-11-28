@@ -1,0 +1,113 @@
+/**
+ * Flowloom 设计令牌。
+ * 以黑白两色为主色调（支持浅色与深色极性切换），并为错误状态保留克制的语义强调色。
+ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* 表面与背景色 */
+  --fl-bg-canvas: #ffffff;
+  --fl-bg-surface: #ffffff;
+  --fl-bg-subtle: #fafafa;
+  --fl-bg-muted: #f4f4f5;
+  --fl-bg-hover: #f4f4f5;
+  --fl-bg-inverse: #09090b;
+  --fl-bg-inverse-hover: #27272a;
+  --fl-grid-dot: rgba(9, 9, 11, 0.08);
+
+  /* 前景与文本色 */
+  --fl-fg-primary: #09090b;
+  --fl-fg-secondary: #52525b;
+  --fl-fg-muted: #71717a;
+  --fl-fg-inverse: #ffffff;
+
+  /* 边框色 */
+  --fl-border-subtle: #e4e4e7;
+  --fl-border-default: #d4d4d8;
+  --fl-border-strong: #09090b;
+
+  /* 语义强调色（错误提示与信息提示） */
+  --fl-fg-error: #dc2626;
+  --fl-border-error: #dc2626;
+  --fl-alert-error-bg: #fef2f2;
+  --fl-alert-error-border: #fecaca;
+  --fl-alert-error-fg: #991b1b;
+  --fl-alert-info-bg: #fafafa;
+  --fl-alert-info-border: #d4d4d8;
+
+  /* 焦点环与阴影 */
+  --fl-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #09090b;
+  --fl-focus-ring-error: 0 0 0 2px #ffffff, 0 0 0 4px #dc2626;
+  --fl-shadow-card:
+    0 1px 2px rgba(9, 9, 11, 0.04), 0 12px 32px -12px rgba(9, 9, 11, 0.08);
+
+  /* 字体族 */
+  --fl-font-sans:
+    'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --fl-font-mono:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  /* 圆角 */
+  --fl-radius-sm: 6px;
+  --fl-radius-md: 8px;
+  --fl-radius-lg: 12px;
+  --fl-radius-full: 9999px;
+
+  /* 间距比例 */
+  --fl-space-1: 4px;
+  --fl-space-2: 8px;
+  --fl-space-3: 12px;
+  --fl-space-4: 16px;
+  --fl-space-5: 20px;
+  --fl-space-6: 24px;
+  --fl-space-8: 32px;
+  --fl-space-10: 40px;
+
+  /* 过渡动效 */
+  --fl-transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
+  --fl-transition-base: 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 表面与背景色 */
+  --fl-bg-canvas: #09090b;
+  --fl-bg-surface: #0e0e11;
+  --fl-bg-subtle: #141417;
+  --fl-bg-muted: #1c1c21;
+  --fl-bg-hover: #27272a;
+  --fl-bg-inverse: #ffffff;
+  --fl-bg-inverse-hover: #e4e4e7;
+  --fl-grid-dot: rgba(255, 255, 255, 0.08);
+
+  /* 前景与文本色 */
+  --fl-fg-primary: #fafafa;
+  --fl-fg-secondary: #a1a1aa;
+  --fl-fg-muted: #71717a;
+  --fl-fg-inverse: #09090b;
+
+  /* 边框色 */
+  --fl-border-subtle: #27272a;
+  --fl-border-default: #3f3f46;
+  --fl-border-strong: #fafafa;
+
+  /* 语义强调色（错误提示与信息提示） */
+  --fl-fg-error: #f87171;
+  --fl-border-error: #ef4444;
+  --fl-alert-error-bg: rgba(239, 68, 68, 0.12);
+  --fl-alert-error-border: rgba(248, 113, 113, 0.35);
+  --fl-alert-error-fg: #fca5a5;
+  --fl-alert-info-bg: #141417;
+  --fl-alert-info-border: #3f3f46;
+
+  /* 焦点环与阴影 */
+  --fl-focus-ring: 0 0 0 2px #09090b, 0 0 0 4px #fafafa;
+  --fl-focus-ring-error: 0 0 0 2px #09090b, 0 0 0 4px #ef4444;
+  --fl-shadow-card:
+    0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 40px -12px rgba(0, 0, 0, 0.7);
+}
