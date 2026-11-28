@@ -38,3 +38,16 @@ out/
 
 ### Kotlin ###
 .kotlin
+
+### Application configuration ###
+**/application*.yaml
+!**/application.yaml
+**/application*.yml
+!**/application.yml
+
+### Logs & crash dumps ###
+logs/
+*.log
+hs_err_pid*
+replay_pid*
+*.hprof
