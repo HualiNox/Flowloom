@@ -1,0 +1,37 @@
+package com.mewrix.flowloom.core.bootstrap.dto.request
+
+import com.mewrix.flowloom.core.database.DatabaseSslMode
+import com.mewrix.flowloom.core.database.DatabaseType
+
+/**
+ * 引导阶段提交的数据库连接配置请求。
+ * 重写 [toString] 以避免密码意外输出到日志中。
+ *
+ * @property type 数据库类型
+ * @property host 数据库主机名或 IP 地址
+ * @property port 数据库端口号；为 null 时使用所选数据库类型的默认端口
+ * @property database 目标数据库名称
+ * @property schema 目标 Schema 名称；为空或 null 时使用所选数据库类型的默认 Schema
+ * @property username 数据库登录用户名
+ * @property password 数据库登录明文密码
+ * @property sslMode SSL/TLS 连接模式；为 null 时默认使用 [DatabaseSslMode.PREFER]
+ */
+class DatabaseConfigRequest(
+    val type: DatabaseType,
+    val host: String,
+    val port: Int? = null,
+    val database: String,
+    val schema: String? = null,
+    val username: String,
+    val password: String,
+    val sslMode: DatabaseSslMode? = null
+) {
+    /**
+     * 返回脱敏后的请求描述，隐藏明文密码。
+     *
+     * @return 脱敏后的字符串表示
+     */
+    override fun toString(): String =
+        "DatabaseConfigRequest(type=$type, host=$host, port=$port, database=$database, " +
+                "schema=$schema, username=$username, password=***, sslMode=$sslMode)"
+}

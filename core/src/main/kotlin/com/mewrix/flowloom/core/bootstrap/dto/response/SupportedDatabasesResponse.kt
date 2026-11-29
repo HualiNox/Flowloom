@@ -1,0 +1,34 @@
+package com.mewrix.flowloom.core.bootstrap.dto.response
+
+import com.mewrix.flowloom.core.database.DatabaseSslMode
+import com.mewrix.flowloom.core.database.DatabaseType
+
+/**
+ * 引导阶段查询支持的数据库列表响应。
+ *
+ * @property databases 当前系统支持的数据库类型及其默认配置元数据列表
+ */
+data class SupportedDatabasesResponse(
+    val databases: List<SupportedDatabaseDescriptor>
+)
+
+/**
+ * 单个受支持数据库类型的元数据描述，供前端渲染表单与默认值。
+ *
+ * @property type 数据库类型枚举值
+ * @property displayName 展示名称
+ * @property defaultPort 默认端口号
+ * @property defaultSchema 默认 Schema 名称；不支持 Schema 时为 null
+ * @property supportsSchema 是否支持配置 Schema
+ * @property minimumMajorVersion 要求的最低主版本号
+ * @property sslModes 支持的 SSL/TLS 连接模式列表
+ */
+data class SupportedDatabaseDescriptor(
+    val type: DatabaseType,
+    val displayName: String,
+    val defaultPort: Int,
+    val defaultSchema: String?,
+    val supportsSchema: Boolean,
+    val minimumMajorVersion: Int,
+    val sslModes: List<DatabaseSslMode>
+)

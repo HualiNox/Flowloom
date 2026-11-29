@@ -37,6 +37,8 @@ class BootstrapFilter(
 
         /** 仅在引导未完成时开放的配置接口，引导完成后访问会返回 INSTANCE_ALREADY_INITIALIZED。 */
         private val BOOTSTRAP_ENDPOINTS = setOf(
+            "${HttpMethod.GET.name()} /api/v1/bootstrap/databases",
+            "${HttpMethod.PUT.name()} /api/v1/bootstrap/database",
             "${HttpMethod.POST.name()} /api/v1/bootstrap/confirm"
         )
     }

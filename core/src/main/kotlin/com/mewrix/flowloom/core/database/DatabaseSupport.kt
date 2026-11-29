@@ -6,9 +6,40 @@ import org.postgresql.ds.PGSimpleDataSource
 import javax.sql.DataSource
 
 /**
- * 内部使用的数据库方言、驱动 [DataSource] 构造与 Flyway 配置辅助工具。
+ * 内部使用的数据库参数校验、驱动 [DataSource] 构造与 Flyway 配置辅助工具。
  */
 internal object DatabaseSupport {
+    private val HOST_FORBIDDEN_CHAR_PATTERN = Regex("[\\s/?&#\\\\@\\p{Cntrl}]")
+    private val DATABASE_NAME_PATTERN = Regex("^[a-zA-Z0-9_.-]{1,63}$")
+    private val SCHEMA_NAME_PATTERN = Regex("^[a-zA-Z_][a-zA-Z0-9_$-]{0,62}$")
+
+    /**
+     * 校验主机地址格式是否合法，拒绝空白字符及常见 URL/参数分隔符。
+     *
+     * @param host 已去除首尾空白的主机名或 IP 地址
+     * @return 合法返回 true，否则返回 false
+     */
+    fun isValidHost(host: String): Boolean =
+        host.isNotEmpty() && !HOST_FORBIDDEN_CHAR_PATTERN.containsMatchIn(host)
+
+    /**
+     * 校验目标数据库名称格式是否合法。
+     *
+     * @param database 已去除首尾空白的数据库名称
+     * @return 合法返回 true，否则返回 false
+     */
+    fun isValidDatabaseName(database: String): Boolean =
+        DATABASE_NAME_PATTERN.matches(database)
+
+    /**
+     * 校验目标 Schema 名称格式是否合法。
+     *
+     * @param schema 已去除首尾空白的 Schema 名称
+     * @return 合法返回 true，否则返回 false
+     */
+    fun isValidSchemaName(schema: String): Boolean =
+        SCHEMA_NAME_PATTERN.matches(schema)
+
     /**
      * 使用驱动原生结构化 [DataSource]（如 [PGSimpleDataSource]）分项构建非池化数据源，
      * 避免拼接 JDBC URL 字符串带来的参数注入或特殊字符转义风险。
@@ -31,12 +62,12 @@ internal object DatabaseSupport {
         val username = spec.username.trim()
         val schema = spec.schema.trim()
 
-        require(host.isNotEmpty()) { "Database host must not be blank" }
+        require(isValidHost(host)) { "Invalid database host" }
         require(spec.port in 1..65535) { "Database port must be between 1 and 65535" }
-        require(database.isNotEmpty()) { "Database name must not be blank" }
+        require(isValidDatabaseName(database)) { "Invalid database name" }
         require(username.isNotEmpty()) { "Database username must not be blank" }
         if (includeCurrentSchema && spec.type.supportsSchema) {
-            require(schema.isNotEmpty()) { "Database schema must not be blank" }
+            require(isValidSchemaName(schema)) { "Invalid database schema name" }
         }
 
         return when (spec.type) {
