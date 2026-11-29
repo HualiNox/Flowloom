@@ -68,6 +68,19 @@ class BootstrapService(
     fun isInitialized(): Boolean = snapshot.phase == BootstrapPhase.INITIALIZED
 
     /**
+     * 读取指定步骤当前暂存在内存中的草稿（引导完成后会被清空）。
+     *
+     * @param step 目标引导步骤定义
+     * @return 当前草稿；尚未填写或已清空时返回 null
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <D : Any> getDraft(step: SetupStep<D>): D? =
+        synchronized(lock) {
+            require(step in steps) { "Setup step ${step.id} is not registered" }
+            drafts[step.id] as D?
+        }
+
+    /**
      * 写入或覆盖某个步骤的草稿，不持久化。已填写的步骤可以再次保存，相当于回退修改。
      *
      * 过滤器放行请求后，阶段仍可能被另一个请求改变（例如正在确认），

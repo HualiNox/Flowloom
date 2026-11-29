@@ -12,6 +12,7 @@ import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabasesRespons
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import com.mewrix.flowloom.core.common.service.I18nService
+import com.mewrix.flowloom.core.crypto.CryptoException
 import com.mewrix.flowloom.core.crypto.SecretChannelManager
 import com.mewrix.flowloom.core.crypto.SecretChannelSpec
 import com.mewrix.flowloom.core.database.DatabaseConnectionSpec
@@ -21,6 +22,9 @@ import com.mewrix.flowloom.core.database.DatabaseSslMode
 import com.mewrix.flowloom.core.database.DatabaseSupport
 import com.mewrix.flowloom.core.database.DatabaseType
 import org.springframework.stereotype.Service
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
  * 数据库引导业务服务，负责提供受支持的数据库目录、执行连接与迁移预检，
@@ -40,6 +44,13 @@ class DatabaseBootstrapService(
     private val secretChannelManager: SecretChannelManager,
     private val i18nService: I18nService
 ) {
+    companion object {
+        private const val PASSWORD_PLACEHOLDER_PREFIX = "__flowloom_saved_"
+        private const val PASSWORD_PLACEHOLDER_BYTES = 18
+    }
+
+    private val secureRandom = SecureRandom()
+
     /**
      * 获取当前系统支持的数据库类型列表及其默认元数据。
      *
@@ -63,7 +74,7 @@ class DatabaseBootstrapService(
 
     /**
      * 对数据库连接配置执行连通性、权限、空库检查与 Flyway 迁移预检。
-     * 参数格式非法时返回错误码；参数合法并完成探测后返回分阶段明细结果。
+     * 若请求传入的密码与当前引导草稿的占位密码匹配，则自动复用草稿中的已加密密码进行探测。
      *
      * @param request 前端提交的数据库连接配置
      * @return 探测结果封装；参数校验失败时携带 [DatabaseErrorCode.DATABASE_INVALID_CONFIG]
@@ -108,7 +119,8 @@ class DatabaseBootstrapService(
 
     /**
      * 校验数据库连接参数并执行连通性、权限、空库与迁移预检，全部通过后加密保存为引导草稿。
-     * 网络探测在 [BootstrapService] 锁外执行，避免阻塞引导状态快照读取。
+     * 网络探测在 [BootstrapService] 锁外执行，避免阻塞引导状态快照读取；
+     * 若提交密码与当前草稿占位密码匹配，则自动复用并重新加密保存。
      *
      * @param request 前端提交的数据库连接配置
      * @return 成功时返回最新引导状态快照；校验、探测失败或引导阶段冲突时返回对应错误码
@@ -136,6 +148,7 @@ class DatabaseBootstrapService(
             val encryptedPassword = secretChannelManager
                 .getChannel(SecretChannelSpec.DATABASE)
                 .encryptText(spec.password)
+            val placeholderPassword = generatePasswordPlaceholder()
 
             Result.success(
                 DatabaseDraft(
@@ -146,6 +159,7 @@ class DatabaseBootstrapService(
                     schema = spec.schema,
                     username = spec.username,
                     encryptedPassword = encryptedPassword,
+                    passwordPlaceholder = placeholderPassword,
                     sslMode = spec.sslMode,
                     createIfMissing = spec.createIfMissing
                 )
@@ -154,7 +168,8 @@ class DatabaseBootstrapService(
     }
 
     /**
-     * 校验并规范化数据库配置请求，为未填写的端口、Schema 和 SSL 模式填充默认值。
+     * 校验并规范化数据库配置请求，为未填写的端口、Schema 和 SSL 模式填充默认值；
+     * 若密码与当前草稿占位符一致，则解密草稿密文还原真实密码。
      *
      * @param request 原始数据库配置请求
      * @return 校验通过时返回规范化的 [DatabaseConnectionSpec]，否则返回 [DatabaseErrorCode.DATABASE_INVALID_CONFIG]
@@ -187,9 +202,11 @@ class DatabaseBootstrapService(
             return invalidConfig("username must not be blank")
         }
 
-        if (request.password.isEmpty()) {
-            return invalidConfig("password must not be empty")
+        val resolvedPassword = resolvePassword(request.password)
+        if (resolvedPassword.errorCode != CommonErrorCode.OK) {
+            return Result.error(resolvedPassword.errorCode, *resolvedPassword.args)
         }
+        val plainPassword = checkNotNull(resolvedPassword.data)
 
         val sslMode = request.sslMode ?: DatabaseSslMode.PREFER
         if (sslMode !in request.type.supportedSslModes) {
@@ -208,11 +225,63 @@ class DatabaseBootstrapService(
                 database = database,
                 schema = schema,
                 username = username,
-                password = request.password,
+                password = plainPassword,
                 sslMode = sslMode,
                 createIfMissing = request.createIfMissing
             )
         )
+    }
+
+    /**
+     * 解析请求提交的密码：若与当前草稿中的占位密码一致则解密草稿密文，否则按用户新输入的明文处理。
+     *
+     * @param rawPassword 请求提交的密码字符串
+     * @return 解析得到的明文密码结果
+     */
+    private fun resolvePassword(rawPassword: String): Result<String> {
+        if (rawPassword.isEmpty()) {
+            return invalidConfig("password must not be empty")
+        }
+
+        val draft = bootstrapService.getDraft(databaseSetupStep)
+        if (draft != null && isPlaceholderPassword(rawPassword, draft.passwordPlaceholder)) {
+            return try {
+                val plainPassword = secretChannelManager
+                    .getChannel(SecretChannelSpec.DATABASE)
+                    .decryptText(draft.encryptedPassword)
+                Result.success(plainPassword)
+            } catch (_: CryptoException) {
+                invalidConfig("saved database credentials could not be decrypted; please re-enter password")
+            }
+        }
+
+        return Result.success(rawPassword)
+    }
+
+    /**
+     * 以常量时间比对请求密码是否等于当前草稿的占位密码。
+     *
+     * @param candidate 请求传入的密码
+     * @param expected 草稿保存的占位密码
+     * @return 匹配返回 true，否则返回 false
+     */
+    private fun isPlaceholderPassword(candidate: String, expected: String): Boolean =
+        MessageDigest.isEqual(
+            candidate.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8)
+        )
+
+    /**
+     * 生成高熵随机占位密码，避免暴露真实密码及长度，同时降低与用户输入碰撞的概率。
+     *
+     * @return 随机占位密码字符串
+     */
+    private fun generatePasswordPlaceholder(): String {
+        val randomBytes = ByteArray(PASSWORD_PLACEHOLDER_BYTES)
+        secureRandom.nextBytes(randomBytes)
+        return PASSWORD_PLACEHOLDER_PREFIX + Base64.getUrlEncoder()
+            .withoutPadding()
+            .encodeToString(randomBytes)
     }
 
     /**
@@ -221,6 +290,6 @@ class DatabaseBootstrapService(
      * @param reason 具体字段错误原因
      * @return 携带 [DatabaseErrorCode.DATABASE_INVALID_CONFIG] 的错误结果
      */
-    private fun invalidConfig(reason: String): Result<DatabaseConnectionSpec> =
+    private fun <T> invalidConfig(reason: String): Result<T> =
         Result.error(DatabaseErrorCode.DATABASE_INVALID_CONFIG, reason)
 }
