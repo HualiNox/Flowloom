@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /**
- * 实例首次引导 — 任务流路由视图。
+ * 实例首次引导与升级补齐路由视图。
  * 按顺序编排各个配置选项卡：当前配置的步骤默认展开，完成后自动收起并展开下一步；
- * 全部前置步骤就绪后开放管理员凭据重置与最终确认步骤。
+ * 处于 EDITING 阶段且全部前置步骤就绪后开放管理员凭据重置与最终确认步骤，
+ * 处于 UPGRADING 阶段时隐藏管理员重置步骤，补齐缺失配置后由后端自动恢复至 INITIALIZED。
  */
 
 import {
@@ -18,18 +19,24 @@ import {useRouter} from 'vue-router';
 import {AUTH_ERROR_CODE} from '@/api/auth/authApi';
 import {
   BOOTSTRAP_ERROR_CODE,
+  BOOTSTRAP_PHASE,
   BOOTSTRAP_STEP_ID,
   confirmBootstrap,
   getSupportedDatabases,
   saveDatabaseDraft,
+  saveInstanceDraft,
   STEP_STATE,
   testDatabaseConnection,
+  testInstanceUrl,
   type AdminAccountRequest,
   type BootstrapStatusResponse,
   type ConfirmBootstrapResponse,
   type DatabaseConfigRequest,
   type DatabaseDraftSummary,
   type DatabaseTestResponse,
+  type InstanceConfigRequest,
+  type InstanceDraftSummary,
+  type InstanceTestResponse,
   type SetupStepStatus,
   type SupportedDatabaseDescriptor,
 } from '@/api/bootstrap/bootstrapApi';
@@ -41,6 +48,8 @@ import AdminConfirmForm from '@/components/bootstrap/AdminConfirmForm.vue';
 import BootstrapStepCard from '@/components/bootstrap/BootstrapStepCard.vue';
 import DatabaseConfigForm from '@/components/bootstrap/DatabaseConfigForm.vue';
 import DatabaseTestResult from '@/components/bootstrap/DatabaseTestResult.vue';
+import InstanceConfigForm from '@/components/bootstrap/InstanceConfigForm.vue';
+import InstanceTestResult from '@/components/bootstrap/InstanceTestResult.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import AuthLayout from '@/layouts/AuthLayout.vue';
 import {ROUTE_NAMES} from '@/router/routes';
@@ -49,6 +58,7 @@ const {t} = useI18n();
 const router = useRouter();
 const {
   bootstrapStatus,
+  isUpgrading,
   applyBootstrapStatus,
   refreshStatus,
   signOut,
@@ -64,6 +74,11 @@ const savingDatabase = ref<boolean>(false);
 const databaseError = ref<string | null>(null);
 const databaseTestResult = ref<DatabaseTestResponse | null>(null);
 
+const testingInstance = ref<boolean>(false);
+const savingInstance = ref<boolean>(false);
+const instanceError = ref<string | null>(null);
+const instanceTestResult = ref<InstanceTestResponse | null>(null);
+
 const confirming = ref<boolean>(false);
 const confirmError = ref<string | null>(null);
 const confirmResult = ref<ConfirmBootstrapResponse | null>(null);
@@ -73,7 +88,7 @@ const loggingOut = ref<boolean>(false);
 /** 根据当前引导状态计算下一个应当展开的步骤 ID。 */
 function resolveNextActiveStepId(
   status: BootstrapStatusResponse | null,
-): string {
+): string | null {
   if (!status) {
     return BOOTSTRAP_STEP_ID.DATABASE;
   }
@@ -84,6 +99,9 @@ function resolveNextActiveStepId(
   if (nextPending) {
     return nextPending.id;
   }
+  if (status.phase === BOOTSTRAP_PHASE.UPGRADING) {
+    return null;
+  }
   return BOOTSTRAP_STEP_ID.CONFIRM;
 }
 
@@ -92,7 +110,12 @@ const activeStepId = ref<string | null>(
 );
 
 const isBusy = computed<boolean>(
-  () => testingDatabase.value || savingDatabase.value || confirming.value,
+  () =>
+    testingDatabase.value ||
+    savingDatabase.value ||
+    testingInstance.value ||
+    savingInstance.value ||
+    confirming.value,
 );
 
 const databaseStep = computed<SetupStepStatus | undefined>(() =>
@@ -127,6 +150,32 @@ const databaseSummaryText = computed<string | null>(() => {
   return `${displayName} · ${summary.host}:${summary.port} / ${summary.database}`;
 });
 
+const instanceStep = computed<SetupStepStatus | undefined>(() =>
+  bootstrapStatus.value?.steps.find(
+    (step) => step.id === BOOTSTRAP_STEP_ID.INSTANCE,
+  ),
+);
+
+const isInstanceCompleted = computed<boolean>(
+  () => instanceStep.value?.state === STEP_STATE.COMPLETED,
+);
+
+const isInstanceEditable = computed<boolean>(
+  () => instanceStep.value?.editable ?? true,
+);
+
+const instanceSummary = computed<InstanceDraftSummary | null>(() => {
+  const summary = instanceStep.value?.summary;
+  if (!summary || typeof summary !== 'object') {
+    return null;
+  }
+  return summary as InstanceDraftSummary;
+});
+
+const instanceSummaryText = computed<string | null>(
+  () => instanceSummary.value?.url ?? null,
+);
+
 const canConfirm = computed<boolean>(
   () => bootstrapStatus.value?.canConfirm ?? false,
 );
@@ -141,6 +190,11 @@ function toggleStep(stepId: string, disabled: boolean): void {
 function clearDatabaseFeedback(): void {
   databaseError.value = null;
   databaseTestResult.value = null;
+}
+
+function clearInstanceFeedback(): void {
+  instanceError.value = null;
+  instanceTestResult.value = null;
 }
 
 function clearConfirmError(): void {
@@ -230,7 +284,7 @@ async function handleDatabaseTest(
   }
 }
 
-/** 保存数据库配置草稿；成功后收起当前选项卡并自动展开下一步。 */
+/** 保存数据库配置；若升级补齐完成并进入 INITIALIZED，则自动返回会话主视图。 */
 async function handleDatabaseSubmit(
   payload: DatabaseConfigRequest,
 ): Promise<void> {
@@ -245,6 +299,10 @@ async function handleDatabaseSubmit(
   try {
     const updatedStatus = await saveDatabaseDraft(payload);
     applyBootstrapStatus(updatedStatus);
+    if (updatedStatus.phase === BOOTSTRAP_PHASE.INITIALIZED) {
+      await router.replace({name: ROUTE_NAMES.LOGIN});
+      return;
+    }
     activeStepId.value = resolveNextActiveStepId(updatedStatus);
   } catch (error) {
     if (await handleSessionOrPhaseRedirect(error)) {
@@ -256,6 +314,66 @@ async function handleDatabaseSubmit(
     );
   } finally {
     savingDatabase.value = false;
+  }
+}
+
+/** 测试实例对外访问 URL 对当前后端的可达性并展示探测结果。 */
+async function handleInstanceTest(
+  payload: InstanceConfigRequest,
+): Promise<void> {
+  if (isBusy.value) {
+    return;
+  }
+
+  testingInstance.value = true;
+  instanceError.value = null;
+  instanceTestResult.value = null;
+
+  try {
+    instanceTestResult.value = await testInstanceUrl(payload);
+  } catch (error) {
+    if (await handleSessionOrPhaseRedirect(error)) {
+      return;
+    }
+    instanceError.value = resolveErrorMessage(
+      error,
+      'bootstrap.instance.testError',
+    );
+  } finally {
+    testingInstance.value = false;
+  }
+}
+
+/** 保存实例访问 URL；若升级补齐完成并进入 INITIALIZED，则自动返回会话主视图。 */
+async function handleInstanceSubmit(
+  payload: InstanceConfigRequest,
+): Promise<void> {
+  if (isBusy.value) {
+    return;
+  }
+
+  savingInstance.value = true;
+  instanceError.value = null;
+  instanceTestResult.value = null;
+
+  try {
+    const updatedStatus = await saveInstanceDraft(payload);
+    applyBootstrapStatus(updatedStatus);
+    if (updatedStatus.phase === BOOTSTRAP_PHASE.INITIALIZED) {
+      await router.replace({name: ROUTE_NAMES.LOGIN});
+      return;
+    }
+    activeStepId.value = resolveNextActiveStepId(updatedStatus);
+  } catch (error) {
+    if (await handleSessionOrPhaseRedirect(error)) {
+      return;
+    }
+    instanceError.value = resolveErrorMessage(
+      error,
+      'bootstrap.instance.saveError',
+    );
+  } finally {
+    savingInstance.value = false;
   }
 }
 
@@ -316,7 +434,11 @@ async function handleLogout(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadSupportedDatabases();
+  if (isDatabaseEditable.value) {
+    void loadSupportedDatabases();
+  } else {
+    loadingCatalog.value = false;
+  }
 });
 </script>
 
@@ -356,9 +478,19 @@ onMounted(() => {
 
     <div v-else class="bootstrap-view">
       <header class="bootstrap-view__header">
-        <h1 class="bootstrap-view__title">{{ t('bootstrap.flow.title') }}</h1>
+        <h1 class="bootstrap-view__title">
+          {{
+            isUpgrading
+              ? t('bootstrap.flow.upgradeTitle')
+              : t('bootstrap.flow.title')
+          }}
+        </h1>
         <p class="bootstrap-view__subtitle">
-          {{ t('bootstrap.flow.subtitle') }}
+          {{
+            isUpgrading
+              ? t('bootstrap.flow.upgradeSubtitle')
+              : t('bootstrap.flow.subtitle')
+          }}
         </p>
       </header>
 
@@ -371,6 +503,11 @@ onMounted(() => {
           :completed="isDatabaseCompleted"
           :expanded="activeStepId === BOOTSTRAP_STEP_ID.DATABASE"
           :disabled="!isDatabaseEditable"
+          :status-text="
+            isUpgrading && isDatabaseCompleted && !isDatabaseEditable
+              ? t('bootstrap.flow.completedStatus')
+              : undefined
+          "
           @toggle="toggleStep(BOOTSTRAP_STEP_ID.DATABASE, !isDatabaseEditable)"
         >
           <Transition name="fl-fade" mode="out-in">
@@ -426,6 +563,42 @@ onMounted(() => {
 
         <BootstrapStepCard
           :step-number="2"
+          :title="t('bootstrap.instance.title')"
+          :subtitle="t('bootstrap.instance.subtitle')"
+          :summary="instanceSummaryText"
+          :completed="isInstanceCompleted"
+          :expanded="activeStepId === BOOTSTRAP_STEP_ID.INSTANCE"
+          :disabled="!isInstanceEditable"
+          :status-text="
+            isUpgrading && isInstanceCompleted && !isInstanceEditable
+              ? t('bootstrap.flow.completedStatus')
+              : undefined
+          "
+          @toggle="toggleStep(BOOTSTRAP_STEP_ID.INSTANCE, !isInstanceEditable)"
+        >
+          <div class="bootstrap-view__step-content">
+            <Transition name="fl-fade-slide">
+              <InstanceTestResult
+                v-if="instanceTestResult"
+                :result="instanceTestResult"
+              />
+            </Transition>
+
+            <InstanceConfigForm
+              :initial-summary="instanceSummary"
+              :loading="savingInstance"
+              :testing="testingInstance"
+              :error-message="instanceError"
+              @test="handleInstanceTest"
+              @submit="handleInstanceSubmit"
+              @clear-error="clearInstanceFeedback"
+            />
+          </div>
+        </BootstrapStepCard>
+
+        <BootstrapStepCard
+          v-if="!isUpgrading"
+          :step-number="3"
           :title="t('bootstrap.confirm.title')"
           :subtitle="t('bootstrap.confirm.subtitle')"
           :expanded="activeStepId === BOOTSTRAP_STEP_ID.CONFIRM"

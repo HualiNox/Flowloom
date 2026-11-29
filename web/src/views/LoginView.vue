@@ -174,6 +174,15 @@ async function handleLogout(): Promise<void> {
                 <code>{{ bootstrapStatus.instanceId }}</code>
               </dd>
             </div>
+            <div
+              v-if="bootstrapStatus.instanceUrl"
+              class="login-view__session-item"
+            >
+              <dt>{{ t('session.instanceUrlLabel') }}</dt>
+              <dd>
+                <code>{{ bootstrapStatus.instanceUrl }}</code>
+              </dd>
+            </div>
             <div class="login-view__session-item">
               <dt>{{ t('session.phaseLabel') }}</dt>
               <dd>

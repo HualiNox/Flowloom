@@ -43,6 +43,7 @@ export const ZH_CN_MESSAGES = {
     authenticatedSubtitle:
       '当前已成功连接 Flowloom Core 并持有有效会话，后续页面接入后可在此继续导航。',
     instanceIdLabel: '实例 ID',
+    instanceUrlLabel: '实例地址',
     phaseLabel: '引导阶段',
     refresh: '刷新状态',
     logout: '退出登录',
@@ -54,6 +55,9 @@ export const ZH_CN_MESSAGES = {
     flow: {
       title: '初始化实例',
       subtitle: '依次完成以下配置即可启动控制台',
+      upgradeTitle: '完善实例配置',
+      upgradeSubtitle: '补充以下配置后即可继续使用控制台',
+      completedStatus: '已配置',
     },
     database: {
       title: '配置数据库',
@@ -103,6 +107,30 @@ export const ZH_CN_MESSAGES = {
         passedTitle: '数据库连接测试通过',
         passedSummary: '连通性、读写权限与迁移预检均已通过。',
         failedTitle: '数据库连接测试未通过',
+      },
+    },
+    instance: {
+      title: '配置访问地址',
+      subtitle: '配置实例对外访问的基础 URL',
+      urlLabel: '实例 URL',
+      urlPlaceholder: '例如 https://flowloom.example.com',
+      urlRequired: '请输入实例访问 URL。',
+      urlInvalid: '请输入有效的实例访问 URL。',
+      urlInvalidScheme: '仅支持 http 或 https 协议。',
+      urlNoCredentials: 'URL 中不能包含用户名或密码。',
+      urlNoQueryOrFragment: 'URL 中不能包含查询参数或锚点片段。',
+      urlNoApiSuffix: '请填写基础地址，勿包含 /api 路径后缀。',
+      testAction: '测试连接',
+      testing: '正在测试...',
+      testError: '实例地址连通性测试失败，请检查后重试。',
+      saveError: '保存实例访问地址失败，请检查后重试。',
+      submit: '保存配置',
+      updateSubmit: '更新配置',
+      saving: '正在保存...',
+      test: {
+        passedTitle: '实例地址连通性测试通过',
+        passedSummary: '已成功命中当前实例（{url}，耗时 {latencyMs} ms）。',
+        failedTitle: '实例地址连通性测试未通过',
       },
     },
     confirm: {

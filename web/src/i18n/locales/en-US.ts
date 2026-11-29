@@ -52,6 +52,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     authenticatedSubtitle:
       'Connected to Flowloom Core with an active administrator session. Subsequent views can hook in here.',
     instanceIdLabel: 'Instance ID',
+    instanceUrlLabel: 'Instance URL',
     phaseLabel: 'Bootstrap Phase',
     refresh: 'Refresh Status',
     logout: 'Sign out',
@@ -64,6 +65,9 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     flow: {
       title: 'Instance Setup',
       subtitle: 'Complete the steps below to initialize your instance',
+      upgradeTitle: 'Update Instance Setup',
+      upgradeSubtitle: 'Finish configuring the items below to continue',
+      completedStatus: 'Configured',
     },
     database: {
       title: 'Configure Database',
@@ -116,6 +120,31 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
         passedSummary:
           'Connectivity, permissions, and migration checks passed.',
         failedTitle: 'Database connection test failed',
+      },
+    },
+    instance: {
+      title: 'Configure Instance URL',
+      subtitle: 'Set the public base URL for this instance',
+      urlLabel: 'Instance URL',
+      urlPlaceholder: 'e.g. https://flowloom.example.com',
+      urlRequired: 'Please enter the instance URL.',
+      urlInvalid: 'Please enter a valid instance URL.',
+      urlInvalidScheme: 'Only http and https schemes are supported.',
+      urlNoCredentials: 'URL must not contain embedded credentials.',
+      urlNoQueryOrFragment:
+        'URL must not contain query parameters or fragments.',
+      urlNoApiSuffix: 'Enter the base URL without the /api path suffix.',
+      testAction: 'Test Connection',
+      testing: 'Testing...',
+      testError: 'Instance URL reachability test failed. Please try again.',
+      saveError: 'Failed to save instance URL. Please try again.',
+      submit: 'Save Configuration',
+      updateSubmit: 'Update Configuration',
+      saving: 'Saving...',
+      test: {
+        passedTitle: 'Instance URL reachability test passed',
+        passedSummary: 'Reached this instance at {url} ({latencyMs} ms).',
+        failedTitle: 'Instance URL reachability test failed',
       },
     },
     confirm: {

@@ -1,5 +1,5 @@
 /**
- * 实例引导业务接口与契约，对应 Flowloom Core 的 bootstrap 与 database 模块。
+ * 实例引导业务接口与契约，对应 Flowloom Core 的 bootstrap、database 与 instance 模块。
  */
 
 import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
@@ -34,10 +34,22 @@ export const DATABASE_ERROR_CODE = {
 export type DatabaseErrorCode =
   (typeof DATABASE_ERROR_CODE)[keyof typeof DATABASE_ERROR_CODE];
 
+/** 实例 URL 配置与可达性探测业务错误码，对应 InstanceErrorCode。 */
+export const INSTANCE_ERROR_CODE = {
+  INSTANCE_INVALID_URL: 'INSTANCE_INVALID_URL',
+  INSTANCE_URL_UNREACHABLE: 'INSTANCE_URL_UNREACHABLE',
+  INSTANCE_URL_TLS_FAILED: 'INSTANCE_URL_TLS_FAILED',
+  INSTANCE_URL_MISMATCH: 'INSTANCE_URL_MISMATCH',
+} as const;
+
+export type InstanceErrorCode =
+  (typeof INSTANCE_ERROR_CODE)[keyof typeof INSTANCE_ERROR_CODE];
+
 /** 保存在 Core 内存中的引导阶段，对应 BootstrapPhase。 */
 export const BOOTSTRAP_PHASE = {
   EDITING: 'EDITING',
   CONFIRMING: 'CONFIRMING',
+  UPGRADING: 'UPGRADING',
   INITIALIZED: 'INITIALIZED',
 } as const;
 
@@ -55,6 +67,7 @@ export type StepState = (typeof STEP_STATE)[keyof typeof STEP_STATE];
 /** 引导任务流中的步骤标识常量。 */
 export const BOOTSTRAP_STEP_ID = {
   DATABASE: 'database',
+  INSTANCE: 'instance',
   CONFIRM: 'confirm',
 } as const;
 
@@ -111,6 +124,11 @@ export interface DatabaseDraftSummary {
   readonly createIfMissing: boolean;
 }
 
+/** 实例访问 URL 步骤在状态快照中的草稿摘要，对应 InstanceDraftSummary。 */
+export interface InstanceDraftSummary {
+  readonly url: string;
+}
+
 /** 引导步骤在状态快照中的摘要信息，对应 SetupStepStatus。 */
 export interface SetupStepStatus {
   readonly id: string;
@@ -125,6 +143,7 @@ export interface SetupStepStatus {
 /** GET /api/v1/bootstrap/status 引导状态快照响应体，对应 GetStatusResponse。 */
 export interface BootstrapStatusResponse {
   readonly instanceId: string;
+  readonly instanceUrl?: string | null;
   readonly phase: BootstrapPhase;
   readonly canConfirm: boolean;
   readonly steps: readonly SetupStepStatus[];
@@ -178,6 +197,21 @@ export interface DatabaseTestResponse {
   readonly failureCode?: DatabaseErrorCode;
   readonly failureMessage?: string;
   readonly failureDetail?: string;
+}
+
+/** PUT /api/v1/bootstrap/instance 与 POST /api/v1/bootstrap/instance/test 请求体，对应 InstanceConfigRequest。 */
+export interface InstanceConfigRequest {
+  readonly url: string;
+}
+
+/** POST /api/v1/bootstrap/instance/test 实例 URL 可达性探测响应体，对应 InstanceTestResponse。 */
+export interface InstanceTestResponse {
+  readonly reachable: boolean;
+  readonly normalizedUrl: string;
+  readonly latencyMs: number;
+  readonly errorCode?: InstanceErrorCode;
+  readonly message?: string;
+  readonly detail?: string;
 }
 
 /** POST /api/v1/bootstrap/confirm 请求体，对应 AdminAccountRequest。 */
@@ -267,13 +301,65 @@ export async function testDatabaseConnection(
 
 /**
  * 校验并预检数据库配置后保存引导草稿（密码将在 Core 侧加密后暂存内存，不落盘）。
- * 成功时返回更新后的引导状态快照。
+ * 升级阶段下缺失该步骤时直接落盘并返回最新状态快照。
  */
 export async function saveDatabaseDraft(
   payload: DatabaseConfigRequest,
 ): Promise<BootstrapStatusResponse> {
   const response = await apiRequest<BootstrapStatusResponse>(
     '/api/v1/bootstrap/database',
+    {
+      method: 'PUT',
+      body: payload,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing bootstrap status payload',
+      status: 200,
+      code: 'INVALID_RESPONSE',
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 测试实例对外访问 URL 是否对后端可达：由 Core 请求 `<url>/api/v1/instance/ping`
+ * 并校验实例 ID 与随机挑战令牌，不保存草稿。
+ */
+export async function testInstanceUrl(
+  payload: InstanceConfigRequest,
+): Promise<InstanceTestResponse> {
+  const response = await apiRequest<InstanceTestResponse>(
+    '/api/v1/bootstrap/instance/test',
+    {
+      method: 'POST',
+      body: payload,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing instance test payload',
+      status: 200,
+      code: 'INVALID_RESPONSE',
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 校验实例对外访问 URL 并执行后端可达性预检，通过后保存为引导草稿；
+ * 升级阶段下缺失该步骤时直接落盘并返回最新状态快照。
+ */
+export async function saveInstanceDraft(
+  payload: InstanceConfigRequest,
+): Promise<BootstrapStatusResponse> {
+  const response = await apiRequest<BootstrapStatusResponse>(
+    '/api/v1/bootstrap/instance',
     {
       method: 'PUT',
       body: payload,

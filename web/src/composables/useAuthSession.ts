@@ -31,6 +31,9 @@ export function useAuthSession() {
   const isInitialized = computed(
     () => bootstrapStatus.value?.phase === BOOTSTRAP_PHASE.INITIALIZED,
   );
+  const isUpgrading = computed(
+    () => bootstrapStatus.value?.phase === BOOTSTRAP_PHASE.UPGRADING,
+  );
 
   /**
    * 探测 `/api/v1/bootstrap/status` 以验证当前 Cookie 会话是否有效。
@@ -119,6 +122,7 @@ export function useAuthSession() {
     bootstrapStatus: computed(() => bootstrapStatus.value),
     isAuthenticated,
     isInitialized,
+    isUpgrading,
     sessionChecked: computed(() => sessionChecked.value),
     checkingSession: computed(() => checkingSession.value),
     ensureSessionChecked,

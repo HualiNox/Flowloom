@@ -11,7 +11,7 @@ interface FlInputProps {
   /** 输入框上方展示的字段标签。 */
   label?: string;
   /** 原生 input type 类型。 */
-  type?: 'text' | 'password' | 'email';
+  type?: 'text' | 'password' | 'email' | 'url';
   /** 移动设备软键盘输入模式提示。 */
   inputmode?: 'text' | 'numeric' | 'email' | 'url';
   /** 占位提示文本。 */
