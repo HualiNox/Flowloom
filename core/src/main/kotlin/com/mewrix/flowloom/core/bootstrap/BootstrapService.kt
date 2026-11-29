@@ -4,6 +4,7 @@ import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
 import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.GetStatusResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.SetupStepStatus
+import com.mewrix.flowloom.core.bootstrap.instance.InstanceDraft
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.bootstrap.step.SetupStep
 import com.mewrix.flowloom.core.bootstrap.step.StepState
@@ -43,6 +44,7 @@ class BootstrapService(
 
     /** 按 [SetupStep.order] 排好序的草稿步骤，启动时检查 ID 不重复、依赖都排在前面 */
     private val steps: List<SetupStep<*>> = registeredSteps.sortedBy { it.order }.also(::checkStepDefinitions)
+    private val stepsById: Map<String, SetupStep<*>> = steps.associateBy { it.id }
 
     private val lock = Any()
 
@@ -66,6 +68,16 @@ class BootstrapService(
 
     /** 引导是否已完成，基于内存快照，不访问持久化存储，每个请求都会调用 */
     fun isInitialized(): Boolean = snapshot.phase == BootstrapPhase.INITIALIZED
+
+    /**
+     * 在已初始化阶段更新持久化配置后刷新内存状态快照，使状态接口立即反映最新的配置完整度。
+     *
+     * @return 刷新后的最新 [GetStatusResponse]
+     */
+    fun refreshSnapshot(): GetStatusResponse =
+        synchronized(lock) {
+            publishSnapshot()
+        }
 
     /**
      * 读取指定步骤当前暂存在内存中的草稿（引导完成后会被清空）。
@@ -231,21 +243,30 @@ class BootstrapService(
     private fun buildSnapshot(): GetStatusResponse {
         val editing = phase == BootstrapPhase.EDITING
         val initialized = phase == BootstrapPhase.INITIALIZED
+        val instanceSnapshot = instanceService.snapshot()
+        val instanceUrl = (drafts[INSTANCE_STEP_ID] as? InstanceDraft)?.url
+            ?: instanceSnapshot.url?.takeIf { it.isNotBlank() }
 
         return GetStatusResponse(
-            instanceId = instanceService.snapshot().instanceId,
+            instanceId = instanceSnapshot.instanceId,
+            instanceUrl = instanceUrl,
             phase = phase,
             canConfirm = editing && steps.all { it.id in drafts },
             steps = steps.map { step ->
                 val draft = drafts[step.id]
+                val configured = if (initialized) step.isConfigured() else draft != null
+                val dependenciesReady = step.dependsOn.all { dep ->
+                    if (initialized) stepsById[dep]?.isConfigured() == true else dep in drafts
+                }
                 SetupStepStatus(
                     id = step.id,
                     order = step.order,
-                    state = if (initialized || draft != null) StepState.COMPLETED else StepState.PENDING,
-                    editable = editing && step.dependsOn.all(drafts::containsKey),
+                    state = if (configured) StepState.COMPLETED else StepState.PENDING,
+                    editable = (editing || (initialized && !configured)) && dependenciesReady,
                     dependsOn = step.dependsOn,
                     requiresRestart = step.requiresRestart,
                     summary = draft?.let(step.unchecked()::summarize)
+                        ?: if (initialized && configured) step.persistedSummary() else null
                 )
             }
         )

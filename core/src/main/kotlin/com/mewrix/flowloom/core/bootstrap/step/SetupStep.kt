@@ -4,10 +4,10 @@ import com.mewrix.flowloom.core.storage.StorageException
 
 /** 引导步骤在状态快照中的状态 */
 enum class StepState {
-    /** 草稿还没有填写 */
+    /** 草稿还没有填写，或已初始化实例中该步骤配置缺失 */
     PENDING,
 
-    /** 草稿已填写，或引导已经完成 */
+    /** 草稿已填写，或已初始化实例中该步骤配置已就绪 */
     COMPLETED
 }
 
@@ -34,6 +34,21 @@ interface SetupStep<D : Any> {
     /** 确认引导后是否需要重启才能生效 */
     val requiresRestart: Boolean
         get() = false
+
+    /**
+     * 检查当前步骤的持久化配置是否已经完整存在。
+     * 用于实例处于已初始化阶段时，准确向前端反映各步骤是否缺失必要配置（如升级后缺少实例 URL）。
+     *
+     * @return 配置已存在返回 true，缺失时返回 false
+     */
+    fun isConfigured(): Boolean = true
+
+    /**
+     * 当实例处于已初始化阶段且内存中已无引导草稿时，返回可供前端读取的已持久化脱敏摘要。
+     *
+     * @return 脱敏摘要对象；无需展示时返回 null
+     */
+    fun persistedSummary(): Any? = null
 
     /** 状态接口展示的草稿摘要，不能包含密码等敏感信息 */
     fun summarize(draft: D): Any?

@@ -32,6 +32,13 @@ class DatabaseSetupStep(
     override val requiresRestart: Boolean = false
 
     /**
+     * 检查数据库持久化配置是否已存在。
+     *
+     * @return 配置已存在返回 true，否则返回 false
+     */
+    override fun isConfigured(): Boolean = databaseConfigStore.exists()
+
+    /**
      * 返回供状态快照接口展示的脱敏草稿摘要。
      *
      * @param draft 内存中的数据库配置草稿

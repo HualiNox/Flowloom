@@ -20,6 +20,24 @@ class InstanceSetupStep(
     override val requiresRestart: Boolean = false
 
     /**
+     * 检查实例对外访问 URL 是否已配置并持久化。
+     *
+     * @return URL 非空返回 true，缺失时返回 false
+     */
+    override fun isConfigured(): Boolean =
+        !instanceService.snapshot().url.isNullOrBlank()
+
+    /**
+     * 在已初始化阶段返回已保存的实例 URL 摘要，供前端读取并在缺失时感知空值。
+     *
+     * @return 已配置时返回 [InstanceDraftSummary]，缺失时返回 null
+     */
+    override fun persistedSummary(): Any? =
+        instanceService.snapshot().url
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::InstanceDraftSummary)
+
+    /**
      * 返回供状态快照接口展示的实例配置摘要。
      *
      * @param draft 内存中的实例配置草稿
