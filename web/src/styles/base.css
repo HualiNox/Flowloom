@@ -1,5 +1,5 @@
 /**
- * 全局基础样式重置与排版规范。
+ * 全局基础样式重置、排版规范与通用过渡动画定义。
  */
 
 *,
@@ -38,7 +38,8 @@ p {
 }
 
 button,
-input {
+input,
+select {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
@@ -59,6 +60,35 @@ pre {
 :focus-visible {
   outline: none;
   box-shadow: var(--fl-focus-ring);
+}
+
+/* 通用淡入淡出过渡 */
+.fl-fade-enter-active,
+.fl-fade-leave-active {
+  transition: opacity var(--fl-transition-fast);
+}
+
+.fl-fade-enter-from,
+.fl-fade-leave-to {
+  opacity: 0;
+}
+
+/* 通用淡入轻移过渡（视图、提示条与结果卡片切换） */
+.fl-fade-slide-enter-active,
+.fl-fade-slide-leave-active {
+  transition:
+    opacity var(--fl-transition-base),
+    transform var(--fl-transition-base);
+}
+
+.fl-fade-slide-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.fl-fade-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 @media (prefers-reduced-motion: reduce) {

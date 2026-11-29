@@ -12,6 +12,8 @@ interface FlInputProps {
   label?: string;
   /** 原生 input type 类型。 */
   type?: 'text' | 'password' | 'email';
+  /** 移动设备软键盘输入模式提示。 */
+  inputmode?: 'text' | 'numeric' | 'email' | 'url';
   /** 占位提示文本。 */
   placeholder?: string;
   /** 浏览器自动填充提示属性。 */
@@ -33,6 +35,7 @@ interface FlInputProps {
 const props = withDefaults(defineProps<FlInputProps>(), {
   label: undefined,
   type: 'text',
+  inputmode: undefined,
   placeholder: '',
   autocomplete: undefined,
   error: undefined,
@@ -92,6 +95,7 @@ function handleInput(event: Event): void {
         :id="inputId"
         :name="props.name"
         :type="props.type"
+        :inputmode="props.inputmode"
         :value="props.modelValue"
         :placeholder="props.placeholder"
         :autocomplete="props.autocomplete"

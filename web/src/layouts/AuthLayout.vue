@@ -7,6 +7,15 @@ import {useI18n} from 'vue-i18n';
 import BrandMark from '@/components/common/BrandMark.vue';
 import ToolbarControls from '@/components/common/ToolbarControls.vue';
 
+interface AuthLayoutProps {
+  /** 中心内容区最大宽度规格：sm 适用于登录卡片，md 适用于向导配置表单。 */
+  size?: 'sm' | 'md';
+}
+
+const props = withDefaults(defineProps<AuthLayoutProps>(), {
+  size: 'sm',
+});
+
 const {t} = useI18n();
 </script>
 
@@ -20,7 +29,7 @@ const {t} = useI18n();
     </header>
 
     <main class="auth-layout__main">
-      <div class="auth-layout__stage">
+      <div :class="['auth-layout__stage', `auth-layout__stage--${props.size}`]">
         <slot />
       </div>
     </main>
@@ -79,10 +88,17 @@ const {t} = useI18n();
 
 .auth-layout__stage {
   width: 100%;
-  max-width: 420px;
   display: flex;
   flex-direction: column;
   gap: var(--fl-space-4);
+}
+
+.auth-layout__stage--sm {
+  max-width: 420px;
+}
+
+.auth-layout__stage--md {
+  max-width: 560px;
 }
 
 @media (max-width: 480px) {

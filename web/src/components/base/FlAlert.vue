@@ -1,15 +1,15 @@
 <script setup lang="ts">
 /**
- * 通用内联提示条组件，支持普通信息与语义化错误提示。
+ * 通用内联提示条组件，支持信息、成功与语义化错误提示。
  */
 
-import {Info, ShieldAlert} from '@lucide/vue';
+import {CheckCircle2, Info, ShieldAlert} from '@lucide/vue';
 
 /** 提示条语义级别。 */
-export type FlAlertVariant = 'error' | 'info';
+export type FlAlertVariant = 'error' | 'info' | 'success';
 
 interface FlAlertProps {
-  /** 提示级别：error 使用红色语义强调色与 alert 角色，info 使用中性状态栏样式。 */
+  /** 提示级别：error 使用红色语义强调色与 alert 角色，info/success 使用中性极简样式。 */
   variant?: FlAlertVariant;
   /** 可选加粗标题。 */
   title?: string;
@@ -28,6 +28,7 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
   >
     <span class="fl-alert__icon" aria-hidden="true">
       <ShieldAlert v-if="props.variant === 'error'" :size="16" />
+      <CheckCircle2 v-else-if="props.variant === 'success'" :size="16" />
       <Info v-else :size="16" />
     </span>
     <div class="fl-alert__body">
