@@ -20,16 +20,26 @@ repositories {
 }
 
 dependencies {
+    // 核心框架与 Web
     implementation("org.springframework.boot:spring-boot-starter")
-    implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    implementation("org.jetbrains.kotlin:kotlin-reflect")
 
+    // 数据库与结构迁移
+    implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    implementation("org.springframework.boot:spring-boot-starter-flyway")
+    implementation("org.flywaydb:flyway-database-postgresql")
+    implementation("org.postgresql:postgresql")
+
+    // 安全与密码加密
     implementation("org.springframework.security:spring-security-crypto")
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
+    // JSON 序列化
     implementation("tools.jackson.core:jackson-core:3.3.0")
     implementation("tools.jackson.module:jackson-module-kotlin:3.3.0")
 
+    // 测试框架
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

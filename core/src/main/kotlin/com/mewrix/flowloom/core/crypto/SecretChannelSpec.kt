@@ -13,5 +13,6 @@ enum class SecretChannelSpec(
     val id: String,
     val keyPath: String
 ) {
-    ;
+    /** 持久化数据库配置（连接密码等凭据）的加密通道 */
+    DATABASE("database", "secrets/channels/database.key");
 }
