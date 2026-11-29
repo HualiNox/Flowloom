@@ -4,9 +4,10 @@
  * 提示用户 Flowloom Core 首次启动时写入初始管理员密码的文件位置。
  */
 
-import {ChevronDown, ChevronUp, Terminal} from '@lucide/vue';
+import {ChevronDown, Terminal} from '@lucide/vue';
 import {ref} from 'vue';
 import {useI18n} from 'vue-i18n';
+import FlCollapse from '@/components/base/FlCollapse.vue';
 
 const {t} = useI18n();
 const expanded = ref<boolean>(false);
@@ -28,28 +29,36 @@ function toggleExpanded(): void {
         <Terminal :size="14" aria-hidden="true" />
         <span>{{ t('setupHint.trigger') }}</span>
       </span>
-      <ChevronUp v-if="expanded" :size="15" aria-hidden="true" />
-      <ChevronDown v-else :size="15" aria-hidden="true" />
+      <ChevronDown
+        :size="15"
+        :class="[
+          'setup-hint__chevron',
+          {'setup-hint__chevron--open': expanded},
+        ]"
+        aria-hidden="true"
+      />
     </button>
 
-    <div v-if="expanded" class="setup-hint__panel">
-      <p class="setup-hint__summary">{{ t('setupHint.summary') }}</p>
+    <FlCollapse :expanded="expanded">
+      <div class="setup-hint__panel">
+        <p class="setup-hint__summary">{{ t('setupHint.summary') }}</p>
 
-      <dl class="setup-hint__meta">
-        <div class="setup-hint__row">
-          <dt>{{ t('setupHint.usernameLabel') }}</dt>
-          <dd><code>admin</code></dd>
-        </div>
-        <div class="setup-hint__row">
-          <dt>{{ t('setupHint.passwordPathLabel') }}</dt>
-          <dd>
-            <code>{{ t('setupHint.passwordPathValue') }}</code>
-          </dd>
-        </div>
-      </dl>
+        <dl class="setup-hint__meta">
+          <div class="setup-hint__row">
+            <dt>{{ t('setupHint.usernameLabel') }}</dt>
+            <dd><code>admin</code></dd>
+          </div>
+          <div class="setup-hint__row">
+            <dt>{{ t('setupHint.passwordPathLabel') }}</dt>
+            <dd>
+              <code>{{ t('setupHint.passwordPathValue') }}</code>
+            </dd>
+          </div>
+        </dl>
 
-      <p class="setup-hint__note">{{ t('setupHint.note') }}</p>
-    </div>
+        <p class="setup-hint__note">{{ t('setupHint.note') }}</p>
+      </div>
+    </FlCollapse>
   </div>
 </template>
 
@@ -83,6 +92,14 @@ function toggleExpanded(): void {
   display: inline-flex;
   align-items: center;
   gap: var(--fl-space-2);
+}
+
+.setup-hint__chevron {
+  transition: transform var(--fl-transition-base);
+}
+
+.setup-hint__chevron--open {
+  transform: rotate(180deg);
 }
 
 .setup-hint__panel {

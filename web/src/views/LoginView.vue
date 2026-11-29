@@ -1,12 +1,13 @@
 <script setup lang="ts">
 /**
- * 登录路由视图：负责协调管理员登录请求，并在会话建立后展示
- * 当前实例状态与登出操作，为后续页面接入预留扩展点。
+ * 登录路由视图：负责协调管理员登录请求；
+ * 当实例处于未初始化阶段时自动跳转至引导配置视图，否则展示当前会话状态。
  */
 
 import {LogOut, RefreshCw} from '@lucide/vue';
 import {ref} from 'vue';
 import {useI18n} from 'vue-i18n';
+import {useRouter} from 'vue-router';
 import {AUTH_ERROR_CODE, type LoginRequest} from '@/api/auth/authApi';
 import {ApiRequestError} from '@/api/common/httpClient';
 import InitialSetupHint from '@/components/auth/InitialSetupHint.vue';
@@ -17,11 +18,14 @@ import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import AuthLayout from '@/layouts/AuthLayout.vue';
+import {ROUTE_NAMES} from '@/router/routes';
 
 const {t} = useI18n();
+const router = useRouter();
 const {
   bootstrapStatus,
   isAuthenticated,
+  isInitialized,
   signIn,
   signOut,
   refreshStatus,
@@ -54,7 +58,7 @@ function resolveErrorMessage(error: unknown): string {
   return error.message || t('login.unknownError');
 }
 
-/** 提交管理员凭据并拉取当前实例引导状态。 */
+/** 提交管理员凭据并拉取当前实例引导状态；未初始化时自动进入引导向导。 */
 async function handleLoginSubmit(credentials: LoginRequest): Promise<void> {
   if (submitting.value) {
     return;
@@ -65,6 +69,9 @@ async function handleLoginSubmit(credentials: LoginRequest): Promise<void> {
 
   try {
     await signIn(credentials);
+    if (!isInitialized.value) {
+      await router.replace({name: ROUTE_NAMES.BOOTSTRAP});
+    }
   } catch (error) {
     errorMessage.value = resolveErrorMessage(error);
   } finally {
@@ -79,6 +86,9 @@ async function handleRefreshStatus(): Promise<void> {
 
   try {
     await refreshStatus();
+    if (!isInitialized.value) {
+      await router.replace({name: ROUTE_NAMES.BOOTSTRAP});
+    }
   } catch (error) {
     if (
       error instanceof ApiRequestError &&
@@ -110,92 +120,106 @@ async function handleLogout(): Promise<void> {
 
 <template>
   <AuthLayout>
-    <template v-if="!isAuthenticated">
-      <FlCard>
+    <Transition name="fl-fade-slide" mode="out-in">
+      <div
+        v-if="!isAuthenticated"
+        key="unauthenticated"
+        class="login-view__stack"
+      >
+        <FlCard>
+          <template #header>
+            <div class="login-view__heading">
+              <h1 class="login-view__title">{{ t('login.title') }}</h1>
+              <p class="login-view__subtitle">{{ t('login.subtitle') }}</p>
+            </div>
+          </template>
+
+          <LoginForm
+            :loading="submitting"
+            :error-message="errorMessage"
+            @submit="handleLoginSubmit"
+            @clear-error="clearError"
+          />
+        </FlCard>
+
+        <InitialSetupHint />
+      </div>
+
+      <FlCard v-else key="authenticated">
         <template #header>
-          <div class="login-view__heading">
-            <h1 class="login-view__title">{{ t('login.title') }}</h1>
-            <p class="login-view__subtitle">{{ t('login.subtitle') }}</p>
+          <div class="login-view__session-header">
+            <FlBadge variant="solid">{{
+              t('session.authenticatedBadge')
+            }}</FlBadge>
+            <h1 class="login-view__title">
+              {{ t('session.authenticatedTitle') }}
+            </h1>
+            <p class="login-view__subtitle">
+              {{ t('session.authenticatedSubtitle') }}
+            </p>
           </div>
         </template>
 
-        <LoginForm
-          :loading="submitting"
-          :error-message="errorMessage"
-          @submit="handleLoginSubmit"
-          @clear-error="clearError"
-        />
+        <div class="login-view__session-body">
+          <Transition name="fl-fade-slide">
+            <FlAlert v-if="errorMessage" variant="error">
+              {{ errorMessage }}
+            </FlAlert>
+          </Transition>
+
+          <dl v-if="bootstrapStatus" class="login-view__session-grid">
+            <div class="login-view__session-item">
+              <dt>{{ t('session.instanceIdLabel') }}</dt>
+              <dd>
+                <code>{{ bootstrapStatus.instanceId }}</code>
+              </dd>
+            </div>
+            <div class="login-view__session-item">
+              <dt>{{ t('session.phaseLabel') }}</dt>
+              <dd>
+                <code>{{ bootstrapStatus.phase }}</code>
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <template #footer>
+          <div class="login-view__session-actions">
+            <FlButton
+              variant="secondary"
+              :loading="refreshing"
+              :disabled="loggingOut"
+              @click="handleRefreshStatus"
+            >
+              <RefreshCw v-if="!refreshing" :size="15" aria-hidden="true" />
+              <span>{{ t('session.refresh') }}</span>
+            </FlButton>
+
+            <FlButton
+              variant="primary"
+              :loading="loggingOut"
+              :disabled="refreshing"
+              @click="handleLogout"
+            >
+              <LogOut v-if="!loggingOut" :size="15" aria-hidden="true" />
+              <span>
+                {{ loggingOut ? t('session.loggingOut') : t('session.logout') }}
+              </span>
+            </FlButton>
+          </div>
+        </template>
       </FlCard>
-
-      <InitialSetupHint />
-    </template>
-
-    <FlCard v-else>
-      <template #header>
-        <div class="login-view__session-header">
-          <FlBadge variant="solid">{{
-            t('session.authenticatedBadge')
-          }}</FlBadge>
-          <h1 class="login-view__title">
-            {{ t('session.authenticatedTitle') }}
-          </h1>
-          <p class="login-view__subtitle">
-            {{ t('session.authenticatedSubtitle') }}
-          </p>
-        </div>
-      </template>
-
-      <div class="login-view__session-body">
-        <FlAlert v-if="errorMessage" variant="error">
-          {{ errorMessage }}
-        </FlAlert>
-
-        <dl v-if="bootstrapStatus" class="login-view__session-grid">
-          <div class="login-view__session-item">
-            <dt>{{ t('session.instanceIdLabel') }}</dt>
-            <dd>
-              <code>{{ bootstrapStatus.instanceId }}</code>
-            </dd>
-          </div>
-          <div class="login-view__session-item">
-            <dt>{{ t('session.phaseLabel') }}</dt>
-            <dd>
-              <code>{{ bootstrapStatus.phase }}</code>
-            </dd>
-          </div>
-        </dl>
-      </div>
-
-      <template #footer>
-        <div class="login-view__session-actions">
-          <FlButton
-            variant="secondary"
-            :loading="refreshing"
-            :disabled="loggingOut"
-            @click="handleRefreshStatus"
-          >
-            <RefreshCw v-if="!refreshing" :size="15" aria-hidden="true" />
-            <span>{{ t('session.refresh') }}</span>
-          </FlButton>
-
-          <FlButton
-            variant="primary"
-            :loading="loggingOut"
-            :disabled="refreshing"
-            @click="handleLogout"
-          >
-            <LogOut v-if="!loggingOut" :size="15" aria-hidden="true" />
-            <span>
-              {{ loggingOut ? t('session.loggingOut') : t('session.logout') }}
-            </span>
-          </FlButton>
-        </div>
-      </template>
-    </FlCard>
+    </Transition>
   </AuthLayout>
 </template>
 
 <style scoped>
+.login-view__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
+}
+
 .login-view__heading,
 .login-view__session-header {
   display: flex;

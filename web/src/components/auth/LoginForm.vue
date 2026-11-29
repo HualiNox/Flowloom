@@ -92,9 +92,11 @@ function handleSubmit(): void {
 
 <template>
   <form class="login-form" novalidate @submit.prevent="handleSubmit">
-    <FlAlert v-if="props.errorMessage" variant="error">
-      {{ props.errorMessage }}
-    </FlAlert>
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="props.errorMessage" variant="error">
+        {{ props.errorMessage }}
+      </FlAlert>
+    </Transition>
 
     <div class="login-form__fields">
       <FlInput
