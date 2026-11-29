@@ -14,6 +14,7 @@ import javax.sql.DataSource
  * 所有检测操作均为无副作用或事务回滚探测：
  * - 连通性阶段校验网络连通、认证与最低主版本要求；
  * - 权限阶段校验非只读会话、Schema/建库权限，并在回滚事务内探测建表/改表/读写/删表权限；
+ *   当开启 `createIfMissing` 且目标库尚不存在时，改为连接维护库检查 `CREATEDB` 权限并跳过迁移/空库检查；
  * - 迁移与空库阶段校验目标数据库/Schema 不存在已有对象或数据，并运行 Flyway 校验防止确认时迁移失败。
  */
 @Service
@@ -45,6 +46,16 @@ class DatabaseProbeService {
         val connection = try {
             dataSource.connection
         } catch (ex: SQLException) {
+            val maintenanceDb = spec.type.maintenanceDatabase
+            if (ex.sqlState == SQLSTATE_INVALID_CATALOG &&
+                spec.createIfMissing &&
+                spec.type.supportsCreateIfMissing &&
+                maintenanceDb != null &&
+                !spec.database.equals(maintenanceDb, ignoreCase = true)
+            ) {
+                return probeMissingDatabaseViaMaintenance(spec, maintenanceDb)
+            }
+
             val code = classifyConnectionError(ex)
             val detail = sanitizeExceptionMessage(ex)
             log.debug("Database connectivity probe failed with SQLState={}: {}", ex.sqlState, detail)
@@ -114,6 +125,110 @@ class DatabaseProbeService {
                 pendingMigrations = migrationResult.pendingCount,
                 checks = checks
             )
+        }
+    }
+
+    /**
+     * 目标数据库尚不存在且开启 `createIfMissing` 时，通过维护库（如 `postgres`）探测：
+     * 1. 校验网络连通、账号认证与数据库主版本；
+     * 2. 校验非只读库且当前账号具备 `CREATEDB`（或超级用户）建库权限；
+     * 3. 跳过空库与 Flyway 迁移预检（标记为 [DatabaseCheckStatus.SKIPPED]）。
+     *
+     * @param spec 目标数据库连接规格
+     * @param maintenanceDb 维护库名称
+     * @return 探测结果 [DatabaseProbeResult]
+     */
+    private fun probeMissingDatabaseViaMaintenance(
+        spec: DatabaseConnectionSpec,
+        maintenanceDb: String
+    ): DatabaseProbeResult {
+        val maintenanceSpec = spec.withDatabase(maintenanceDb)
+        val maintenanceDataSource = DatabaseSupport.buildDriverDataSource(
+            spec = maintenanceSpec,
+            connectTimeoutSeconds = 5,
+            socketTimeoutSeconds = 10
+        )
+
+        val connection = try {
+            maintenanceDataSource.connection
+        } catch (ex: SQLException) {
+            val code = classifyConnectionError(ex)
+            val detail = sanitizeExceptionMessage(ex)
+            log.debug("Maintenance database probe failed with SQLState={}: {}", ex.sqlState, detail)
+            return failAtConnectivity(code, detail, databaseVersion = null)
+        }
+
+        val checks = mutableListOf<DatabaseCheckItem>()
+        connection.use { conn ->
+            val connectivityFailure = checkConnectivityAndVersion(conn, maintenanceSpec)
+            if (connectivityFailure != null) {
+                return failAtConnectivity(
+                    connectivityFailure.first,
+                    connectivityFailure.second,
+                    connectivityFailure.third
+                )
+            }
+            val databaseVersion = conn.metaData.databaseProductVersion
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.CONNECTIVITY,
+                status = DatabaseCheckStatus.PASSED,
+                detail = "$databaseVersion (checked via '$maintenanceDb'; database '${spec.database}' will be created on confirm)"
+            )
+
+            val permissionFailure = checkCreateDatabasePermissions(conn, spec.database)
+            if (permissionFailure != null) {
+                return failAtPermissions(checks, databaseVersion, permissionFailure.first, permissionFailure.second)
+            }
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.PERMISSIONS,
+                status = DatabaseCheckStatus.PASSED,
+                detail = "Verified CREATEDB privilege for creating database '${spec.database}'"
+            )
+
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.MIGRATION,
+                status = DatabaseCheckStatus.SKIPPED,
+                detail = "Database '${spec.database}' does not exist yet; emptiness and migration checks skipped until creation"
+            )
+
+            return DatabaseProbeResult(
+                success = true,
+                databaseVersion = databaseVersion,
+                pendingMigrations = DatabaseSupport.countClasspathMigrations(spec.type),
+                checks = checks
+            )
+        }
+    }
+
+    /**
+     * 校验当前维护库会话可写，且当前用户拥有创建目标数据库的权限（`CREATEDB` 或超级用户）。
+     *
+     * @param conn 已连接维护库的 JDBC 连接
+     * @param targetDatabase 待创建的数据库名称
+     * @return 检查失败时返回 `(错误码, 详情)`；通过时返回 null
+     */
+    private fun checkCreateDatabasePermissions(
+        conn: Connection,
+        targetDatabase: String
+    ): Pair<DatabaseErrorCode, String>? {
+        return try {
+            if (isTransactionReadOnly(conn)) {
+                return DatabaseErrorCode.DATABASE_READ_ONLY to "Connected database session is read-only"
+            }
+
+            if (databaseExists(conn, targetDatabase)) {
+                return DatabaseErrorCode.DATABASE_PERMISSION_DENIED to
+                        "Database '$targetDatabase' already exists but current user cannot connect to it"
+            }
+
+            if (!hasCreateDatabasePrivilege(conn)) {
+                return DatabaseErrorCode.DATABASE_PERMISSION_DENIED to
+                        "Current database user lacks CREATEDB privilege to create database '$targetDatabase'"
+            }
+
+            null
+        } catch (ex: SQLException) {
+            DatabaseErrorCode.DATABASE_PERMISSION_DENIED to sanitizeExceptionMessage(ex)
         }
     }
 
@@ -363,6 +478,40 @@ class DatabaseProbeService {
                 if (!rs.next()) return false
                 val value = rs.getString(1) ?: return false
                 return value.equals("on", ignoreCase = true) || value.equals("true", ignoreCase = true)
+            }
+        }
+    }
+
+    /**
+     * 判断目标数据库是否已在实例中存在。
+     *
+     * @param conn 已连接维护库的 JDBC 连接
+     * @param database 目标数据库名称
+     * @return 已存在返回 true，否则返回 false
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun databaseExists(conn: Connection, database: String): Boolean {
+        conn.prepareStatement("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = ?)").use { ps ->
+            ps.setString(1, database)
+            ps.executeQuery().use { rs ->
+                return rs.next() && rs.getBoolean(1)
+            }
+        }
+    }
+
+    /**
+     * 查询当前数据库角色是否拥有 `CREATEDB` 或超级用户建库权限。
+     *
+     * @param conn 已连接维护库的 JDBC 连接
+     * @return 具备建库权限返回 true，否则返回 false
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun hasCreateDatabasePrivilege(conn: Connection): Boolean {
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery(
+                "SELECT r.rolsuper OR r.rolcreatedb FROM pg_catalog.pg_roles r WHERE r.rolname = current_user"
+            ).use { rs ->
+                return rs.next() && rs.getBoolean(1)
             }
         }
     }

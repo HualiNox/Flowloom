@@ -17,6 +17,7 @@ import com.mewrix.flowloom.core.database.DatabaseType
  * @property username 数据库用户名
  * @property encryptedPassword 经加密通道加密后的密码密文
  * @property sslMode SSL/TLS 连接模式
+ * @property createIfMissing 引导确认阶段若目标数据库不存在是否自动创建
  */
 data class DatabaseDraft(
     val type: DatabaseType,
@@ -26,7 +27,8 @@ data class DatabaseDraft(
     val schema: String,
     val username: String,
     val encryptedPassword: String,
-    val sslMode: DatabaseSslMode
+    val sslMode: DatabaseSslMode,
+    val createIfMissing: Boolean = false
 ) {
     /**
      * 生成供状态快照接口返回的脱敏摘要（不含任何密码字段）。
@@ -41,7 +43,8 @@ data class DatabaseDraft(
             database = database,
             schema = schema,
             username = username,
-            sslMode = sslMode
+            sslMode = sslMode,
+            createIfMissing = createIfMissing
         )
 
     /**
@@ -72,6 +75,7 @@ data class DatabaseDraft(
  * @property schema 目标 Schema 名称
  * @property username 数据库用户名
  * @property sslMode SSL/TLS 连接模式
+ * @property createIfMissing 引导确认阶段若目标数据库不存在是否自动创建
  */
 data class DatabaseDraftSummary(
     val type: DatabaseType,
@@ -80,5 +84,6 @@ data class DatabaseDraftSummary(
     val database: String,
     val schema: String,
     val username: String,
-    val sslMode: DatabaseSslMode
+    val sslMode: DatabaseSslMode,
+    val createIfMissing: Boolean
 )

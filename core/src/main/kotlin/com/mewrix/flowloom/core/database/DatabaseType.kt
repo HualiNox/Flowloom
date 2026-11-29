@@ -31,7 +31,9 @@ enum class DatabaseSslMode(
  * @property displayName 前端展示名称
  * @property defaultPort 默认服务端端口号
  * @property defaultSchema 默认 Schema 名称；不支持 Schema 概念时为 null
+ * @property maintenanceDatabase 用于探测与自动建库的默认维护库名称；不支持时为 null
  * @property supportsSchema 是否支持显式配置 Schema
+ * @property supportsCreateIfMissing 是否支持目标数据库不存在时自动创建
  * @property minimumMajorVersion 要求达到的最低数据库主版本号
  * @property supportedSslModes 当前数据库类型支持的 SSL 连接模式列表
  * @property migrationLocation 对应的 Flyway 迁移脚本位置
@@ -40,7 +42,9 @@ enum class DatabaseType(
     val displayName: String,
     val defaultPort: Int,
     val defaultSchema: String?,
+    val maintenanceDatabase: String?,
     val supportsSchema: Boolean,
+    val supportsCreateIfMissing: Boolean,
     val minimumMajorVersion: Int,
     val supportedSslModes: List<DatabaseSslMode>,
     val migrationLocation: String
@@ -50,7 +54,9 @@ enum class DatabaseType(
         displayName = "PostgreSQL",
         defaultPort = 5432,
         defaultSchema = "public",
+        maintenanceDatabase = "postgres",
         supportsSchema = true,
+        supportsCreateIfMissing = true,
         minimumMajorVersion = 14,
         supportedSslModes = DatabaseSslMode.entries,
         migrationLocation = "classpath:db/migration/postgresql"

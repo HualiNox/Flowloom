@@ -54,6 +54,7 @@ class DatabaseBootstrapService(
                     defaultPort = type.defaultPort,
                     defaultSchema = type.defaultSchema,
                     supportsSchema = type.supportsSchema,
+                    supportsCreateIfMissing = type.supportsCreateIfMissing,
                     minimumMajorVersion = type.minimumMajorVersion,
                     sslModes = type.supportedSslModes
                 )
@@ -145,7 +146,8 @@ class DatabaseBootstrapService(
                     schema = spec.schema,
                     username = spec.username,
                     encryptedPassword = encryptedPassword,
-                    sslMode = spec.sslMode
+                    sslMode = spec.sslMode,
+                    createIfMissing = spec.createIfMissing
                 )
             )
         }
@@ -194,6 +196,10 @@ class DatabaseBootstrapService(
             return invalidConfig("sslMode '$sslMode' is not supported for ${request.type.displayName}")
         }
 
+        if (request.createIfMissing && !request.type.supportsCreateIfMissing) {
+            return invalidConfig("createIfMissing is not supported for ${request.type.displayName}")
+        }
+
         return Result.success(
             DatabaseConnectionSpec(
                 type = request.type,
@@ -203,7 +209,8 @@ class DatabaseBootstrapService(
                 schema = schema,
                 username = username,
                 password = request.password,
-                sslMode = sslMode
+                sslMode = sslMode,
+                createIfMissing = request.createIfMissing
             )
         )
     }

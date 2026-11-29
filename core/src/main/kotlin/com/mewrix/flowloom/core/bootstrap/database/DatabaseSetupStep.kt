@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component
 /**
  * 数据库引导配置步骤。
  *
- * 在确认引导（`confirm`）阶段执行：先解密密码并执行 Flyway 数据库结构迁移，
+ * 在确认引导（`confirm`）阶段执行：先解密密码并执行数据库按需创建与 Flyway 结构迁移，
  * 迁移成功后再将加密配置持久化到 [DatabaseConfigStore]。
  * 因为运行期连接池支持延迟初始化，本步骤确认后无需重启服务即可生效（[requiresRestart] 为 false）。
  *
@@ -40,11 +40,11 @@ class DatabaseSetupStep(
     override fun summarize(draft: DatabaseDraft): Any = draft.toSummary()
 
     /**
-     * 确认引导时执行数据库迁移并持久化加密后的数据库配置。
+     * 确认引导时执行按需建库与 Flyway 迁移，并持久化加密后的数据库配置。
      * 任一环节失败时统一抛出 [StorageException]，使引导流程回退到编辑阶段并保留草稿。
      *
      * @param draft 内存中的数据库配置草稿
-     * @throws StorageException 解密、迁移或持久化失败时抛出
+     * @throws StorageException 解密、建库、迁移或持久化失败时抛出
      */
     override fun commit(draft: DatabaseDraft) {
         val config = draft.toDatabaseConfig()
@@ -52,7 +52,7 @@ class DatabaseSetupStep(
             val plainPassword = secretChannelManager
                 .getChannel(SecretChannelSpec.DATABASE)
                 .decryptText(config.encryptedPassword)
-            config.toConnectionSpec(plainPassword)
+            config.toConnectionSpec(plainPassword, createIfMissing = draft.createIfMissing)
         } catch (ex: CryptoException) {
             throw StorageException("Could not decrypt database credentials for bootstrap commit", ex)
         }

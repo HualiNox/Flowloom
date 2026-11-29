@@ -13,6 +13,7 @@ package com.mewrix.flowloom.core.database
  * @property username 数据库登录用户名
  * @property password 数据库登录明文密码
  * @property sslMode SSL/TLS 连接模式
+ * @property createIfMissing 目标数据库不存在时是否允许在引导确认阶段自动创建
  */
 class DatabaseConnectionSpec(
     val type: DatabaseType,
@@ -22,8 +23,28 @@ class DatabaseConnectionSpec(
     val schema: String,
     val username: String,
     val password: String,
-    val sslMode: DatabaseSslMode
+    val sslMode: DatabaseSslMode,
+    val createIfMissing: Boolean = false
 ) {
+    /**
+     * 基于当前连接规格替换目标数据库名称，用于连接维护库执行探测或建库。
+     *
+     * @param targetDatabase 替换后的数据库名称
+     * @return 新的 [DatabaseConnectionSpec] 实例
+     */
+    fun withDatabase(targetDatabase: String): DatabaseConnectionSpec =
+        DatabaseConnectionSpec(
+            type = type,
+            host = host,
+            port = port,
+            database = targetDatabase,
+            schema = schema,
+            username = username,
+            password = password,
+            sslMode = sslMode,
+            createIfMissing = false
+        )
+
     /**
      * 返回脱敏后的连接规格描述，隐藏明文密码。
      *
@@ -31,7 +52,7 @@ class DatabaseConnectionSpec(
      */
     override fun toString(): String =
         "DatabaseConnectionSpec(type=$type, host=$host, port=$port, database=$database, " +
-                "schema=$schema, username=$username, password=***, sslMode=$sslMode)"
+                "schema=$schema, username=$username, password=***, sslMode=$sslMode, createIfMissing=$createIfMissing)"
 }
 
 /**
@@ -61,9 +82,13 @@ data class DatabaseConfig(
      * 结合解密后的明文密码构造运行期连接规格。
      *
      * @param plainPassword 解密得到的数据库明文密码
+     * @param createIfMissing 目标数据库不存在时是否允许自动创建
      * @return 运行期 [DatabaseConnectionSpec]
      */
-    fun toConnectionSpec(plainPassword: String): DatabaseConnectionSpec =
+    fun toConnectionSpec(
+        plainPassword: String,
+        createIfMissing: Boolean = false
+    ): DatabaseConnectionSpec =
         DatabaseConnectionSpec(
             type = type,
             host = host,
@@ -72,6 +97,7 @@ data class DatabaseConfig(
             schema = schema,
             username = username,
             password = plainPassword,
-            sslMode = sslMode
+            sslMode = sslMode,
+            createIfMissing = createIfMissing
         )
 }

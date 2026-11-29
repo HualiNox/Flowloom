@@ -20,6 +20,7 @@ data class SupportedDatabasesResponse(
  * @property defaultPort 默认端口号
  * @property defaultSchema 默认 Schema 名称；不支持 Schema 时为 null
  * @property supportsSchema 是否支持配置 Schema
+ * @property supportsCreateIfMissing 是否支持目标数据库不存在时自动创建
  * @property minimumMajorVersion 要求的最低主版本号
  * @property sslModes 支持的 SSL/TLS 连接模式列表
  */
@@ -29,6 +30,7 @@ data class SupportedDatabaseDescriptor(
     val defaultPort: Int,
     val defaultSchema: String?,
     val supportsSchema: Boolean,
+    val supportsCreateIfMissing: Boolean,
     val minimumMajorVersion: Int,
     val sslModes: List<DatabaseSslMode>
 )

@@ -15,6 +15,7 @@ import com.mewrix.flowloom.core.database.DatabaseType
  * @property username 数据库登录用户名
  * @property password 数据库登录明文密码
  * @property sslMode SSL/TLS 连接模式；为 null 时默认使用 [DatabaseSslMode.PREFER]
+ * @property createIfMissing 目标数据库不存在时是否允许自动创建（默认 false）
  */
 class DatabaseConfigRequest(
     val type: DatabaseType,
@@ -24,7 +25,8 @@ class DatabaseConfigRequest(
     val schema: String? = null,
     val username: String,
     val password: String,
-    val sslMode: DatabaseSslMode? = null
+    val sslMode: DatabaseSslMode? = null,
+    val createIfMissing: Boolean = false
 ) {
     /**
      * 返回脱敏后的请求描述，隐藏明文密码。
@@ -33,5 +35,5 @@ class DatabaseConfigRequest(
      */
     override fun toString(): String =
         "DatabaseConfigRequest(type=$type, host=$host, port=$port, database=$database, " +
-                "schema=$schema, username=$username, password=***, sslMode=$sslMode)"
+                "schema=$schema, username=$username, password=***, sslMode=$sslMode, createIfMissing=$createIfMissing)"
 }
