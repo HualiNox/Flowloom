@@ -19,9 +19,10 @@ import org.springframework.stereotype.Service
 /**
  * 管理引导向导。
  *
- * 引导期间各步骤的数据只保存在内存草稿中，不持久化。最后一步是重置管理员账号，也就是 [confirm]：
- * 校验通过后按顺序持久化实例信息、各步骤的草稿，最后更新管理员凭据，
- * 其中的重置标记就是引导完成的标记。进程重启会丢弃未确认的草稿。
+ * - 初次引导期间各步骤数据只保存在内存草稿中，最后一步为重置管理员账号（[confirm]），
+ *   校验通过后按顺序持久化各步骤草稿与管理员凭据；
+ * - 若管理员凭据已重置但存在步骤配置缺失（`any(step) != COMPLETED`），进入 [BootstrapPhase.UPGRADING] 升级补齐阶段，
+ *   补齐最后一项缺失步骤时直接持久化并转为 [BootstrapPhase.INITIALIZED]，无需重设管理员密码。
  *
  * 并发约定：[phase] 和 [drafts] 只在持有 [lock] 时读写；[snapshot] 是不可变对象，
  * 每次状态变化后整体替换，所以读取（状态接口、过滤器）不需要加锁。
@@ -53,11 +54,11 @@ class BootstrapService(
 
     /**
      * 当前阶段，只在持有 [lock] 时读写。
-     * 启动时只读一次管理员凭据的重置标记：已重置为 INITIALIZED，否则为 EDITING。
-     * 此时账户可能还不存在（首次启动，由 InitialAdminAccountRunner 随后创建），按未重置处理。
+     * - 管理员凭据未重置：`EDITING`（首次启动）
+     * - 管理员凭据已重置且存在未完成步骤：`UPGRADING`（升级补齐）
+     * - 管理员凭据已重置且全部步骤就绪：`INITIALIZED`
      */
-    private var phase: BootstrapPhase =
-        if (userService.adminCredentialsReset()) BootstrapPhase.INITIALIZED else BootstrapPhase.EDITING
+    private var phase: BootstrapPhase = resolveInitialPhase()
 
     /** 当前状态的快照，供无锁读取 */
     @Volatile
@@ -70,12 +71,17 @@ class BootstrapService(
     fun isInitialized(): Boolean = snapshot.phase == BootstrapPhase.INITIALIZED
 
     /**
-     * 在已初始化阶段更新持久化配置后刷新内存状态快照，使状态接口立即反映最新的配置完整度。
+     * 在更新持久化配置后刷新内存状态快照，并根据各步骤完成度同步维护 `UPGRADING` / `INITIALIZED` 状态。
      *
      * @return 刷新后的最新 [GetStatusResponse]
      */
     fun refreshSnapshot(): GetStatusResponse =
         synchronized(lock) {
+            if (phase == BootstrapPhase.UPGRADING && steps.all { it.isConfigured() }) {
+                phase = BootstrapPhase.INITIALIZED
+            } else if (phase == BootstrapPhase.INITIALIZED && steps.any { !it.isConfigured() }) {
+                phase = BootstrapPhase.UPGRADING
+            }
             publishSnapshot()
         }
 
@@ -93,37 +99,76 @@ class BootstrapService(
         }
 
     /**
-     * 写入或覆盖某个步骤的草稿，不持久化。已填写的步骤可以再次保存，相当于回退修改。
+     * 写入或覆盖某个步骤的配置：
+     * - 在 [BootstrapPhase.EDITING] 阶段：保存为内存草稿，待 [confirm] 时统一落盘；
+     * - 在 [BootstrapPhase.UPGRADING] 阶段：仅允许补齐尚处于缺失状态的步骤，直接落盘持久化，
+     *   当所有步骤均为 COMPLETED 时自动切换为 [BootstrapPhase.INITIALIZED]。
      *
-     * 过滤器放行请求后，阶段仍可能被另一个请求改变（例如正在确认），
-     * 所以阶段和依赖在锁内检查，不能依赖过滤器的判断。
-     *
+     * @param step 目标引导步骤定义
      * @param prepare 校验请求并生成草稿，在锁内执行，保证校验和保存之间阶段不会变化
      * @return 保存后的快照
      */
     fun <D : Any> saveDraft(step: SetupStep<D>, prepare: () -> Result<D>): Result<GetStatusResponse> {
         require(step in steps) { "Setup step ${step.id} is not registered" }
 
-        synchronized(lock) {
+        val upgradingDraft: D = synchronized(lock) {
             when (phase) {
                 BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
                 BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
-                BootstrapPhase.EDITING -> Unit
-            }
+                BootstrapPhase.EDITING -> {
+                    val missing = step.dependsOn.filterNot(drafts::containsKey)
+                    if (missing.isNotEmpty()) {
+                        return Result.error(BootstrapErrorCode.STEP_NOT_READY, missing.joinToString())
+                    }
 
-            val missing = step.dependsOn.filterNot(drafts::containsKey)
-            if (missing.isNotEmpty()) {
-                return Result.error(BootstrapErrorCode.STEP_NOT_READY, missing.joinToString())
-            }
+                    val prepared = prepare()
+                    if (prepared.errorCode != CommonErrorCode.OK) {
+                        return Result.error(prepared.errorCode, *prepared.args)
+                    }
 
-            val prepared = prepare()
-            if (prepared.errorCode != CommonErrorCode.OK) {
-                return Result.error(prepared.errorCode, *prepared.args)
-            }
+                    drafts[step.id] = checkNotNull(prepared.data) { "Setup step ${step.id} returned no draft" }
+                    return Result.success(publishSnapshot())
+                }
 
-            drafts[step.id] = checkNotNull(prepared.data) { "Setup step ${step.id} returned no draft" }
-            return Result.success(publishSnapshot())
+                BootstrapPhase.UPGRADING -> {
+                    if (step.isConfigured()) {
+                        return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                    }
+                    val missing = step.dependsOn.filterNot { dep -> stepsById[dep]?.isConfigured() == true }
+                    if (missing.isNotEmpty()) {
+                        return Result.error(BootstrapErrorCode.STEP_NOT_READY, missing.joinToString())
+                    }
+
+                    val prepared = prepare()
+                    if (prepared.errorCode != CommonErrorCode.OK) {
+                        return Result.error(prepared.errorCode, *prepared.args)
+                    }
+
+                    phase = BootstrapPhase.CONFIRMING
+                    publishSnapshot()
+                    checkNotNull(prepared.data) { "Setup step ${step.id} returned no draft" }
+                }
+            }
         }
+
+        val committed = try {
+            tryWrite(step.id) { step.commit(upgradingDraft) }
+        } catch (ex: RuntimeException) {
+            reopenPhase(BootstrapPhase.UPGRADING)
+            throw ex
+        }
+        if (!committed) {
+            reopenPhase(BootstrapPhase.UPGRADING)
+            return Result.error(BootstrapErrorCode.CONFIRM_FAILED, step.id)
+        }
+
+        val updatedSnapshot = synchronized(lock) {
+            phase = if (steps.all { it.isConfigured() }) BootstrapPhase.INITIALIZED else BootstrapPhase.UPGRADING
+            drafts.clear()
+            publishSnapshot()
+        }
+        step.afterConfirmed(upgradingDraft)
+        return Result.success(updatedSnapshot)
     }
 
     /**
@@ -143,6 +188,7 @@ class BootstrapService(
         val (pending, newPasswordHash) = synchronized(lock) {
             when (phase) {
                 BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                BootstrapPhase.UPGRADING -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
                 BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
                 BootstrapPhase.EDITING -> Unit
             }
@@ -167,11 +213,11 @@ class BootstrapService(
             commitAll(pending, request.username, newPasswordHash)
         } catch (ex: RuntimeException) {
             // 非预期异常也要退出 CONFIRMING，否则之后所有修改都会被拒绝
-            reopenForEditing()
+            reopenPhase(BootstrapPhase.EDITING)
             throw ex
         }
         if (failedStep != null) {
-            reopenForEditing()
+            reopenPhase(BootstrapPhase.EDITING)
             return Result.error(
                 BootstrapErrorCode.CONFIRM_FAILED,
                 failedStep,
@@ -228,13 +274,23 @@ class BootstrapService(
             false
         }
 
-    /** 确认失败后回到编辑阶段，草稿保留 */
-    private fun reopenForEditing() {
+    /** 确认或升级提交失败后恢复到目标可编辑阶段 */
+    private fun reopenPhase(targetPhase: BootstrapPhase) {
         synchronized(lock) {
-            phase = BootstrapPhase.EDITING
+            phase = targetPhase
             publishSnapshot()
         }
     }
+
+    /** 根据管理员凭据重置状态与各步骤配置完整度判定启动初始阶段 */
+    private fun resolveInitialPhase(): BootstrapPhase =
+        if (!userService.adminCredentialsReset()) {
+            BootstrapPhase.EDITING
+        } else if (steps.any { !it.isConfigured() }) {
+            BootstrapPhase.UPGRADING
+        } else {
+            BootstrapPhase.INITIALIZED
+        }
 
     /** 根据当前阶段和草稿生成新快照并发布，必须在持有 [lock] 时调用 */
     private fun publishSnapshot(): GetStatusResponse =
@@ -242,7 +298,8 @@ class BootstrapService(
 
     private fun buildSnapshot(): GetStatusResponse {
         val editing = phase == BootstrapPhase.EDITING
-        val initialized = phase == BootstrapPhase.INITIALIZED
+        val upgrading = phase == BootstrapPhase.UPGRADING
+        val persistedStage = upgrading || phase == BootstrapPhase.INITIALIZED
         val instanceSnapshot = instanceService.snapshot()
         val instanceUrl = (drafts[INSTANCE_STEP_ID] as? InstanceDraft)?.url
             ?: instanceSnapshot.url?.takeIf { it.isNotBlank() }
@@ -254,19 +311,19 @@ class BootstrapService(
             canConfirm = editing && steps.all { it.id in drafts },
             steps = steps.map { step ->
                 val draft = drafts[step.id]
-                val configured = if (initialized) step.isConfigured() else draft != null
+                val configured = if (persistedStage) step.isConfigured() else draft != null
                 val dependenciesReady = step.dependsOn.all { dep ->
-                    if (initialized) stepsById[dep]?.isConfigured() == true else dep in drafts
+                    if (persistedStage) stepsById[dep]?.isConfigured() == true else dep in drafts
                 }
                 SetupStepStatus(
                     id = step.id,
                     order = step.order,
                     state = if (configured) StepState.COMPLETED else StepState.PENDING,
-                    editable = (editing || (initialized && !configured)) && dependenciesReady,
+                    editable = (editing || (upgrading && !configured)) && dependenciesReady,
                     dependsOn = step.dependsOn,
                     requiresRestart = step.requiresRestart,
                     summary = draft?.let(step.unchecked()::summarize)
-                        ?: if (initialized && configured) step.persistedSummary() else null
+                        ?: if (persistedStage && configured) step.persistedSummary() else null
                 )
             }
         )

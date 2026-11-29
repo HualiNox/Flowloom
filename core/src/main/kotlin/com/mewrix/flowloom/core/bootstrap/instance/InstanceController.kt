@@ -1,5 +1,7 @@
 package com.mewrix.flowloom.core.bootstrap.instance
 
+import com.mewrix.flowloom.core.bootstrap.BootstrapErrorCode
+import com.mewrix.flowloom.core.bootstrap.BootstrapPhase
 import com.mewrix.flowloom.core.bootstrap.BootstrapService
 import com.mewrix.flowloom.core.bootstrap.dto.request.InstanceConfigRequest
 import com.mewrix.flowloom.core.bootstrap.dto.response.InstancePingResponse
@@ -20,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController
  * 实例基础信息与自检探测控制器。
  *
  * - `GET /api/v1/instance/ping`：公开探针，供外部 URL 可达性验证使用；
- * - `GET /api/v1/instance` 与 `PUT /api/v1/instance`：已初始化阶段读取或补齐/更新实例配置（受登录与引导过滤器保护）。
+ * - `GET /api/v1/instance` 与 `PUT /api/v1/instance`：读取或更新实例配置（受登录过滤器保护）。
  *
  * @param instanceService 实例信息服务
  * @param instanceProbeService 实例 URL 后端可达性探测服务
@@ -45,16 +47,27 @@ class InstanceController(
         apiResponseFactory.success(instanceService.snapshot())
 
     /**
-     * 在实例初始化完成后更新或补齐实例对外访问 URL（例如旧版升级后缺失 URL 或变更域名时使用）。
-     * 会先校验格式并执行后端可达性探测，通过后落盘并刷新状态快照。
+     * 在升级补齐或已初始化阶段更新实例对外访问 URL。
+     * 会先校验格式并执行后端可达性探测，通过后落盘并刷新引导状态快照（若正处于 `UPGRADING` 且其余步骤已完成则自动转为 `INITIALIZED`）。
      *
      * @param body 实例访问 URL 请求
-     * @return 更新后的 [InstanceConfig]；校验或探测失败时返回 400 错误响应
+     * @return 更新后的 [InstanceConfig]；阶段不允许、格式错误或探测失败时返回对应错误响应
      */
     @PutMapping
     fun updateInstanceUrl(
         @RequestBody body: InstanceConfigRequest
     ): ResponseEntity<ApiResponse<InstanceConfig>> {
+        when (bootstrapService.snapshot().phase) {
+            BootstrapPhase.EDITING -> return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(apiResponseFactory.error(BootstrapErrorCode.INSTANCE_NOT_INITIALIZED))
+
+            BootstrapPhase.CONFIRMING -> return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(apiResponseFactory.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING))
+
+            BootstrapPhase.UPGRADING,
+            BootstrapPhase.INITIALIZED -> Unit
+        }
+
         val validated = InstanceUrlSupport.normalizeAndValidate(body.url)
         if (validated.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)

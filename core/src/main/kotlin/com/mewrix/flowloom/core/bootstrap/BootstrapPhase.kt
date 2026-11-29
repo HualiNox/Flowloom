@@ -1,17 +1,20 @@
 package com.mewrix.flowloom.core.bootstrap
 
 /**
- * 引导的阶段，保存在内存中。阶段只会按 EDITING → CONFIRMING → INITIALIZED 前进，
- * 唯一的例外是确认失败时从 CONFIRMING 回到 EDITING。
- * 启动时由 admin.json 的重置标记决定是 EDITING 还是 INITIALIZED。
+ * 引导的阶段，保存在内存中。
+ * - 初次部署（`admin.json` 未重置）：按 `EDITING → CONFIRMING → INITIALIZED` 前进（确认失败时回到 `EDITING`）；
+ * - 版本升级（`admin.json` 已重置但存在步骤配置缺失）：进入 `UPGRADING`，补齐缺失步骤即自动转为 `INITIALIZED`。
  */
 enum class BootstrapPhase {
-    /** 引导中，草稿可以修改 */
+    /** 引导中（管理员初始凭据尚未重置），草稿可以修改 */
     EDITING,
 
-    /** 正在把草稿写入文件，拒绝修改和重复确认 */
+    /** 正在把配置写入持久化存储，拒绝并发修改与重复提交 */
     CONFIRMING,
 
-    /** 引导已完成，引导接口全部锁定 */
+    /** 已完成过初次引导，但仍有步骤配置缺失（如升级新增实例 URL），需补齐后解锁应用 */
+    UPGRADING,
+
+    /** 引导与全部必需步骤配置均已完成，引导接口全部锁定 */
     INITIALIZED
 }

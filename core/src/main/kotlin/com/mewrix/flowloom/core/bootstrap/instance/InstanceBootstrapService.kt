@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service
 
 /**
  * 实例配置引导业务服务，负责校验实例对外访问 URL、执行后端可达性探测，
- * 并在探测通过后保存为引导草稿。
+ * 并在探测通过后保存为引导草稿（升级阶段则直接持久化并刷新状态）。
  *
  * @param bootstrapService 引导流程管理服务
  * @param instanceSetupStep 实例引导步骤定义
@@ -59,7 +59,7 @@ class InstanceBootstrapService(
     }
 
     /**
-     * 校验实例 URL 格式并执行后端可达性预检，通过后保存为引导草稿。
+     * 校验实例 URL 格式并执行后端可达性预检，通过后保存为引导草稿（升级阶段缺失时直接持久化并推进状态）。
      * 网络探测在 [BootstrapService] 锁外执行，避免阻塞引导状态快照读取。
      *
      * @param request 实例 URL 配置请求
@@ -69,6 +69,12 @@ class InstanceBootstrapService(
         when (bootstrapService.snapshot().phase) {
             BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
             BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
+            BootstrapPhase.UPGRADING -> {
+                if (instanceSetupStep.isConfigured()) {
+                    return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                }
+            }
+
             BootstrapPhase.EDITING -> Unit
         }
 

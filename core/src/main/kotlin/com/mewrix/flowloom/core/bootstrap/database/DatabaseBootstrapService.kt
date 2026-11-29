@@ -118,7 +118,7 @@ class DatabaseBootstrapService(
     }
 
     /**
-     * 校验数据库连接参数并执行连通性、权限、空库与迁移预检，全部通过后加密保存为引导草稿。
+     * 校验数据库连接参数并执行连通性、权限、空库与迁移预检，全部通过后加密保存为引导草稿（升级阶段缺失时直接持久化）。
      * 网络探测在 [BootstrapService] 锁外执行，避免阻塞引导状态快照读取；
      * 若提交密码与当前草稿占位密码匹配，则自动复用并重新加密保存。
      *
@@ -129,6 +129,12 @@ class DatabaseBootstrapService(
         when (bootstrapService.snapshot().phase) {
             BootstrapPhase.INITIALIZED -> return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
             BootstrapPhase.CONFIRMING -> return Result.error(BootstrapErrorCode.BOOTSTRAP_CONFIRMING)
+            BootstrapPhase.UPGRADING -> {
+                if (databaseSetupStep.isConfigured()) {
+                    return Result.error(BootstrapErrorCode.INSTANCE_ALREADY_INITIALIZED)
+                }
+            }
+
             BootstrapPhase.EDITING -> Unit
         }
 
