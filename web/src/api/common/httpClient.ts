@@ -26,6 +26,8 @@ export class ApiRequestError extends Error {
   readonly status: number;
   /** Core 返回的业务错误码或客户端生成的传输层错误码。 */
   readonly code: string;
+  /** 错误响应附带的业务载荷（如确认失败时的 failedStep）。 */
+  readonly data?: unknown;
   /** 是否为断网/后端未启动等传输层异常。 */
   readonly isNetworkError: boolean;
 
@@ -33,12 +35,14 @@ export class ApiRequestError extends Error {
     message: string;
     status: number;
     code: string;
+    data?: unknown;
     isNetworkError?: boolean;
   }) {
     super(options.message);
     this.name = 'ApiRequestError';
     this.status = options.status;
     this.code = options.code;
+    this.data = options.data;
     this.isNetworkError = options.isNetworkError ?? false;
   }
 }
@@ -97,6 +101,7 @@ export async function apiRequest<T>(
       message: payload?.message || `HTTP ${response.status}`,
       status: response.status,
       code: payload?.code || `HTTP_${response.status}`,
+      data: payload?.data,
     });
   }
 

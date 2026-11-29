@@ -76,9 +76,16 @@ export function useAuthSession() {
    */
   async function refreshStatus(): Promise<BootstrapStatusResponse> {
     const status = await getBootstrapStatus();
+    applyBootstrapStatus(status);
+    return status;
+  }
+
+  /**
+   * 使用最新引导状态快照同步全局会话状态（例如保存引导草稿返回新快照后）。
+   */
+  function applyBootstrapStatus(status: BootstrapStatusResponse): void {
     bootstrapStatus.value = status;
     sessionChecked.value = true;
-    return status;
   }
 
   /**
@@ -116,6 +123,7 @@ export function useAuthSession() {
     checkingSession: computed(() => checkingSession.value),
     ensureSessionChecked,
     refreshStatus,
+    applyBootstrapStatus,
     signIn,
     signOut,
     clearLocalSession,

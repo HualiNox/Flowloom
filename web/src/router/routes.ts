@@ -4,4 +4,5 @@
 
 export const ROUTE_NAMES = {
   LOGIN: 'login',
+  BOOTSTRAP: 'bootstrap',
 } as const;
