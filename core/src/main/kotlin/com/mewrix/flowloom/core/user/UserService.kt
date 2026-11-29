@@ -3,7 +3,7 @@ package com.mewrix.flowloom.core.user
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
-import com.mewrix.flowloom.core.common.service.PasswordHasher
+import com.mewrix.flowloom.core.crypto.PasswordHasher
 import com.mewrix.flowloom.core.storage.StorageException
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
