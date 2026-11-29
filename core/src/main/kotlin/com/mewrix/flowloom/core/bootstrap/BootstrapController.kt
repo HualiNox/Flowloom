@@ -7,6 +7,7 @@ import com.mewrix.flowloom.core.bootstrap.database.DatabaseBootstrapService
 import com.mewrix.flowloom.core.bootstrap.dto.request.AdminAccountRequest
 import com.mewrix.flowloom.core.bootstrap.dto.request.DatabaseConfigRequest
 import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
+import com.mewrix.flowloom.core.bootstrap.dto.response.DatabaseTestResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.GetStatusResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabasesResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
@@ -28,7 +29,7 @@ import org.springframework.web.bind.annotation.RestController
  *
  * @param apiResponseFactory 统一响应包装工厂
  * @param bootstrapService 引导状态与步骤草稿管理服务
- * @param databaseBootstrapService 数据库引导配置服务
+ * @param databaseBootstrapService 数据库引导配置与连通性测试服务
  * @param authService 管理员凭据重置与引导确认协调服务
  * @param sessionCookieManager 会话 Cookie 管理器
  */
@@ -61,10 +62,25 @@ class BootstrapController(
         apiResponseFactory.success(databaseBootstrapService.supportedDatabases())
 
     /**
-     * 校验并保存数据库引导草稿（密码经信封加密后暂存内存，不落盘）。
+     * 测试数据库连接配置：依次校验连通性与版本、只读/读写与建表权限、空库检查与 Flyway 迁移预检。
+     * 不保存草稿，也不会对目标数据库留下测试残留。
      *
      * @param body 数据库连接配置请求
-     * @return 成功时返回更新后的引导状态快照；参数校验失败或阶段冲突时返回对应错误响应
+     * @return 参数合法时返回分阶段测试结果（HTTP 200）；参数校验失败返回对应错误响应
+     */
+    @PostMapping("/database/test")
+    fun testDatabaseConnection(
+        @RequestBody body: DatabaseConfigRequest
+    ): ResponseEntity<ApiResponse<DatabaseTestResponse>> {
+        val result = databaseBootstrapService.testConnection(body)
+        return ResponseEntity.status(statusOf(result.errorCode)).body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 校验并预检数据库配置后保存引导草稿（密码经信封加密后暂存内存，不落盘）。
+     *
+     * @param body 数据库连接配置请求
+     * @return 成功时返回更新后的引导状态快照；参数校验失败、探测失败或阶段冲突时返回对应错误响应
      */
     @PutMapping("/database")
     fun saveDatabaseDraft(
@@ -97,7 +113,7 @@ class BootstrapController(
     }
 
     /**
-     * 业务码对应的 HTTP 状态：阶段冲突 409，已初始化 403，写入失败 500，其余校验错误 400。
+     * 业务码对应的 HTTP 状态：阶段冲突 409，已初始化 403，写入失败 500，其余校验或连接错误 400。
      *
      * @param errorCode 业务错误码
      * @return 对应的 HTTP 状态码
