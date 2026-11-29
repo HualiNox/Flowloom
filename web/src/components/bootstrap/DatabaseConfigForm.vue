@@ -28,7 +28,7 @@ import {
   type DatabaseSslMode,
   type DatabaseType,
   type SupportedDatabaseDescriptor,
-} from '@/api/bootstrap/bootstrapApi';
+} from '@/api/bootstrap/types';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCheckbox from '@/components/base/FlCheckbox.vue';

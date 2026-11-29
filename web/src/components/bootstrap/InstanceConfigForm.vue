@@ -11,7 +11,7 @@ import {useI18n} from 'vue-i18n';
 import type {
   InstanceConfigRequest,
   InstanceDraftSummary,
-} from '@/api/bootstrap/bootstrapApi';
+} from '@/api/bootstrap/types';
 import {getApiBaseUrl} from '@/api/common/httpClient';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';

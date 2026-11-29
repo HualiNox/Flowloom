@@ -8,7 +8,7 @@
 import {ArrowRight, Eye, EyeOff, KeyRound, User} from '@lucide/vue';
 import {computed, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
-import type {LoginRequest} from '@/api/auth/authApi';
+import type {LoginRequest} from '@/api/auth/types';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlInput from '@/components/base/FlInput.vue';

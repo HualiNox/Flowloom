@@ -16,18 +16,20 @@ import {
 import {computed, onMounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
-import {AUTH_ERROR_CODE} from '@/api/auth/authApi';
+import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {
-  BOOTSTRAP_ERROR_CODE,
-  BOOTSTRAP_PHASE,
-  BOOTSTRAP_STEP_ID,
   confirmBootstrap,
   getSupportedDatabases,
   saveDatabaseDraft,
   saveInstanceDraft,
-  STEP_STATE,
   testDatabaseConnection,
   testInstanceUrl,
+} from '@/api/bootstrap/bootstrapApi';
+import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
+import {
+  BOOTSTRAP_PHASE,
+  BOOTSTRAP_STEP_ID,
+  STEP_STATE,
   type AdminAccountRequest,
   type BootstrapStatusResponse,
   type ConfirmBootstrapResponse,
@@ -39,7 +41,7 @@ import {
   type InstanceTestResponse,
   type SetupStepStatus,
   type SupportedDatabaseDescriptor,
-} from '@/api/bootstrap/bootstrapApi';
+} from '@/api/bootstrap/types';
 import {ApiRequestError} from '@/api/common/httpClient';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';

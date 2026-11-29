@@ -5,7 +5,7 @@
  */
 
 import {useI18n} from 'vue-i18n';
-import type {InstanceTestResponse} from '@/api/bootstrap/bootstrapApi';
+import type {InstanceTestResponse} from '@/api/bootstrap/types';
 import FlAlert from '@/components/base/FlAlert.vue';
 
 interface InstanceTestResultProps {

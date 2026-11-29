@@ -3,17 +3,14 @@
  */
 
 import {computed, ref} from 'vue';
-import {
-  AUTH_ERROR_CODE,
-  login,
-  logout,
-  type LoginRequest,
-} from '@/api/auth/authApi';
+import {login, logout} from '@/api/auth/authApi';
+import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
+import type {LoginRequest} from '@/api/auth/types';
+import {getBootstrapStatus} from '@/api/bootstrap/bootstrapApi';
 import {
   BOOTSTRAP_PHASE,
-  getBootstrapStatus,
   type BootstrapStatusResponse,
-} from '@/api/bootstrap/bootstrapApi';
+} from '@/api/bootstrap/types';
 import {ApiRequestError} from '@/api/common/httpClient';
 
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);

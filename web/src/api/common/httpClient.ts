@@ -2,7 +2,13 @@
  * 面向 Flowloom Core 会话 Cookie 认证的通用 HTTP 客户端。
  */
 
-import type {ApiResponse} from '@/api/common/types';
+import {CLIENT_ERROR_CODE} from '@/api/common/errorCodes';
+import type {
+  ApiRequestErrorOptions,
+  ApiResponse,
+  LocaleProvider,
+  RequestOptions,
+} from '@/api/common/types';
 
 /** 可选的后端基地址；留空时走同源或 Vite 开发代理（/api）。 */
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(
@@ -34,9 +40,6 @@ export function getApiBaseUrl(): string {
   return typeof window !== 'undefined' ? window.location.origin : '';
 }
 
-/** 返回当前 Accept-Language 请求头值的回调类型。 */
-type LocaleProvider = () => string;
-
 let activeLocaleProvider: LocaleProvider = () => 'zh-CN';
 
 /** 注册语言提供器，用于随请求自动携带 Accept-Language 头对接后端国际化。 */
@@ -55,13 +58,7 @@ export class ApiRequestError extends Error {
   /** 是否为断网/后端未启动等传输层异常。 */
   readonly isNetworkError: boolean;
 
-  constructor(options: {
-    message: string;
-    status: number;
-    code: string;
-    data?: unknown;
-    isNetworkError?: boolean;
-  }) {
+  constructor(options: ApiRequestErrorOptions) {
     super(options.message);
     this.name = 'ApiRequestError';
     this.status = options.status;
@@ -69,13 +66,6 @@ export class ApiRequestError extends Error {
     this.data = options.data;
     this.isNetworkError = options.isNetworkError ?? false;
   }
-}
-
-/** 单次 HTTP 请求配置。 */
-export interface RequestOptions {
-  readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
-  readonly body?: unknown;
-  readonly signal?: AbortSignal;
 }
 
 /**
@@ -113,7 +103,7 @@ export async function apiRequest<T>(
     throw new ApiRequestError({
       message,
       status: 0,
-      code: 'NETWORK_ERROR',
+      code: CLIENT_ERROR_CODE.NETWORK_ERROR,
       isNetworkError: true,
     });
   }
@@ -133,7 +123,7 @@ export async function apiRequest<T>(
     throw new ApiRequestError({
       message: 'Empty response from server',
       status: response.status,
-      code: 'INVALID_RESPONSE',
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
     });
   }
 

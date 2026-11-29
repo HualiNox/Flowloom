@@ -6,7 +6,7 @@
  */
 
 import {useI18n} from 'vue-i18n';
-import type {DatabaseTestResponse} from '@/api/bootstrap/bootstrapApi';
+import type {DatabaseTestResponse} from '@/api/bootstrap/types';
 import FlAlert from '@/components/base/FlAlert.vue';
 
 interface DatabaseTestResultProps {
