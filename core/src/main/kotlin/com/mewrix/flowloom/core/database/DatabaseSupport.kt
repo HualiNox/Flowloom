@@ -3,6 +3,7 @@ package com.mewrix.flowloom.core.database
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.configuration.FluentConfiguration
 import org.postgresql.ds.PGSimpleDataSource
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver
 import javax.sql.DataSource
 
 /**
@@ -39,6 +40,15 @@ internal object DatabaseSupport {
      */
     fun isValidSchemaName(schema: String): Boolean =
         SCHEMA_NAME_PATTERN.matches(schema)
+
+    /**
+     * 对 SQL 标识符进行双引号转义，用于探测 SQL 中的 Schema 与临时表名拼接。
+     *
+     * @param identifier 已校验的 SQL 标识符
+     * @return 双引号包裹后的安全 SQL 标识符
+     */
+    fun quoteIdentifier(identifier: String): String =
+        "\"${identifier.replace("\"", "\"\"")}\""
 
     /**
      * 使用驱动原生结构化 [DataSource]（如 [PGSimpleDataSource]）分项构建非池化数据源，
@@ -122,5 +132,18 @@ internal object DatabaseSupport {
         }
 
         return config.load()
+    }
+
+    /**
+     * 统计类路径下待迁移脚本（`V*.sql`）数量，用于目标 Schema 尚不存在时的预检展示。
+     *
+     * @param type 数据库类型
+     * @return 扫描到的版本化迁移脚本数量
+     */
+    fun countClasspathMigrations(type: DatabaseType): Int {
+        val path = type.migrationLocation.removePrefix("classpath:").trimStart('/')
+        val pattern = "classpath*:$path/V*.sql"
+        val resources = PathMatchingResourcePatternResolver().getResources(pattern)
+        return resources.count { it.exists() }
     }
 }

@@ -1,0 +1,557 @@
+package com.mewrix.flowloom.core.database
+
+import org.flywaydb.core.api.FlywayException
+import org.slf4j.LoggerFactory
+import org.springframework.stereotype.Service
+import java.sql.Connection
+import java.sql.SQLException
+import java.util.UUID
+import javax.sql.DataSource
+
+/**
+ * 数据库连通性、权限、空库与 Flyway 迁移预检服务。
+ *
+ * 所有检测操作均为无副作用或事务回滚探测：
+ * - 连通性阶段校验网络连通、认证与最低主版本要求；
+ * - 权限阶段校验非只读会话、Schema/建库权限，并在回滚事务内探测建表/改表/读写/删表权限；
+ * - 迁移与空库阶段校验目标数据库/Schema 不存在已有对象或数据，并运行 Flyway 校验防止确认时迁移失败。
+ */
+@Service
+class DatabaseProbeService {
+    companion object {
+        private const val SQLSTATE_INVALID_PASSWORD = "28P01"
+        private const val SQLSTATE_INVALID_AUTHORIZATION = "28000"
+        private const val SQLSTATE_INVALID_CATALOG = "3D000"
+        private const val SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
+        private const val SQLSTATE_READ_ONLY_TRANSACTION = "25006"
+        private const val FLYWAY_HISTORY_TABLE = "flyway_schema_history"
+    }
+
+    private val log = LoggerFactory.getLogger(DatabaseProbeService::class.java)
+
+    /**
+     * 对目标数据库执行连通性、权限及空库/迁移预检三阶段探测。
+     *
+     * @param spec 待探测的数据库连接规格
+     * @return 包含各阶段明细与汇总结果的 [DatabaseProbeResult]
+     */
+    fun probe(spec: DatabaseConnectionSpec): DatabaseProbeResult {
+        val dataSource = DatabaseSupport.buildDriverDataSource(
+            spec = spec,
+            connectTimeoutSeconds = 5,
+            socketTimeoutSeconds = 10
+        )
+
+        val connection = try {
+            dataSource.connection
+        } catch (ex: SQLException) {
+            val code = classifyConnectionError(ex)
+            val detail = sanitizeExceptionMessage(ex)
+            log.debug("Database connectivity probe failed with SQLState={}: {}", ex.sqlState, detail)
+            return failAtConnectivity(code, detail, databaseVersion = null)
+        }
+
+        val checks = mutableListOf<DatabaseCheckItem>()
+        connection.use { conn ->
+            val connectivityFailure = checkConnectivityAndVersion(conn, spec)
+            if (connectivityFailure != null) {
+                return failAtConnectivity(
+                    connectivityFailure.first,
+                    connectivityFailure.second,
+                    connectivityFailure.third
+                )
+            }
+            val databaseVersion = conn.metaData.databaseProductVersion
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.CONNECTIVITY,
+                status = DatabaseCheckStatus.PASSED,
+                detail = databaseVersion
+            )
+
+            val schemaExists = try {
+                schemaExists(conn, spec.schema)
+            } catch (ex: SQLException) {
+                val detail = sanitizeExceptionMessage(ex)
+                return failAtPermissions(checks, databaseVersion, DatabaseErrorCode.DATABASE_PERMISSION_DENIED, detail)
+            }
+
+            val permissionFailure = checkPermissions(conn, spec, schemaExists)
+            if (permissionFailure != null) {
+                return failAtPermissions(checks, databaseVersion, permissionFailure.first, permissionFailure.second)
+            }
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.PERMISSIONS,
+                status = DatabaseCheckStatus.PASSED
+            )
+
+            val migrationResult = checkCleanlinessAndMigration(conn, dataSource, spec, schemaExists)
+            if (migrationResult.errorCode != null) {
+                checks += DatabaseCheckItem(
+                    stage = DatabaseCheckStage.MIGRATION,
+                    status = DatabaseCheckStatus.FAILED,
+                    errorCode = migrationResult.errorCode,
+                    detail = migrationResult.detail
+                )
+                return DatabaseProbeResult(
+                    success = false,
+                    databaseVersion = databaseVersion,
+                    pendingMigrations = migrationResult.pendingCount,
+                    checks = checks,
+                    failureCode = migrationResult.errorCode,
+                    failureDetail = migrationResult.detail
+                )
+            }
+
+            checks += DatabaseCheckItem(
+                stage = DatabaseCheckStage.MIGRATION,
+                status = DatabaseCheckStatus.PASSED,
+                detail = migrationResult.detail
+            )
+
+            return DatabaseProbeResult(
+                success = true,
+                databaseVersion = databaseVersion,
+                pendingMigrations = migrationResult.pendingCount,
+                checks = checks
+            )
+        }
+    }
+
+    /**
+     * 检查连接活性与数据库主版本号是否满足最低要求。
+     *
+     * @param conn 已建立的 JDBC 连接
+     * @param spec 目标数据库连接规格
+     * @return 检查失败时返回 `(错误码, 详情, 已识别版本号)`；通过时返回 null
+     */
+    private fun checkConnectivityAndVersion(
+        conn: Connection,
+        spec: DatabaseConnectionSpec
+    ): Triple<DatabaseErrorCode, String, String?>? {
+        return try {
+            if (!conn.isValid(5)) {
+                return Triple(
+                    DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
+                    "Database connection validation failed",
+                    null
+                )
+            }
+            conn.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT 1").close()
+            }
+            val meta = conn.metaData
+            val versionText = meta.databaseProductVersion
+            val major = meta.databaseMajorVersion
+            if (major < spec.type.minimumMajorVersion) {
+                Triple(
+                    DatabaseErrorCode.DATABASE_VERSION_UNSUPPORTED,
+                    "${spec.type.displayName} major version $major is below minimum required ${spec.type.minimumMajorVersion}",
+                    versionText
+                )
+            } else {
+                null
+            }
+        } catch (ex: SQLException) {
+            Triple(classifyConnectionError(ex), sanitizeExceptionMessage(ex), null)
+        }
+    }
+
+    /**
+     * 校验非只读库、Schema/建库权限，并在回滚事务中探测建表/改表/读写/删表权限。
+     *
+     * @param conn 已建立的 JDBC 连接
+     * @param spec 目标数据库连接规格
+     * @param schemaExists 目标 Schema 当前是否已存在
+     * @return 检查失败时返回 `(错误码, 详情)`；通过时返回 null
+     */
+    private fun checkPermissions(
+        conn: Connection,
+        spec: DatabaseConnectionSpec,
+        schemaExists: Boolean
+    ): Pair<DatabaseErrorCode, String>? {
+        return try {
+            if (isTransactionReadOnly(conn)) {
+                return DatabaseErrorCode.DATABASE_READ_ONLY to "Connected database session is read-only"
+            }
+
+            if (schemaExists) {
+                val (hasUsage, hasCreate) = querySchemaPrivileges(conn, spec.schema)
+                if (!hasUsage || !hasCreate) {
+                    return DatabaseErrorCode.DATABASE_PERMISSION_DENIED to
+                            "Missing USAGE or CREATE privilege on schema '${spec.schema}'"
+                }
+            } else if (!hasDatabaseCreatePrivilege(conn)) {
+                return DatabaseErrorCode.DATABASE_PERMISSION_DENIED to
+                        "Schema '${spec.schema}' does not exist and current user lacks CREATE privilege on database '${spec.database}'"
+            }
+
+            runTransactionalDdlProbe(conn, spec.schema, schemaExists)
+            null
+        } catch (ex: SQLException) {
+            val code = if (ex.sqlState == SQLSTATE_READ_ONLY_TRANSACTION) {
+                DatabaseErrorCode.DATABASE_READ_ONLY
+            } else {
+                DatabaseErrorCode.DATABASE_PERMISSION_DENIED
+            }
+            code to sanitizeExceptionMessage(ex)
+        }
+    }
+
+    /**
+     * 在显式事务内测试创建临时表、改表、DML 读写与删表，随后强制回滚以确保对目标库零残留。
+     *
+     * @param conn 已建立的 JDBC 连接
+     * @param schema 目标 Schema 名称
+     * @param schemaExists 目标 Schema 是否已存在
+     * @throws SQLException 权限不足或数据库拒绝写入时抛出
+     */
+    private fun runTransactionalDdlProbe(conn: Connection, schema: String, schemaExists: Boolean) {
+        val quotedSchema = DatabaseSupport.quoteIdentifier(schema)
+        val probeTable = "_flowloom_probe_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val quotedTable = DatabaseSupport.quoteIdentifier(probeTable)
+
+        val previousAutoCommit = conn.autoCommit
+        conn.autoCommit = false
+        try {
+            conn.createStatement().use { stmt ->
+                if (!schemaExists) {
+                    stmt.execute("CREATE SCHEMA $quotedSchema")
+                }
+                stmt.execute("SET LOCAL search_path TO $quotedSchema")
+                stmt.execute("CREATE TABLE $quotedTable (id INT PRIMARY KEY, probe_value TEXT NOT NULL)")
+                stmt.execute("ALTER TABLE $quotedTable ADD COLUMN probe_flag BOOLEAN NOT NULL DEFAULT TRUE")
+                stmt.execute("INSERT INTO $quotedTable (id, probe_value) VALUES (1, 'ok')")
+                stmt.executeQuery("SELECT probe_value FROM $quotedTable WHERE id = 1").close()
+                stmt.execute("UPDATE $quotedTable SET probe_value = 'ok2' WHERE id = 1")
+                stmt.execute("DELETE FROM $quotedTable WHERE id = 1")
+                stmt.execute("DROP TABLE $quotedTable")
+            }
+        } finally {
+            runCatching { conn.rollback() }
+            runCatching { conn.autoCommit = previousAutoCommit }
+        }
+    }
+
+    /**
+     * 检查目标数据库/Schema 是否为空或无残留数据，并运行 Flyway 迁移脚本预检：
+     * - 目标 Schema 下若存在任何表、视图、物化视图、外部表或序列（包括已有 `flyway_schema_history`），均视为非空，避免污染已有库或跨版本残留数据；
+     * - 同时若采用默认 Schema（如 `public`），检查整库所有用户 Schema 均无已有对象；
+     * - 对空 Schema 仍运行 Flyway `validateWithResult()`（`createSchemas = false`）校验本地迁移脚本命名与合法性。
+     *
+     * @param conn 已建立的 JDBC 连接
+     * @param dataSource 结构化驱动数据源
+     * @param spec 目标数据库连接规格
+     * @param schemaExists 目标 Schema 当前是否已存在
+     * @return 迁移预检结果
+     */
+    private fun checkCleanlinessAndMigration(
+        conn: Connection,
+        dataSource: DataSource,
+        spec: DatabaseConnectionSpec,
+        schemaExists: Boolean
+    ): MigrationCheckOutcome {
+        val nonEmptyDetails = try {
+            inspectNonEmptyDatabaseOrSchema(conn, spec, schemaExists)
+        } catch (ex: SQLException) {
+            return MigrationCheckOutcome(
+                errorCode = DatabaseErrorCode.DATABASE_PERMISSION_DENIED,
+                pendingCount = 0,
+                detail = sanitizeExceptionMessage(ex)
+            )
+        }
+
+        if (nonEmptyDetails != null) {
+            return MigrationCheckOutcome(
+                errorCode = DatabaseErrorCode.DATABASE_SCHEMA_NOT_EMPTY,
+                pendingCount = 0,
+                detail = nonEmptyDetails
+            )
+        }
+
+        if (!schemaExists) {
+            val pending = DatabaseSupport.countClasspathMigrations(spec.type)
+            return MigrationCheckOutcome(
+                errorCode = null,
+                pendingCount = pending,
+                detail = "Target schema '${spec.schema}' does not exist yet and will be created during migration"
+            )
+        }
+
+        return try {
+            val flyway = DatabaseSupport.buildFlyway(
+                dataSource = dataSource,
+                type = spec.type,
+                schema = spec.schema,
+                createSchemas = false,
+                ignorePendingOnValidate = true
+            )
+            val validateResult = flyway.validateWithResult()
+            if (!validateResult.validationSuccessful) {
+                val message = validateResult.allErrorMessages.ifBlank { "Flyway validation failed" }
+                return MigrationCheckOutcome(
+                    errorCode = DatabaseErrorCode.DATABASE_MIGRATION_VALIDATION_FAILED,
+                    pendingCount = 0,
+                    detail = message
+                )
+            }
+
+            val info = flyway.info()
+            if (info.all().any { it.state.isFailed }) {
+                return MigrationCheckOutcome(
+                    errorCode = DatabaseErrorCode.DATABASE_MIGRATION_HISTORY_FAILED,
+                    pendingCount = info.pending().size,
+                    detail = "Found failed migration records in '$FLYWAY_HISTORY_TABLE'"
+                )
+            }
+
+            MigrationCheckOutcome(
+                errorCode = null,
+                pendingCount = info.pending().size,
+                detail = null
+            )
+        } catch (ex: FlywayException) {
+            MigrationCheckOutcome(
+                errorCode = DatabaseErrorCode.DATABASE_MIGRATION_VALIDATION_FAILED,
+                pendingCount = 0,
+                detail = sanitizeExceptionMessage(ex)
+            )
+        }
+    }
+
+    /**
+     * 检查目标 Schema（及使用默认 Schema 时的整个数据库用户命名空间）是否包含任何表/视图/序列对象。
+     *
+     * @param conn JDBC 连接
+     * @param spec 数据库连接规格
+     * @param schemaExists 目标 Schema 是否已存在
+     * @return 非空时返回冲突描述；完全为空返回 null
+     * @throws SQLException 查询系统目录失败时抛出
+     */
+    private fun inspectNonEmptyDatabaseOrSchema(
+        conn: Connection,
+        spec: DatabaseConnectionSpec,
+        schemaExists: Boolean
+    ): String? {
+        if (schemaExists) {
+            val schemaObjects = countUserRelationsInSchema(conn, spec.schema)
+            if (schemaObjects > 0) {
+                return "Target schema '${spec.schema}' is not empty ($schemaObjects existing object(s) found)"
+            }
+        }
+
+        val defaultSchema = spec.type.defaultSchema
+        if (defaultSchema != null && spec.schema == defaultSchema) {
+            val userObjectsInDatabase = countAllUserRelationsInDatabase(conn)
+            if (userObjectsInDatabase > 0) {
+                return "Target database '${spec.database}' is not empty ($userObjectsInDatabase existing object(s) found)"
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * 查询当前连接是否处于只读事务模式。
+     *
+     * @param conn JDBC 连接
+     * @return 为只读状态返回 true，否则返回 false
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun isTransactionReadOnly(conn: Connection): Boolean {
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SHOW transaction_read_only").use { rs ->
+                if (!rs.next()) return false
+                val value = rs.getString(1) ?: return false
+                return value.equals("on", ignoreCase = true) || value.equals("true", ignoreCase = true)
+            }
+        }
+    }
+
+    /**
+     * 判断指定 Schema 是否已存在。
+     *
+     * @param conn JDBC 连接
+     * @param schema Schema 名称
+     * @return 已存在返回 true，否则返回 false
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun schemaExists(conn: Connection, schema: String): Boolean {
+        conn.prepareStatement("SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = ?)")
+            .use { ps ->
+                ps.setString(1, schema)
+                ps.executeQuery().use { rs ->
+                    return rs.next() && rs.getBoolean(1)
+                }
+            }
+    }
+
+    /**
+     * 查询当前用户在目标 Schema 上的 USAGE 与 CREATE 权限。
+     *
+     * @param conn JDBC 连接
+     * @param schema Schema 名称
+     * @return `(是否拥有 USAGE 权限, 是否拥有 CREATE 权限)`
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun querySchemaPrivileges(conn: Connection, schema: String): Pair<Boolean, Boolean> {
+        conn.prepareStatement("SELECT has_schema_privilege(?, 'USAGE'), has_schema_privilege(?, 'CREATE')").use { ps ->
+            ps.setString(1, schema)
+            ps.setString(2, schema)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) return false to false
+                return rs.getBoolean(1) to rs.getBoolean(2)
+            }
+        }
+    }
+
+    /**
+     * 查询当前用户在当前数据库上是否拥有 CREATE 权限（用于按需创建新 Schema）。
+     *
+     * @param conn JDBC 连接
+     * @return 拥有 CREATE 权限返回 true，否则返回 false
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun hasDatabaseCreatePrivilege(conn: Connection): Boolean {
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT has_database_privilege(current_database(), 'CREATE')").use { rs ->
+                return rs.next() && rs.getBoolean(1)
+            }
+        }
+    }
+
+    /**
+     * 统计指定 Schema 下已存在的表、分区表、视图、物化视图、外部表与序列数量。
+     *
+     * @param conn JDBC 连接
+     * @param schema Schema 名称
+     * @return 对象数量
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun countUserRelationsInSchema(conn: Connection, schema: String): Int {
+        val sql = """
+            SELECT COUNT(*)
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = ?
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+        """.trimIndent()
+        conn.prepareStatement(sql).use { ps ->
+            ps.setString(1, schema)
+            ps.executeQuery().use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+    }
+
+    /**
+     * 统计当前数据库所有非系统 Schema 中已存在的表、分区表、视图、物化视图、外部表与序列数量。
+     *
+     * @param conn JDBC 连接
+     * @return 用户对象总数量
+     * @throws SQLException 查询失败时抛出
+     */
+    private fun countAllUserRelationsInDatabase(conn: Connection): Int {
+        val sql = """
+            SELECT COUNT(*)
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\'
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+        """.trimIndent()
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery(sql).use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+    }
+
+    /**
+     * 将 JDBC 异常映射为精确的业务错误码。
+     *
+     * @param ex JDBC 异常
+     * @return 对应的 [DatabaseErrorCode]
+     */
+    private fun classifyConnectionError(ex: SQLException): DatabaseErrorCode =
+        when (ex.sqlState) {
+            SQLSTATE_INVALID_PASSWORD, SQLSTATE_INVALID_AUTHORIZATION -> DatabaseErrorCode.DATABASE_AUTH_FAILED
+            SQLSTATE_INVALID_CATALOG -> DatabaseErrorCode.DATABASE_NOT_FOUND
+            SQLSTATE_INSUFFICIENT_PRIVILEGE -> DatabaseErrorCode.DATABASE_PERMISSION_DENIED
+            else -> DatabaseErrorCode.DATABASE_CONNECTION_FAILED
+        }
+
+    /**
+     * 构造在连通性阶段即终止的失败探测结果，后续阶段标为 SKIPPED。
+     *
+     * @param code 业务错误码
+     * @param detail 错误详情
+     * @param databaseVersion 已识别到的数据库版本（如有）
+     * @return [DatabaseProbeResult]
+     */
+    private fun failAtConnectivity(
+        code: DatabaseErrorCode,
+        detail: String,
+        databaseVersion: String?
+    ): DatabaseProbeResult = DatabaseProbeResult(
+        success = false,
+        databaseVersion = databaseVersion,
+        pendingMigrations = 0,
+        checks = listOf(
+            DatabaseCheckItem(DatabaseCheckStage.CONNECTIVITY, DatabaseCheckStatus.FAILED, code, detail),
+            DatabaseCheckItem(DatabaseCheckStage.PERMISSIONS, DatabaseCheckStatus.SKIPPED),
+            DatabaseCheckItem(DatabaseCheckStage.MIGRATION, DatabaseCheckStatus.SKIPPED)
+        ),
+        failureCode = code,
+        failureDetail = detail
+    )
+
+    /**
+     * 构造在权限探测阶段终止的失败探测结果，迁移阶段标为 SKIPPED。
+     *
+     * @param priorChecks 已完成的检查项列表
+     * @param databaseVersion 已识别到的数据库版本
+     * @param code 业务错误码
+     * @param detail 错误详情
+     * @return [DatabaseProbeResult]
+     */
+    private fun failAtPermissions(
+        priorChecks: MutableList<DatabaseCheckItem>,
+        databaseVersion: String?,
+        code: DatabaseErrorCode,
+        detail: String
+    ): DatabaseProbeResult {
+        priorChecks += DatabaseCheckItem(DatabaseCheckStage.PERMISSIONS, DatabaseCheckStatus.FAILED, code, detail)
+        priorChecks += DatabaseCheckItem(DatabaseCheckStage.MIGRATION, DatabaseCheckStatus.SKIPPED)
+        return DatabaseProbeResult(
+            success = false,
+            databaseVersion = databaseVersion,
+            pendingMigrations = 0,
+            checks = priorChecks,
+            failureCode = code,
+            failureDetail = detail
+        )
+    }
+
+    /**
+     * 提取单行简明异常信息，避免长堆栈透传给接口调用方。
+     *
+     * @param ex 异常实例
+     * @return 清洗后的错误文本
+     */
+    private fun sanitizeExceptionMessage(ex: Throwable): String =
+        ex.message?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ex.javaClass.simpleName
+
+    /**
+     * 迁移预检阶段内部结果封装。
+     *
+     * @property errorCode 预检失败错误码，通过时为 null
+     * @property pendingCount 待执行迁移脚本数量
+     * @property detail 附加说明文本
+     */
+    private data class MigrationCheckOutcome(
+        val errorCode: DatabaseErrorCode?,
+        val pendingCount: Int,
+        val detail: String?
+    )
+}
