@@ -12,7 +12,7 @@ import org.springframework.web.filter.OncePerRequestFilter
 import tools.jackson.databind.ObjectMapper
 
 /**
- * 登录校验过滤器：除登录接口外，所有请求都必须带有效会话 Cookie，否则返回 401。
+ * 登录校验过滤器：除公开白名单接口外，所有请求都必须带有效会话 Cookie，否则返回 401。
  */
 @Component
 class AuthFilter(
@@ -25,7 +25,8 @@ class AuthFilter(
     companion object {
         /** 不需要登录的接口，格式为“方法 路径”，精确匹配 */
         private val PUBLIC_ENDPOINTS = setOf(
-            "${HttpMethod.POST.name()} /api/v1/auth/login"
+            "${HttpMethod.POST.name()} /api/v1/auth/login",
+            "${HttpMethod.GET.name()} /api/v1/instance/ping"
         )
     }
 

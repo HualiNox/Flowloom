@@ -27,11 +27,14 @@ class BootstrapFilter(
 ) : OncePerRequestFilter() {
     companion object {
         /**
-         * 与引导阶段无关、任何阶段都放行的接口。状态查询、配置测试和退出仍要求管理员会话（由 AuthFilter 校验）。
+         * 与引导阶段无关、任何阶段都放行的接口。状态查询、配置测试和退出仍要求管理员会话（由 AuthFilter 校验），
+         * 实例连通探针 `/api/v1/instance/ping` 允许无会话探测。
          */
         private val UNFILTERED_ENDPOINTS: Set<String> = setOf(
             "${HttpMethod.GET.name()} /api/v1/bootstrap/status",
             "${HttpMethod.POST.name()} /api/v1/bootstrap/database/test",
+            "${HttpMethod.POST.name()} /api/v1/bootstrap/instance/test",
+            "${HttpMethod.GET.name()} /api/v1/instance/ping",
             "${HttpMethod.POST.name()} /api/v1/auth/login",
             "${HttpMethod.POST.name()} /api/v1/auth/logout"
         )
@@ -40,6 +43,7 @@ class BootstrapFilter(
         private val BOOTSTRAP_ENDPOINTS = setOf(
             "${HttpMethod.GET.name()} /api/v1/bootstrap/databases",
             "${HttpMethod.PUT.name()} /api/v1/bootstrap/database",
+            "${HttpMethod.PUT.name()} /api/v1/bootstrap/instance",
             "${HttpMethod.POST.name()} /api/v1/bootstrap/confirm"
         )
     }

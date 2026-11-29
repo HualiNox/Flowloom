@@ -118,7 +118,7 @@ class BootstrapService(
      * 重置管理员账号并结束引导，是向导的最后一步。
      *
      * 1. 在锁内检查阶段和草稿是否齐全，并校验管理员请求（包括当前密码），然后切换到 CONFIRMING；
-     * 2. 在锁外依次持久化实例信息、各步骤的草稿，最后持久化管理员凭据；
+     * 2. 在锁外依次持久化各步骤的草稿（包括实例与数据库配置），最后持久化管理员凭据；
      * 3. 全部成功后切换到 INITIALIZED 并清空草稿。
      *
      * 持久化放在锁外，是为了让状态接口读取快照时不被存储 I/O 阻塞；
@@ -178,7 +178,8 @@ class BootstrapService(
     }
 
     /**
-     * 按顺序持久化：实例信息 → 各步骤草稿（按 order）→ 管理员账号。
+     * 按顺序持久化：各步骤草稿（按 order，含数据库与实例配置）→ 管理员账号。
+     * 若未注册 `instance` 步骤，则先兜底持久化默认实例信息。
      * 遇到第一个失败就停止，后面的不再写。
      *
      * @return 写入失败的步骤 ID，全部成功时返回 null
@@ -188,8 +189,10 @@ class BootstrapService(
         adminUsername: String,
         adminPasswordHash: String
     ): String? {
-        if (!tryWrite(INSTANCE_STEP_ID) { instanceService.persist() }) {
-            return INSTANCE_STEP_ID
+        if (pending.none { (step, _) -> step.id == INSTANCE_STEP_ID }) {
+            if (!tryWrite(INSTANCE_STEP_ID) { instanceService.persist() }) {
+                return INSTANCE_STEP_ID
+            }
         }
         for ((step, draft) in pending) {
             if (!tryWrite(step.id) { step.commit(draft) }) {
