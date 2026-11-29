@@ -10,6 +10,30 @@ const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(
   '',
 );
 
+/** 开发环境下由 Vite 注入的默认后端代理地址（apiProxyTarget）。 */
+const DEFAULT_API_BASE_URL = String(
+  import.meta.env.VITE_DEFAULT_API_BASE_URL ?? '',
+).replace(/\/+$/, '');
+
+/**
+ * 获取当前前端使用的 API 基础 URL。
+ * 优先返回显式配置的 `VITE_API_BASE_URL`；其次使用 Vite 注入的 `apiProxyTarget`；
+ * 未配置时回退至当前页面 `window.location.origin`。
+ */
+export function getApiBaseUrl(): string {
+  const configured = API_BASE_URL || DEFAULT_API_BASE_URL;
+  if (configured) {
+    if (/^https?:\/\//i.test(configured)) {
+      return configured;
+    }
+    if (typeof window !== 'undefined' && configured.startsWith('/')) {
+      return `${window.location.origin}${configured}`;
+    }
+    return configured;
+  }
+  return typeof window !== 'undefined' ? window.location.origin : '';
+}
+
 /** 返回当前 Accept-Language 请求头值的回调类型。 */
 type LocaleProvider = () => string;
 

@@ -2,7 +2,7 @@
 /**
  * 可复用实例访问 URL 配置表单组件。
  * 依据 Core InstanceUrlSupport 规则执行客户端格式校验，
- * 并支持草稿回显、可达性测试与保存草稿动作派发。
+ * 并支持草稿回显、默认填充当前 API 基础地址、可达性测试与保存草稿动作派发。
  */
 
 import {ArrowRight, Link2, PlugZap} from '@lucide/vue';
@@ -12,6 +12,7 @@ import type {
   InstanceConfigRequest,
   InstanceDraftSummary,
 } from '@/api/bootstrap/bootstrapApi';
+import {getApiBaseUrl} from '@/api/common/httpClient';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlInput from '@/components/base/FlInput.vue';
@@ -114,6 +115,10 @@ watch(
     if (summary) {
       url.value = summary.url;
       submitted.value = false;
+      return;
+    }
+    if (!url.value) {
+      url.value = getApiBaseUrl();
     }
   },
   {immediate: true},
