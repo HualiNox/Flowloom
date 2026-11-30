@@ -1,0 +1,13 @@
+[package]
+name = "flowloom-agent-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Flowloom agent CLI"
+
+[[bin]]
+name = "flowloom"
+path = "src/main.rs"
+
+[dependencies]

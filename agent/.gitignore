@@ -1,0 +1,8 @@
+### Rust / Cargo ###
+/target/
+**/*.rs.bk
+*.pdb
+
+### IDE ###
+.vscode/
+.idea/

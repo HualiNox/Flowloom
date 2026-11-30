@@ -1,0 +1,13 @@
+[package]
+name = "flowloom-agent-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Flowloom agent daemon"
+
+[[bin]]
+name = "flowloomd"
+path = "src/main.rs"
+
+[dependencies]
