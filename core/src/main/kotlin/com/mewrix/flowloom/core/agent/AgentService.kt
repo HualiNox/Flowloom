@@ -1,10 +1,13 @@
 package com.mewrix.flowloom.core.agent
 
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
+import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
 import com.mewrix.flowloom.core.agent.mapper.AgentRegistrationMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
+import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
@@ -26,6 +29,7 @@ class AgentService(
 ) {
     companion object {
         private const val TOKEN_BYTES = 32
+        private const val MAX_TOKEN_LENGTH = 128
     }
 
     private val log = LoggerFactory.getLogger(AgentService::class.java)
@@ -67,6 +71,45 @@ class AgentService(
             null
         }
     }
+
+    /**
+     * 查询临时注册 token 的当前状态，供前端轮询使用。
+     * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]；
+     * 数据库查询异常时仅记录服务端日志并返回 null。
+     *
+     * @param token 待查询的临时注册 token
+     * @return 有效 token 返回对应状态，非法或不存在返回错误码；内部异常返回 null
+     */
+    fun getRegistrationStatus(token: String): Result<AgentRegistrationStatusResponse>? {
+        if (!isValidTokenFormat(token)) {
+            return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        }
+
+        val record = try {
+            agentRegistrationMapper.findStatusByToken(token)
+        } catch (ex: RuntimeException) {
+            log.error("Failed to query agent registration status", ex)
+            return null
+        } ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+
+        val status = when {
+            record.used -> AgentRegistrationStatus.USED
+            record.expiredAt?.let { !it.isAfter(Instant.now()) } ?: true -> AgentRegistrationStatus.EXPIRED
+            else -> AgentRegistrationStatus.PENDING
+        }
+        return Result.success(AgentRegistrationStatusResponse(status))
+    }
+
+    /**
+     * 校验 token 基本格式，避免明显非法参数触发无效数据库查询。
+     *
+     * @param token 原始路径参数
+     * @return 符合长度及字符限制返回 true
+     */
+    private fun isValidTokenFormat(token: String): Boolean =
+        token.isNotEmpty() &&
+                token.length <= MAX_TOKEN_LENGTH &&
+                token.none { it.isWhitespace() || it.isISOControl() }
 
     /**
      * 使用密码学安全随机数生成 URL 安全的临时注册 token。
