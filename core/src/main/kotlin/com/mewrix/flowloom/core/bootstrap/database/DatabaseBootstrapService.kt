@@ -10,6 +10,7 @@ import com.mewrix.flowloom.core.bootstrap.dto.response.GetStatusResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabaseDescriptor
 import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabasesResponse
 import com.mewrix.flowloom.core.common.Result
+import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import com.mewrix.flowloom.core.common.service.I18nService
 import com.mewrix.flowloom.core.crypto.CryptoException
@@ -24,7 +25,6 @@ import com.mewrix.flowloom.core.database.DatabaseType
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 
 /**
  * 数据库引导业务服务，负责提供受支持的数据库目录、执行连接与迁移预检，
@@ -175,7 +175,7 @@ class DatabaseBootstrapService(
 
     /**
      * 校验并规范化数据库配置请求，为未填写的端口、Schema 和 SSL 模式填充默认值；
-     * 若密码与当前草稿占位符一致，则解密草稿密文还原真实密码。
+     * 若密码与当前草稿占位符一致则解密草稿密文还原真实密码。
      *
      * @param request 原始数据库配置请求
      * @return 校验通过时返回规范化的 [DatabaseConnectionSpec]，否则返回 [DatabaseErrorCode.DATABASE_INVALID_CONFIG]
@@ -285,9 +285,7 @@ class DatabaseBootstrapService(
     private fun generatePasswordPlaceholder(): String {
         val randomBytes = ByteArray(PASSWORD_PLACEHOLDER_BYTES)
         secureRandom.nextBytes(randomBytes)
-        return PASSWORD_PLACEHOLDER_PREFIX + Base64.getUrlEncoder()
-            .withoutPadding()
-            .encodeToString(randomBytes)
+        return PASSWORD_PLACEHOLDER_PREFIX + EncodingSupport.encodeBase64Url(randomBytes)
     }
 
     /**

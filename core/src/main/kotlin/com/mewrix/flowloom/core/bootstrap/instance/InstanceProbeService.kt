@@ -1,6 +1,7 @@
 package com.mewrix.flowloom.core.bootstrap.instance
 
 import com.mewrix.flowloom.core.bootstrap.dto.response.InstancePingResponse
+import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import org.slf4j.LoggerFactory
@@ -17,7 +18,6 @@ import java.net.http.HttpResponse
 import java.net.http.HttpTimeoutException
 import java.security.SecureRandom
 import java.time.Duration
-import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
@@ -205,7 +205,7 @@ class InstanceProbeService(
     private fun generateChallenge(): String {
         val bytes = ByteArray(CHALLENGE_BYTES)
         secureRandom.nextBytes(bytes)
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        return EncodingSupport.encodeBase64Url(bytes)
     }
 
     /**

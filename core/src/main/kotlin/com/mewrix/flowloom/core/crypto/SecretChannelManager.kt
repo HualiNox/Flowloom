@@ -1,7 +1,7 @@
 package com.mewrix.flowloom.core.crypto
 
+import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import org.springframework.stereotype.Component
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.SecretKey
@@ -167,7 +167,7 @@ class SecretChannelManager(
          */
         override fun encryptText(plaintext: String, context: String?): String {
             val encrypted = encrypt(plaintext.toByteArray(Charsets.UTF_8), context)
-            return TEXT_CIPHER_PREFIX + Base64.getEncoder().encodeToString(encrypted)
+            return TEXT_CIPHER_PREFIX + EncodingSupport.encodeBase64(encrypted)
         }
 
         /**
@@ -184,7 +184,7 @@ class SecretChannelManager(
             }
             val encoded = ciphertext.removePrefix(TEXT_CIPHER_PREFIX)
             val payload = try {
-                Base64.getDecoder().decode(encoded)
+                EncodingSupport.decodeBase64(encoded)
             } catch (ex: IllegalArgumentException) {
                 throw CryptoException("Invalid Base64 ciphertext for channel '${spec.id}'", ex)
             }

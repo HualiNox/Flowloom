@@ -2,13 +2,13 @@ package com.mewrix.flowloom.core.user
 
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
 import com.mewrix.flowloom.core.common.Result
+import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import com.mewrix.flowloom.core.crypto.PasswordHasher
 import com.mewrix.flowloom.core.storage.StorageException
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.security.SecureRandom
-import java.util.Base64
 
 /** 刚创建好的管理员账户信息，用于在终端提示用户去哪里取密码 */
 data class CreatedAdminAccount(
@@ -171,8 +171,6 @@ class UserService(
     private fun generateInitialPassword(): String {
         val randomBytes = ByteArray(INITIAL_PASSWORD_BYTES)
         secureRandom.nextBytes(randomBytes)
-        return Base64.getUrlEncoder()
-            .withoutPadding()
-            .encodeToString(randomBytes)
+        return EncodingSupport.encodeBase64Url(randomBytes)
     }
 }

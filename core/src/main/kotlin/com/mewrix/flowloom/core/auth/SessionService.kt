@@ -2,13 +2,13 @@ package com.mewrix.flowloom.core.auth
 
 import com.mewrix.flowloom.core.auth.dto.Session
 import com.mewrix.flowloom.core.auth.properties.SessionProperties
+import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -30,9 +30,6 @@ class SessionService(
 
     companion object {
         private const val SESSION_ID_BYTES = 32
-
-        // Base64.Encoder 无状态、线程安全，可共用
-        private val base64 = Base64.getUrlEncoder().withoutPadding()
     }
 
     /** 创建新会话，返回明文会话 ID（只在此处出现一次，用于写入 Cookie） */
@@ -81,10 +78,10 @@ class SessionService(
     }
 
     private fun generateSessionId(): String =
-        base64.encodeToString(ByteArray(SESSION_ID_BYTES).also(secureRandom::nextBytes))
+        EncodingSupport.encodeBase64Url(ByteArray(SESSION_ID_BYTES).also(secureRandom::nextBytes))
 
     private fun hash(sessionId: String): String =
-        base64.encodeToString(
+        EncodingSupport.encodeBase64Url(
             MessageDigest.getInstance("SHA-256").digest(sessionId.toByteArray(Charsets.UTF_8))
         )
 }
