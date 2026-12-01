@@ -9,7 +9,6 @@ import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
-import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.security.SecureRandom
 import java.time.Instant
@@ -32,23 +31,19 @@ class AgentService(
         private const val MAX_TOKEN_LENGTH = 128
     }
 
-    private val log = LoggerFactory.getLogger(AgentService::class.java)
     private val secureRandom = SecureRandom()
 
     /**
      * 生成一次性临时注册 token 并写入 `agent_registration` 表，同时返回实例对外访问 URL。
-     * 发生异常时仅在服务端记录日志并返回 null，避免向外暴露内部错误信息。
      *
-     * @return 成功时返回 [AddAgentRegistrationResponse]；实例 URL 缺失或持久化失败时返回 null
+     * @return 包含随机 `token` 与实例 `url` 的 [AddAgentRegistrationResponse]
+     * @throws IllegalStateException 实例 URL 尚未配置时抛出，由全局异常处理器兜底
      */
-    fun createRegistration(): AddAgentRegistrationResponse? {
+    fun createRegistration(): AddAgentRegistrationResponse {
         val instanceUrl = instanceService.snapshot().url
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-        if (instanceUrl == null) {
-            log.warn("Cannot create agent registration token because instance URL is not configured")
-            return null
-        }
+            ?: throw IllegalStateException("Instance URL is not configured")
 
         val token = generateToken()
         val now = Instant.now()
@@ -60,37 +55,27 @@ class AgentService(
             expiredAt = expiredAt
         )
 
-        return try {
-            agentRegistrationMapper.insert(registration)
-            AddAgentRegistrationResponse(
-                token = token,
-                url = instanceUrl
-            )
-        } catch (ex: RuntimeException) {
-            log.error("Failed to persist agent registration token", ex)
-            null
-        }
+        agentRegistrationMapper.insert(registration)
+        return AddAgentRegistrationResponse(
+            token = token,
+            url = instanceUrl
+        )
     }
 
     /**
      * 查询临时注册 token 的当前状态，供前端轮询使用。
-     * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]；
-     * 数据库查询异常时仅记录服务端日志并返回 null。
+     * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]。
      *
      * @param token 待查询的临时注册 token
-     * @return 有效 token 返回对应状态，非法或不存在返回错误码；内部异常返回 null
+     * @return 有效 token 返回对应状态，非法或不存在返回错误码
      */
-    fun getRegistrationStatus(token: String): Result<AgentRegistrationStatusResponse>? {
+    fun getRegistrationStatus(token: String): Result<AgentRegistrationStatusResponse> {
         if (!isValidTokenFormat(token)) {
             return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
         }
 
-        val record = try {
-            agentRegistrationMapper.findStatusByToken(token)
-        } catch (ex: RuntimeException) {
-            log.error("Failed to query agent registration status", ex)
-            return null
-        } ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        val record = agentRegistrationMapper.findStatusByToken(token)
+            ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
 
         val status = when {
             record.used -> AgentRegistrationStatus.USED

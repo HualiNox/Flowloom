@@ -7,8 +7,10 @@ interface ErrorCode {
 
 enum class CommonErrorCode(
     private val messageKey: String?
-): ErrorCode {
-    OK(null);
+) : ErrorCode {
+    OK(null),
+    BAD_REQUEST(null),
+    INTERNAL_ERROR(null);
 
     override fun getCode(): String {
         return this.name
