@@ -27,6 +27,7 @@ dependencies {
 
     // 数据库与结构迁移
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    implementation("com.baomidou:mybatis-plus-spring-boot4-starter:3.5.18.1")
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation("org.postgresql:postgresql")

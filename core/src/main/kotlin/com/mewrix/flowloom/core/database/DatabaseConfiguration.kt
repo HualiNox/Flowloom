@@ -1,9 +1,11 @@
 package com.mewrix.flowloom.core.database
 
+import com.baomidou.mybatisplus.autoconfigure.ConfigurationCustomizer
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.datasource.AbstractDataSource
 import java.sql.Connection
+import java.util.UUID
 import javax.sql.DataSource
 
 /**
@@ -35,8 +37,8 @@ class LazyDatabaseDataSource(
 }
 
 /**
- * 注册延迟初始化的 [DataSource] Bean，使 Spring 的 `JdbcTemplate`、
- * `JdbcClient` 与事务管理器在无初始库配置时也能正常装配并在首次使用时连接数据库。
+ * 注册延迟初始化的 [DataSource] Bean 及 MyBatis-Plus 公共配置，
+ * 使事务管理器与 Mapper 在无初始库配置时也能正常装配并在首次使用时连接数据库。
  */
 @Configuration
 class DatabaseConfiguration {
@@ -49,4 +51,15 @@ class DatabaseConfiguration {
     @Bean
     fun dataSource(databaseManager: DatabaseManager): DataSource =
         LazyDatabaseDataSource(databaseManager)
+
+    /**
+     * 为 MyBatis-Plus 注册 PostgreSQL [UUID] 类型处理器。
+     *
+     * @return MyBatis 配置定制器
+     */
+    @Bean
+    fun mybatisConfigurationCustomizer(): ConfigurationCustomizer =
+        ConfigurationCustomizer { configuration ->
+            configuration.typeHandlerRegistry.register(UUID::class.java, UuidTypeHandler())
+        }
 }
