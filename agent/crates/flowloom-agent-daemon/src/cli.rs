@@ -5,14 +5,16 @@ use clap::Parser;
 
 use crate::error::CliError;
 
+/// `flowloomd` 命令行参数。
 #[derive(Parser, Debug, PartialEq, Eq)]
 #[command(version, about, long_about = None)]
 pub struct Args {
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", help = "Flowloom agent home directory")]
     pub home: PathBuf,
 }
 
 impl Args {
+    /// 解析命令行参数并将 `clap` 错误转换为 [`CliError`]。
     pub fn parse<I, T>(cli_args: I) -> Result<Self, CliError>
     where
         I: IntoIterator<Item = T>,

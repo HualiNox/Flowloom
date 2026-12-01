@@ -1,0 +1,11 @@
+[package]
+name = "flowloom-agent-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core shared library for Flowloom agent"
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true

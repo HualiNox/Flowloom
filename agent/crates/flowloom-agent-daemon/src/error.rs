@@ -1,20 +1,26 @@
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use thiserror::Error;
 
+/// `flowloomd` 命令行参数解析错误。
 #[derive(Debug, Error)]
 pub enum CliError {
+    /// 缺少 `--home <DIR>` 参数。
     #[error("missing required argument --home <DIR>")]
     MissingHome,
 
+    /// `--home` 传入了空字符串或纯空白。
     #[error("--home must not be empty")]
     EmptyHome,
 
+    /// 传入了未定义的命令行参数。
     #[error("unknown argument: {0}")]
     UnknownArgument(String),
 
+    /// 其他参数格式或取值错误。
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    /// `--help` 或 `--version` 触发的正常退出信息。
     #[error(transparent)]
     HelpOrVersion(clap::Error),
 }

@@ -11,7 +11,8 @@ repository = "https://github.com/HualiNox/Flowloom"
 [workspace.dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+flowloom-agent-core = { path = "crates/flowloom-agent-core" }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
