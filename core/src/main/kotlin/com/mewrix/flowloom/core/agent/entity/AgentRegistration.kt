@@ -7,7 +7,7 @@ import java.util.UUID
  * Agent 注册临时 token 实体，对应 `agent_registration` 表。
  *
  * @property id 主键 UUID
- * @property token 一次性注册 token
+ * @property tokenHash 一次性注册 token 的 SHA-256 哈希值
  * @property used 是否已使用
  * @property usedAt 使用时间
  * @property createdAt 创建时间
@@ -15,7 +15,7 @@ import java.util.UUID
  */
 data class AgentRegistration(
     var id: UUID? = null,
-    var token: String = "",
+    var tokenHash: String = "",
     var used: Boolean = false,
     var usedAt: Instant? = null,
     var createdAt: Instant? = null,

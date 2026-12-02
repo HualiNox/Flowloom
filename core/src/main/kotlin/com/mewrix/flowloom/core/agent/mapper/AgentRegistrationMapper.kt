@@ -23,31 +23,31 @@ data class AgentRegistrationStatusProjection(
 @Mapper
 interface AgentRegistrationMapper {
     /**
-     * 插入一条临时注册 token 记录。
+     * 插入一条临时注册 token 哈希记录。
      *
      * @param registration 注册记录实体
      * @return 受影响的行数
      */
     @Insert(
         """
-        INSERT INTO agent_registration (token, used, created_at, expired_at)
-        VALUES (#{token}, #{used}, #{createdAt}, #{expiredAt})
+        INSERT INTO agent_registration (token_hash, used, created_at, expired_at)
+        VALUES (#{tokenHash}, #{used}, #{createdAt}, #{expiredAt})
         """
     )
     fun insert(registration: AgentRegistration): Int
 
     /**
-     * 按 token 查询注册状态所需的最小字段。
+     * 按 token 的 SHA-256 哈希查询注册状态所需的最小字段。
      *
-     * @param token 临时注册 token
+     * @param tokenHash 临时注册 token 的 SHA-256 哈希值
      * @return 匹配记录的状态投影；不存在时返回 null
      */
     @Select(
         """
         SELECT used, expired_at AS expiredAt
         FROM agent_registration
-        WHERE token = #{token}
+        WHERE token_hash = #{tokenHash}
         """
     )
-    fun findStatusByToken(token: String): AgentRegistrationStatusProjection?
+    fun findStatusByTokenHash(tokenHash: String): AgentRegistrationStatusProjection?
 }

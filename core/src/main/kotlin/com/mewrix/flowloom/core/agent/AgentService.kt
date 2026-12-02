@@ -10,11 +10,13 @@ import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import org.springframework.stereotype.Service
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 
 /**
  * Agent 注册与管理核心服务。
+ * 数据库中仅保存临时注册 token 的 SHA-256 哈希值，不在服务端持久化明文 token。
  *
  * @param agentRegistrationMapper 注册 token 表 Mapper
  * @param instanceService 实例信息服务，用于读取当前实例对外访问 URL
@@ -34,9 +36,9 @@ class AgentService(
     private val secureRandom = SecureRandom()
 
     /**
-     * 生成一次性临时注册 token 并写入 `agent_registration` 表，同时返回实例对外访问 URL。
+     * 生成一次性临时注册 token，将其 SHA-256 哈希写入 `agent_registration` 表，同时返回明文 token 与实例对外访问 URL。
      *
-     * @return 包含随机 `token` 与实例 `url` 的 [AddAgentRegistrationResponse]
+     * @return 包含随机明文 `token` 与实例 `url` 的 [AddAgentRegistrationResponse]
      * @throws IllegalStateException 实例 URL 尚未配置时抛出，由全局异常处理器兜底
      */
     fun createRegistration(): AddAgentRegistrationResponse {
@@ -49,7 +51,7 @@ class AgentService(
         val now = Instant.now()
         val expiredAt = now.plus(agentProperties.registrationTtl)
         val registration = AgentRegistration(
-            token = token,
+            tokenHash = hashToken(token),
             used = false,
             createdAt = now,
             expiredAt = expiredAt
@@ -66,7 +68,7 @@ class AgentService(
      * 查询临时注册 token 的当前状态，供前端轮询使用。
      * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]。
      *
-     * @param token 待查询的临时注册 token
+     * @param token 待查询的临时注册明文 token
      * @return 有效 token 返回对应状态，非法或不存在返回错误码
      */
     fun getRegistrationStatus(token: String): Result<AgentRegistrationStatusResponse> {
@@ -74,7 +76,7 @@ class AgentService(
             return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
         }
 
-        val record = agentRegistrationMapper.findStatusByToken(token)
+        val record = agentRegistrationMapper.findStatusByTokenHash(hashToken(token))
             ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
 
         val status = when {
@@ -95,6 +97,17 @@ class AgentService(
         token.isNotEmpty() &&
                 token.length <= MAX_TOKEN_LENGTH &&
                 token.none { it.isWhitespace() || it.isISOControl() }
+
+    /**
+     * 计算明文注册 token 的 SHA-256 十六进制摘要，用于数据库存储与查询。
+     *
+     * @param token 明文注册 token
+     * @return 64 位小写十六进制 SHA-256 哈希串
+     */
+    private fun hashToken(token: String): String =
+        EncodingSupport.encodeHex(
+            MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+        )
 
     /**
      * 使用密码学安全随机数生成 URL 安全的临时注册 token。
