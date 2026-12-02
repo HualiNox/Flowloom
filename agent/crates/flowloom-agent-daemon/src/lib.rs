@@ -3,7 +3,9 @@
 mod cli;
 mod daemon;
 mod error;
+mod identity;
 
 pub use cli::Args;
 pub use daemon::run;
-pub use error::CliError;
+pub use error::{CliError, IdentityError};
+pub use identity::{DeviceIdentity, InitOutcome};

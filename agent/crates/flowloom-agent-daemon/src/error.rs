@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use thiserror::Error;
 
@@ -54,4 +56,32 @@ fn first_error_line(err: &clap::Error) -> String {
     let msg: String = err.to_string();
     let first = msg.lines().next().unwrap_or(&msg);
     first.strip_prefix("error: ").unwrap_or(first).to_string()
+}
+
+/// 设备密钥初始化与加载错误。
+#[derive(Debug, Error)]
+pub enum IdentityError {
+    /// 密钥目录中仅存在部分密钥文件，拒绝自动覆盖。
+    #[error("incomplete key files in {}: refusing to overwrite partial identity", dir.display())]
+    PartialKeyFiles { dir: PathBuf },
+
+    /// 密钥文件内容不是合法的无填充 Base64URL 编码。
+    #[error("invalid Base64URL encoding in key file {}: {source}", path.display())]
+    InvalidKeyEncoding {
+        path: PathBuf,
+        #[source]
+        source: base64::DecodeError,
+    },
+
+    /// 解码后的密钥长度不等于 32 字节。
+    #[error("invalid key length in {} (expected 32 bytes, got {len})", path.display())]
+    InvalidKeyLength { path: PathBuf, len: usize },
+
+    /// 公钥与私钥推导结果不一致，或为全零无效公钥。
+    #[error("mismatched or invalid {kind} public key in {}", path.display())]
+    InvalidPublicKey { kind: &'static str, path: PathBuf },
+
+    /// 底层文件系统读写错误。
+    #[error("identity I/O error: {0}")]
+    Io(#[from] std::io::Error),
 }
