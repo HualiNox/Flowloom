@@ -109,3 +109,76 @@ pub enum IdentityError {
     #[error("identity I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+/// 向 Flowloom Core 注册设备过程中产生的错误。
+#[derive(Debug, Error)]
+pub enum RegistrationError {
+    /// 一次性注册 Token 格式非法。
+    #[error("invalid registration token: {0}")]
+    InvalidToken(&'static str),
+
+    /// 配置文件保存或 URL 校验失败。
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    /// 本地密钥初始化或加载失败。
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+
+    /// 与 Core 的 HTTP 通信失败。
+    #[error("HTTP request to Flowloom Core failed: {0}")]
+    Http(#[from] reqwest::Error),
+
+    /// Core 返回非成功 HTTP 状态码。
+    #[error("{}", format_core_rejected(endpoint, *http_status, code.as_deref()))]
+    CoreRejected {
+        endpoint: &'static str,
+        http_status: u16,
+        code: Option<String>,
+    },
+
+    /// Core 响应缺少必需的 HTTP 响应头。
+    #[error("missing response header '{header}' from Core")]
+    MissingResponseHeader { header: &'static str },
+
+    /// Core 响应头格式或编码不合法。
+    #[error("invalid response header '{header}' from Core: {detail}")]
+    InvalidResponseHeader {
+        header: &'static str,
+        detail: String,
+    },
+
+    /// Core 返回体结构或字段值不符合协议预期。
+    #[error("invalid response from Core ({endpoint}): {detail}")]
+    InvalidCoreResponse {
+        endpoint: &'static str,
+        detail: String,
+    },
+
+    /// X25519 密钥协商得到的共享秘密为全零。
+    #[error("X25519 key agreement produced an all-zero shared secret")]
+    ZeroSharedSecret,
+
+    /// AES-256-GCM 解密挑战失败。
+    #[error("failed to decrypt Core registration challenge")]
+    ChallengeDecryptionFailed,
+
+    /// 解密后的挑战串不是合法 UTF-8 文本。
+    #[error("decrypted Core challenge is not valid UTF-8")]
+    InvalidChallengeUtf8,
+
+    /// JSON 序列化失败。
+    #[error("JSON serialization error: {0}")]
+    Serialization(#[from] serde_json::Error),
+
+    /// 阻塞初始化任务执行异常。
+    #[error("background initialization task failed: {0}")]
+    TaskJoin(String),
+}
+
+fn format_core_rejected(endpoint: &str, http_status: u16, code: Option<&str>) -> String {
+    match code {
+        Some(code) => format!("Core rejected {endpoint} (HTTP {http_status}, code={code})"),
+        None => format!("Core rejected {endpoint} (HTTP {http_status})"),
+    }
+}

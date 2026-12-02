@@ -23,6 +23,7 @@ const X25519_PUB_FILE: &str = "x25519.pub";
 ///
 /// 所有公私钥均按协议规范采用 **32 字节原始字节的无填充 Base64URL** 文本格式存储；
 /// 其中 Ed25519 公钥（43 字符）同时作为全局唯一的 `agentId`。
+#[derive(Clone)]
 pub struct DeviceIdentity {
     ed25519_signing: SigningKey,
     x25519_secret: X25519StaticSecret,
@@ -87,7 +88,7 @@ impl DeviceIdentity {
         URL_SAFE_NO_PAD.encode(self.x25519_public_key_bytes())
     }
 
-    /// 返回 Ed25519 签名私钥引用（后续用于对 `/register/confirm` 原始请求体签名）。
+    /// 返回 Ed25519 签名私钥引用（用于对 `/register/confirm` 原始请求体签名）。
     pub fn ed25519_signing_key(&self) -> &SigningKey {
         &self.ed25519_signing
     }

@@ -5,9 +5,11 @@ mod config;
 mod daemon;
 mod error;
 mod identity;
+mod register;
 
 pub use cli::Args;
 pub use config::{AgentConfig, CoreConfig, normalize_core_url};
 pub use daemon::run;
-pub use error::{CliError, ConfigError, IdentityError};
+pub use error::{CliError, ConfigError, IdentityError, RegistrationError};
 pub use identity::{DeviceIdentity, InitOutcome};
+pub use register::register_with_core;
