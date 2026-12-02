@@ -1,18 +1,19 @@
 /**
  * 应用路由定义与会话/引导阶段守卫。
- * 根据管理员登录状态与实例引导阶段（phase），在登录页与首次引导页之间执行自动导航。
+ * 根据管理员登录状态与实例引导阶段（phase），在登录页、引导页与控制台面板之间执行自动导航。
  */
 
 import {createRouter, createWebHistory, type RouteRecordRaw} from 'vue-router';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {ROUTE_NAMES} from '@/router/routes';
 import BootstrapView from '@/views/BootstrapView.vue';
+import DashboardView from '@/views/DashboardView.vue';
 import LoginView from '@/views/LoginView.vue';
 
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
-    redirect: {name: ROUTE_NAMES.LOGIN},
+    redirect: {name: ROUTE_NAMES.DASHBOARD},
   },
   {
     path: '/login',
@@ -23,6 +24,11 @@ const routes: RouteRecordRaw[] = [
     path: '/bootstrap',
     name: ROUTE_NAMES.BOOTSTRAP,
     component: BootstrapView,
+  },
+  {
+    path: '/dashboard',
+    name: ROUTE_NAMES.DASHBOARD,
+    component: DashboardView,
   },
 ];
 
@@ -38,16 +44,29 @@ router.beforeEach(async (to) => {
   await ensureSessionChecked();
 
   if (to.name === ROUTE_NAMES.BOOTSTRAP) {
-    if (!isAuthenticated.value || isInitialized.value) {
+    if (!isAuthenticated.value) {
       return {name: ROUTE_NAMES.LOGIN};
+    }
+    if (isInitialized.value) {
+      return {name: ROUTE_NAMES.DASHBOARD};
     }
     return true;
   }
 
-  if (to.name === ROUTE_NAMES.LOGIN) {
-    if (isAuthenticated.value && !isInitialized.value) {
+  if (to.name === ROUTE_NAMES.DASHBOARD) {
+    if (!isAuthenticated.value) {
+      return {name: ROUTE_NAMES.LOGIN};
+    }
+    if (!isInitialized.value) {
       return {name: ROUTE_NAMES.BOOTSTRAP};
     }
+    return true;
+  }
+
+  if (to.name === ROUTE_NAMES.LOGIN && isAuthenticated.value) {
+    return {
+      name: isInitialized.value ? ROUTE_NAMES.DASHBOARD : ROUTE_NAMES.BOOTSTRAP,
+    };
   }
 
   return true;

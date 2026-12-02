@@ -47,16 +47,45 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     note: 'Once initial setup is confirmed, this file is removed automatically.',
   },
   session: {
-    authenticatedBadge: 'Session Active',
-    authenticatedTitle: 'Authenticated',
-    authenticatedSubtitle:
-      'Connected to Flowloom Core with an active administrator session. Subsequent views can hook in here.',
+    authenticatedBadge: 'Core Connected',
     instanceIdLabel: 'Instance ID',
     instanceUrlLabel: 'Instance URL',
-    phaseLabel: 'Bootstrap Phase',
-    refresh: 'Refresh Status',
+    phaseLabel: 'Phase',
+    refresh: 'Refresh',
     logout: 'Sign out',
     loggingOut: 'Signing out...',
+  },
+  dashboard: {
+    openNav: 'Open navigation',
+    closeNav: 'Close navigation',
+    navSectionLabel: 'Workspace Navigation',
+    soonTag: 'Soon',
+    nav: {
+      overview: 'Overview',
+      devices: 'Devices',
+      workflows: 'Workflows',
+      skills: 'Skills',
+      settings: 'Settings',
+    },
+    overview: {
+      title: 'Dashboard Overview',
+      subtitle: 'Personal multi-device programmable control plane',
+      refreshError:
+        'Failed to refresh instance status. Verify that the service is running.',
+    },
+    empty: {
+      title: 'Workspace is empty',
+      description:
+        'This canvas is reserved for upcoming device nodes, programmable workflows, and skill engine panels. No widgets are mounted yet.',
+      modules: {
+        devices: 'Multi-device orchestration',
+        workflows: 'Programmable workflows',
+        skills: 'Skills & execution engine',
+      },
+    },
+    instanceCard: {
+      title: 'Active Instance Session',
+    },
   },
   bootstrap: {
     instanceIdLabel: 'Instance ID',
@@ -82,7 +111,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       hostPlaceholder: 'e.g. 127.0.0.1 or db.internal',
       hostRequired: 'Please enter the database host.',
       hostInvalid:
-        'Host must not contain whitespace or special delimiters (/ ? & # \\ @).',
+        'Host must not contain whitespace or special delimiters (/ ? & # \\\\ @).',
       portLabel: 'Port',
       portInvalid: 'Port must be an integer between 1 and 65535.',
       databaseLabel: 'Database Name',

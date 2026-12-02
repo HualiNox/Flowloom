@@ -229,10 +229,11 @@ async function handleSessionOrPhaseRedirect(error: unknown): Promise<boolean> {
   ) {
     try {
       await refreshStatus();
+      await router.replace({name: ROUTE_NAMES.DASHBOARD});
     } catch {
       clearLocalSession();
+      await router.replace({name: ROUTE_NAMES.LOGIN});
     }
-    await router.replace({name: ROUTE_NAMES.LOGIN});
     return true;
   }
   return false;
@@ -286,7 +287,7 @@ async function handleDatabaseTest(
   }
 }
 
-/** 保存数据库配置；若升级补齐完成并进入 INITIALIZED，则自动返回会话主视图。 */
+/** 保存数据库配置；若升级补齐完成并进入 INITIALIZED，则自动进入控制台面板。 */
 async function handleDatabaseSubmit(
   payload: DatabaseConfigRequest,
 ): Promise<void> {
@@ -302,7 +303,7 @@ async function handleDatabaseSubmit(
     const updatedStatus = await saveDatabaseDraft(payload);
     applyBootstrapStatus(updatedStatus);
     if (updatedStatus.phase === BOOTSTRAP_PHASE.INITIALIZED) {
-      await router.replace({name: ROUTE_NAMES.LOGIN});
+      await router.replace({name: ROUTE_NAMES.DASHBOARD});
       return;
     }
     activeStepId.value = resolveNextActiveStepId(updatedStatus);
@@ -346,7 +347,7 @@ async function handleInstanceTest(
   }
 }
 
-/** 保存实例访问 URL；若升级补齐完成并进入 INITIALIZED，则自动返回会话主视图。 */
+/** 保存实例访问 URL；若升级补齐完成并进入 INITIALIZED，则自动进入控制台面板。 */
 async function handleInstanceSubmit(
   payload: InstanceConfigRequest,
 ): Promise<void> {
@@ -362,7 +363,7 @@ async function handleInstanceSubmit(
     const updatedStatus = await saveInstanceDraft(payload);
     applyBootstrapStatus(updatedStatus);
     if (updatedStatus.phase === BOOTSTRAP_PHASE.INITIALIZED) {
-      await router.replace({name: ROUTE_NAMES.LOGIN});
+      await router.replace({name: ROUTE_NAMES.DASHBOARD});
       return;
     }
     activeStepId.value = resolveNextActiveStepId(updatedStatus);

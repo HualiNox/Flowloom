@@ -38,16 +38,44 @@ export const ZH_CN_MESSAGES = {
     note: '完成初始化向导后，系统将清除该初始密码文件并使用您重置的新凭据。',
   },
   session: {
-    authenticatedBadge: '会话已建立',
-    authenticatedTitle: '已完成身份验证',
-    authenticatedSubtitle:
-      '当前已成功连接 Flowloom Core 并持有有效会话，后续页面接入后可在此继续导航。',
+    authenticatedBadge: 'Core 已连接',
     instanceIdLabel: '实例 ID',
     instanceUrlLabel: '实例地址',
-    phaseLabel: '引导阶段',
+    phaseLabel: '运行阶段',
     refresh: '刷新状态',
     logout: '退出登录',
     loggingOut: '正在退出...',
+  },
+  dashboard: {
+    openNav: '打开导航栏',
+    closeNav: '关闭导航栏',
+    navSectionLabel: '工作台导航',
+    soonTag: '待接入',
+    nav: {
+      overview: '概览',
+      devices: '设备节点',
+      workflows: '工作流',
+      skills: '技能插件',
+      settings: '系统设置',
+    },
+    overview: {
+      title: '控制台概览',
+      subtitle: '个人多设备可编程管理工作台',
+      refreshError: '刷新实例状态失败，请确认服务是否正常运行。',
+    },
+    empty: {
+      title: '当前面板为空',
+      description:
+        '此工作台用于承接后续接入的设备节点、可编程自动化流与技能引擎模块，目前尚未挂载任何业务卡片。',
+      modules: {
+        devices: '多设备在线编排',
+        workflows: '可编程工作流',
+        skills: '技能与执行引擎',
+      },
+    },
+    instanceCard: {
+      title: '当前实例会话',
+    },
   },
   bootstrap: {
     instanceIdLabel: '实例 ID',
@@ -71,7 +99,7 @@ export const ZH_CN_MESSAGES = {
       hostLabel: '主机地址',
       hostPlaceholder: '例如 127.0.0.1 或 db.internal',
       hostRequired: '请输入数据库主机地址。',
-      hostInvalid: '主机地址不能包含空白字符或 / ? & # \\ @ 等特殊分隔符。',
+      hostInvalid: '主机地址不能包含空白字符或 / ? & # \\\\ @ 等特殊分隔符。',
       portLabel: '端口',
       portInvalid: '端口必须为 1 到 65535 之间的整数。',
       databaseLabel: '数据库名',
