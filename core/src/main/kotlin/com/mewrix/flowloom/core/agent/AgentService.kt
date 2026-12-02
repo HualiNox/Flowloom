@@ -1,7 +1,6 @@
 package com.mewrix.flowloom.core.agent
 
 import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
-import com.mewrix.flowloom.core.agent.dto.PendingAgentRegistration
 import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
 import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
@@ -21,6 +20,7 @@ import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
@@ -31,7 +31,8 @@ import kotlin.math.abs
 
 /**
  * Agent 注册与管理核心服务。
- * 数据库中仅保存临时注册 token 的 SHA-256 哈希值，不在服务端持久化明文 token。
+ * 数据库 `agent_registration` 表保存临时注册 token 的 SHA-256 哈希及当前待确认的握手挑战状态（`agent_id`、`challenge`），
+ * 不在服务端持久化明文 token，确认完成后核销记录并清空临时挑战字段。
  *
  * @param agentMapper 已注册 Agent 表 Mapper
  * @param agentRegistrationMapper 注册 token 表 Mapper
@@ -57,8 +58,7 @@ class AgentService(
     private val log = LoggerFactory.getLogger(AgentService::class.java)
     private val secureRandom = SecureRandom()
 
-    /** 待确认的注册挑战，key 为规范化后的 Agent Ed25519 公钥（Base64URL） */
-    private val pendingChallenges = ConcurrentHashMap<String, PendingAgentRegistration>()
+    /** `/register` 请求头 `X-Nonce` 短期防重放缓存，key 为规范化 Base64URL Nonce，value 为过期时间 */
     private val seenNonces = ConcurrentHashMap<String, Instant>()
 
     /**
@@ -92,7 +92,7 @@ class AgentService(
 
     /**
      * 校验注册请求头（临时 X25519 公钥、时间戳与防重放 Nonce）、临时注册 token 与 Ed25519 公钥，
-     * 派生服务端临时 X25519 密钥对与 AES-256-GCM 密钥，返回加密后的挑战串与握手响应头。
+     * 派生服务端临时 X25519 密钥对与 AES-256-GCM 密钥，并将 `agent_id` 与明文挑战写入 `agent_registration` 表。
      *
      * @param ephemeralPubKeyHeader 请求头 `X-Ephemeral-Pubkey`（Base64URL 编码的 32 字节 X25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
@@ -100,6 +100,7 @@ class AgentService(
      * @param request 包含明文 `token` 与 `ed25519PublicKey` 的请求体
      * @return 成功时返回 [RegisterAgentPayload]；校验失败返回对应业务错误码
      */
+    @Transactional
     fun register(
         ephemeralPubKeyHeader: String?,
         timestampHeader: String?,
@@ -144,11 +145,10 @@ class AgentService(
         ) ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
 
         val agentKeyId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
-        pendingChallenges[agentKeyId] = PendingAgentRegistration(
-            challenge = challenge,
-            ed25519PublicKey = ed25519PublicKey,
-            expiredAt = expiredAt
-        )
+        if (agentRegistrationMapper.bindChallenge(tokenHash, agentKeyId, challenge, now) == 0) {
+            return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        }
+        agentRegistrationMapper.clearPendingByAgentId(agentKeyId, tokenHash)
 
         return Result.success(
             RegisterAgentPayload(
@@ -164,7 +164,7 @@ class AgentService(
 
     /**
      * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名与解密后的明文挑战串，
-     * 通过后持久化 Agent 身份并消费一次性挑战状态。
+     * 核销关联的 `agent_registration` 记录、清空 `agent_id` 与 `challenge` 字段并持久化 Agent 身份。
      *
      * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
@@ -173,6 +173,7 @@ class AgentService(
      * @param request 解析后的请求体，包含解密后的 `challenge`
      * @return 成功返回包含 `agentId` 的 [ConfirmAgentResponse]；校验失败返回对应业务错误码
      */
+    @Transactional
     fun confirmRegister(
         agentIdHeader: String?,
         timestampHeader: String?,
@@ -191,27 +192,32 @@ class AgentService(
             ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
 
         val agentId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
-        val pending = pendingChallenges[agentId]
-        if (pending == null || !pending.expiredAt.isAfter(now)) {
-            if (pending != null) {
-                pendingChallenges.remove(agentId, pending)
-            }
+        val pending = agentRegistrationMapper.findPendingChallengeByAgentId(agentId)
+        val pendingChallenge = pending?.challenge
+        val expiredAt = pending?.expiredAt
+        if (pending == null || pendingChallenge == null || expiredAt == null || !expiredAt.isAfter(now)) {
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
-        if (!agentChallengeCrypto.verifyEd25519Signature(pending.ed25519PublicKey, rawBody, signature)) {
+        if (!agentChallengeCrypto.verifyEd25519Signature(ed25519PublicKey, rawBody, signature)) {
             return Result.error(AgentErrorCode.INVALID_SIGNATURE)
         }
 
         val challengeMatched = MessageDigest.isEqual(
-            pending.challenge.toByteArray(Charsets.UTF_8),
+            pendingChallenge.toByteArray(Charsets.UTF_8),
             request.challenge.toByteArray(Charsets.UTF_8)
         )
         if (!challengeMatched) {
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
-        if (!pendingChallenges.remove(agentId, pending)) {
+        val updated = agentRegistrationMapper.markAsUsedAndClearChallenge(
+            tokenHash = pending.tokenHash,
+            agentId = agentId,
+            challenge = pendingChallenge,
+            usedAt = now
+        )
+        if (updated == 0) {
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
@@ -242,24 +248,16 @@ class AgentService(
         return Result.success(AgentRegistrationStatusResponse(status))
     }
 
-    /** 定时清理已过期的内存挑战与请求 Nonce 记录。 */
+    /** 定时清理已过期的内存请求 Nonce 记录。 */
     @Scheduled(fixedDelay = 10, initialDelay = 10, timeUnit = TimeUnit.MINUTES)
     fun cleanUpExpiredState() {
         val now = Instant.now()
-        val challengesBefore = pendingChallenges.size
-        pendingChallenges.values.removeIf { !it.expiredAt.isAfter(now) }
-        val removedChallenges = challengesBefore - pendingChallenges.size
-
         val noncesBefore = seenNonces.size
         seenNonces.values.removeIf { !it.isAfter(now) }
         val removedNonces = noncesBefore - seenNonces.size
 
-        if (removedChallenges > 0 || removedNonces > 0) {
-            log.debug(
-                "Cleaned up {} expired agent challenge(s) and {} expired request nonce(s)",
-                removedChallenges,
-                removedNonces
-            )
+        if (removedNonces > 0) {
+            log.debug("Cleaned up {} expired request nonce(s)", removedNonces)
         }
     }
 
