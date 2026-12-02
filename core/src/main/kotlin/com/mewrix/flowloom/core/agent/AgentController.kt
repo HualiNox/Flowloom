@@ -41,7 +41,7 @@ class AgentController(
      * @param token 临时注册 token
      * @return 有效 token 返回 `status`；非法 token 返回 400 业务错误码
      */
-    @GetMapping("/register/{token}/status")
+    @GetMapping("/register/add/{token}/status")
     fun getRegistrationStatus(
         @PathVariable token: String
     ): ResponseEntity<ApiResponse<AgentRegistrationStatusResponse>> {
