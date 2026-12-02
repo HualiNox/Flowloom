@@ -25,7 +25,13 @@ enum class AgentErrorCode(
     INVALID_SIGNATURE,
 
     /** 注册挑战不存在、已过期或挑战内容不匹配 */
-    INVALID_CHALLENGE;
+    INVALID_CHALLENGE,
+
+    /** Agent ID 格式非法 */
+    INVALID_AGENT_ID,
+
+    /** 目标 Agent 不存在或已被删除 */
+    AGENT_NOT_FOUND;
 
     override fun getCode(): String = this.name
 

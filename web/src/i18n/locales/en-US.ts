@@ -90,7 +90,8 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
   devices: {
     title: 'Devices',
     subtitle:
-      'Generate one-time registration tokens to securely pair terminal agents with Flowloom Core',
+      'Manage paired terminal agents or issue one-time registration tokens for new devices',
+    refreshAction: 'Refresh',
     addAction: 'Add Device',
     creating: 'Generating...',
     networkError:
@@ -103,9 +104,29 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
         'Registration token is invalid, missing, or already invalidated. Please generate a new one.',
       INSTANCE_NOT_INITIALIZED:
         'Instance is not initialized yet. Complete bootstrap setup first.',
+      INVALID_AGENT_ID: 'Invalid device identifier format.',
+      AGENT_NOT_FOUND:
+        'Target device was not found or has already been removed.',
+    },
+    list: {
+      title: 'Registered Devices',
+      subtitle: 'Terminal agents paired via Ed25519 identity handshake',
+      countLabel: '{count} total',
+      loading: 'Loading registered devices...',
+      loadError: 'Failed to load registered devices. Please try again.',
+      deleteError: 'Failed to remove device. Please try again.',
+      retry: 'Retry',
+      createdAtLabel: 'Registered',
+      unknownTime: 'Unknown',
+      copyId: 'Copy ID',
+      copied: 'Copied',
+      viewDetail: 'Details',
+      deleteAction: 'Remove',
+      confirmDelete: 'Confirm',
+      cancelDelete: 'Cancel',
     },
     empty: {
-      title: 'Ready to pair a new device',
+      title: 'No registered devices yet',
       description:
         'Generate a one-time registration token and instance URL, then run the registration command on your target terminal to complete the key handshake.',
       cta: 'Generate Registration Token',
@@ -152,11 +173,23 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     subtitle:
       'This device completed the Ed25519 handshake and is paired with your Flowloom Core instance',
     backToDevices: 'Back to Devices',
+    refresh: 'Refresh',
+    loading: 'Loading device details...',
+    loadError: 'Failed to load device details. Please try again.',
+    notFoundTitle: 'Device not found',
+    notFoundDescription:
+      'No registered agent record matches this identifier in Flowloom Core. It may have been removed or the identifier is invalid.',
+    deleteError: 'Failed to remove device. Please try again.',
     registeredBadge: 'Registered',
     identityCardTitle: 'Device Identity',
     agentIdLabel: 'Agent ID (Ed25519 Public Key)',
+    createdAtLabel: 'Registered At',
+    unknownTime: 'Unknown',
     copyAgentId: 'Copy ID',
     copied: 'Copied',
+    deleteAction: 'Remove Device',
+    confirmDelete: 'Confirm Remove',
+    cancelDelete: 'Cancel',
     empty: {
       title: 'Device detail workspace is empty',
       description:

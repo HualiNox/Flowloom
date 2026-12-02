@@ -140,6 +140,23 @@ interface AgentRegistrationMapper {
     ): Int
 
     /**
+     * 清空指定 `agent_id` 在所有未核销注册记录上遗留的待确认挑战绑定（用于删除设备时顺带清理握手状态）。
+     *
+     * @param agentId 规范化后的 Agent Ed25519 公钥
+     * @return 清理行数
+     */
+    @Update(
+        """
+        UPDATE agent_registration
+        SET agent_id = NULL,
+            challenge = NULL
+        WHERE agent_id = #{agentId}
+          AND NOT used
+        """
+    )
+    fun clearAllPendingByAgentId(@Param("agentId") agentId: String): Int
+
+    /**
      * 原子核销尚未使用且未过期的临时注册 token，清空 `challenge` 临时字段并保留关联的 `agent_id` 供前端状态轮询消费。
      *
      * @param tokenHash 临时注册 token 的 SHA-256 哈希值

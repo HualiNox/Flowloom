@@ -1,5 +1,5 @@
 /**
- * Agent 设备注册业务枚举常量与接口响应类型契约，
+ * Agent 设备注册与管理业务枚举常量及接口响应类型契约，
  * 对应 Flowloom Core 的 agent 模块。
  */
 
@@ -24,4 +24,15 @@ export interface AgentRegistrationStatusResponse {
   readonly status: AgentRegistrationStatus;
   /** 当 status 为 USED 时由 Core 返回已完成注册的设备 ID，供前端跳转设备详情页。 */
   readonly agentId?: string | null;
+}
+
+/** 已注册 Agent 设备概要与详情数据，对应 AgentResponse。 */
+export interface AgentItem {
+  readonly id: string;
+  readonly createdAt: string | null;
+}
+
+/** GET /api/v1/agent 查询已注册 Agent 列表响应体，对应 AgentListResponse。 */
+export interface AgentListResponse {
+  readonly agents: readonly AgentItem[];
 }

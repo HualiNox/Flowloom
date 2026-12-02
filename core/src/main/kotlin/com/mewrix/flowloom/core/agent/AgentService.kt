@@ -5,8 +5,10 @@ import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
 import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentListResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.agent.entity.Agent
@@ -51,6 +53,7 @@ class AgentService(
     companion object {
         private const val TOKEN_BYTES = 32
         private const val MAX_TOKEN_LENGTH = 128
+        private const val MAX_AGENT_ID_LENGTH = 64
         private const val MIN_REQUEST_NONCE_BYTES = 8
         private const val MAX_REQUEST_NONCE_BYTES = 64
     }
@@ -264,6 +267,53 @@ class AgentService(
         return Result.success(AgentRegistrationStatusResponse(status))
     }
 
+    /**
+     * 查询所有已注册的 Agent 列表，按注册时间倒序排列。
+     *
+     * @return 包含已注册 Agent 列表的 [AgentListResponse]
+     */
+    fun listAgents(): AgentListResponse =
+        AgentListResponse(
+            agents = agentMapper.findAll().map { AgentResponse(id = it.id, createdAt = it.createdAt) }
+        )
+
+    /**
+     * 按唯一标识查询单个已注册 Agent 详情。
+     *
+     * @param agentId Agent 唯一标识（Base64URL 编码的 32 字节 Ed25519 公钥）
+     * @return 成功返回 [AgentResponse]；格式非法或不存在返回对应业务错误码
+     */
+    fun getAgent(agentId: String): Result<AgentResponse> {
+        if (!isValidAgentIdFormat(agentId)) {
+            return Result.error(AgentErrorCode.INVALID_AGENT_ID)
+        }
+
+        val agent = agentMapper.findById(agentId)
+            ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+
+        return Result.success(AgentResponse(id = agent.id, createdAt = agent.createdAt))
+    }
+
+    /**
+     * 删除指定已注册 Agent，并清理其尚未核销的待确认挑战绑定。
+     *
+     * @param agentId 待删除的 Agent 唯一标识
+     * @return 删除成功返回空成功结果；格式非法或不存在返回对应业务错误码
+     */
+    @Transactional
+    fun deleteAgent(agentId: String): Result<Unit> {
+        if (!isValidAgentIdFormat(agentId)) {
+            return Result.error(AgentErrorCode.INVALID_AGENT_ID)
+        }
+
+        if (agentMapper.deleteById(agentId) == 0) {
+            return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+        }
+
+        agentRegistrationMapper.clearAllPendingByAgentId(agentId)
+        return Result.success()
+    }
+
     /** 定时清理已过期的内存请求 Nonce 记录。 */
     @Scheduled(fixedDelay = 10, initialDelay = 10, timeUnit = TimeUnit.MINUTES)
     fun cleanUpExpiredState() {
@@ -318,6 +368,10 @@ class AgentService(
         token.isNotEmpty() &&
                 token.length <= MAX_TOKEN_LENGTH &&
                 token.none { it.isWhitespace() || it.isISOControl() }
+
+    private fun isValidAgentIdFormat(agentId: String): Boolean =
+        agentId.length in 1..MAX_AGENT_ID_LENGTH &&
+                agentId.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
     /**
      * 计算明文注册 token 的 SHA-256 十六进制摘要，用于数据库存储与查询。

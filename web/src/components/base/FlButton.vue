@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * 通用黑白风格按钮组件，支持 primary、secondary、ghost 变体及加载状态。
+ * 通用黑白风格按钮组件，支持 primary、secondary、ghost 与 danger 变体及加载状态。
  */
 
 import {LoaderCircle} from '@lucide/vue';
 
 /** 按钮视觉变体类型。 */
-export type FlButtonVariant = 'primary' | 'secondary' | 'ghost';
+export type FlButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 /** 按钮尺寸规格。 */
 export type FlButtonSize = 'sm' | 'md' | 'lg';
 
@@ -144,6 +144,18 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
 .fl-button--ghost:hover:not(:disabled) {
   background-color: var(--fl-bg-hover);
   color: var(--fl-fg-primary);
+}
+
+.fl-button--danger {
+  background-color: var(--fl-alert-error-bg);
+  color: var(--fl-alert-error-fg);
+  border-color: var(--fl-alert-error-border);
+}
+
+.fl-button--danger:hover:not(:disabled) {
+  background-color: var(--fl-fg-error);
+  color: #ffffff;
+  border-color: var(--fl-fg-error);
 }
 
 .fl-button--block {

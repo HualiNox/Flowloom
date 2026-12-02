@@ -1,9 +1,11 @@
 /**
- * Agent 设备注册管理接口，对应 Flowloom Core 的 agent 模块。
+ * Agent 设备注册与管理接口，对应 Flowloom Core 的 agent 模块。
  */
 
 import type {
   AddAgentRegistrationResponse,
+  AgentItem,
+  AgentListResponse,
   AgentRegistrationStatusResponse,
 } from '@/api/agent/types';
 import {CLIENT_ERROR_CODE} from '@/api/common/errorCodes';
@@ -57,4 +59,63 @@ export async function getAgentRegistrationStatus(
   }
 
   return response.data;
+}
+
+/**
+ * 查询当前实例下所有已注册的 Agent 设备列表。
+ */
+export async function listAgents(
+  signal?: AbortSignal,
+): Promise<AgentListResponse> {
+  const response = await apiRequest<AgentListResponse>('/api/v1/agent', {
+    method: 'GET',
+    signal,
+  });
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing agent list payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 按唯一标识查询单个已注册 Agent 设备详情。
+ */
+export async function getAgent(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AgentItem> {
+  const encodedAgentId = encodeURIComponent(agentId);
+  const response = await apiRequest<AgentItem>(
+    `/api/v1/agent/${encodedAgentId}`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing agent detail payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 删除指定已注册 Agent 设备记录。
+ */
+export async function deleteAgent(agentId: string): Promise<void> {
+  const encodedAgentId = encodeURIComponent(agentId);
+  await apiRequest<void>(`/api/v1/agent/${encodedAgentId}`, {
+    method: 'DELETE',
+  });
 }

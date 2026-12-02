@@ -3,14 +3,18 @@ package com.mewrix.flowloom.core.agent
 import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentListResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -136,6 +140,67 @@ class AgentController(
         val result = agentService.getRegistrationStatus(token)
         if (result.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.badRequest().body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 查询所有已注册的 Agent 列表（受管理员会话保护，禁止缓存）。
+     *
+     * @return 包含已注册 Agent 列表的标准响应
+     */
+    @GetMapping
+    fun listAgents(): ResponseEntity<ApiResponse<AgentListResponse>> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(agentService.listAgents()))
+
+    /**
+     * 按唯一标识查询单个已注册 Agent 详情（受管理员会话保护，禁止缓存）。
+     *
+     * @param agentId Agent 唯一标识
+     * @return 成功返回 Agent 详情；格式非法返回 400，不存在返回 404
+     */
+    @GetMapping("/{agentId}")
+    fun getAgent(
+        @PathVariable agentId: String
+    ): ResponseEntity<ApiResponse<AgentResponse>> {
+        val result = agentService.getAgent(agentId)
+        if (result.errorCode != CommonErrorCode.OK) {
+            val status = if (result.errorCode == AgentErrorCode.AGENT_NOT_FOUND) {
+                HttpStatus.NOT_FOUND
+            } else {
+                HttpStatus.BAD_REQUEST
+            }
+            return ResponseEntity.status(status).body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 删除指定已注册 Agent（受管理员会话保护）。
+     *
+     * @param agentId 待删除的 Agent 唯一标识
+     * @return 删除成功返回空成功响应；格式非法返回 400，不存在返回 404
+     */
+    @DeleteMapping("/{agentId}")
+    fun deleteAgent(
+        @PathVariable agentId: String
+    ): ResponseEntity<ApiResponse<Unit>> {
+        val result = agentService.deleteAgent(agentId)
+        if (result.errorCode != CommonErrorCode.OK) {
+            val status = if (result.errorCode == AgentErrorCode.AGENT_NOT_FOUND) {
+                HttpStatus.NOT_FOUND
+            } else {
+                HttpStatus.BAD_REQUEST
+            }
+            return ResponseEntity.status(status).body(apiResponseFactory.fromResult(result))
         }
 
         return ResponseEntity.ok()
