@@ -9,8 +9,17 @@ import com.mewrix.flowloom.core.common.http.ErrorCode
 enum class AgentErrorCode(
     private val messageKey: String? = null
 ) : ErrorCode {
-    /** 临时注册 token 无效或不存在 */
-    INVALID_REGISTRATION_TOKEN;
+    /** 临时注册 token 无效、已使用或已过期 */
+    INVALID_REGISTRATION_TOKEN,
+
+    /** 请求时间戳缺失、格式非法或超出允许的时间窗口 */
+    INVALID_REQUEST_TIMESTAMP,
+
+    /** 请求 Nonce 缺失、格式非法或已重复使用 */
+    INVALID_REQUEST_NONCE,
+
+    /** 提交的 X25519 或 Ed25519 公钥缺失、格式非法或未通过曲线校验 */
+    INVALID_PUBLIC_KEY;
 
     override fun getCode(): String = this.name
 

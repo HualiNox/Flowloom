@@ -1,18 +1,29 @@
 package com.mewrix.flowloom.core.agent
 
+import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
+import com.mewrix.flowloom.core.agent.dto.PendingAgentRegistration
+import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
+import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
 import com.mewrix.flowloom.core.agent.mapper.AgentRegistrationMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
+import org.slf4j.LoggerFactory
+import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Agent 注册与管理核心服务。
@@ -21,19 +32,28 @@ import java.time.Instant
  * @param agentRegistrationMapper 注册 token 表 Mapper
  * @param instanceService 实例信息服务，用于读取当前实例对外访问 URL
  * @param agentProperties Agent 相关配置项
+ * @param agentChallengeCrypto Agent 握手密钥协商与挑战加密组件
  */
 @Service
 class AgentService(
     private val agentRegistrationMapper: AgentRegistrationMapper,
     private val instanceService: InstanceService,
-    private val agentProperties: AgentProperties
+    private val agentProperties: AgentProperties,
+    private val agentChallengeCrypto: AgentChallengeCrypto
 ) {
     companion object {
         private const val TOKEN_BYTES = 32
         private const val MAX_TOKEN_LENGTH = 128
+        private const val MIN_REQUEST_NONCE_BYTES = 8
+        private const val MAX_REQUEST_NONCE_BYTES = 64
     }
 
+    private val log = LoggerFactory.getLogger(AgentService::class.java)
     private val secureRandom = SecureRandom()
+
+    /** 待确认的注册挑战，key 为规范化后的 Agent Ed25519 公钥（Base64URL） */
+    private val pendingChallenges = ConcurrentHashMap<String, PendingAgentRegistration>()
+    private val seenNonces = ConcurrentHashMap<String, Instant>()
 
     /**
      * 生成一次性临时注册 token，将其 SHA-256 哈希写入 `agent_registration` 表，同时返回明文 token 与实例对外访问 URL。
@@ -65,6 +85,79 @@ class AgentService(
     }
 
     /**
+     * 校验注册请求头（临时 X25519 公钥、时间戳与防重放 Nonce）、临时注册 token 与 Ed25519 公钥，
+     * 派生服务端临时 X25519 密钥对与 AES-256-GCM 密钥，返回加密后的挑战串与握手响应头。
+     *
+     * @param ephemeralPubKeyHeader 请求头 `X-Ephemeral-Pubkey`（Base64URL 编码的 32 字节 X25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param nonceHeader 请求头 `X-Nonce`（Base64URL 编码的随机 Nonce）
+     * @param request 包含明文 `token` 与 `ed25519PublicKey` 的请求体
+     * @return 成功时返回 [RegisterAgentPayload]；校验失败返回对应业务错误码
+     */
+    fun register(
+        ephemeralPubKeyHeader: String?,
+        timestampHeader: String?,
+        nonceHeader: String?,
+        request: RegisterAgentRequest
+    ): Result<RegisterAgentPayload> {
+        val now = Instant.now()
+        val requestTimestamp = parseValidTimestamp(timestampHeader, now)
+            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_TIMESTAMP)
+
+        val requestNonceKey = parseRequestNonceKey(nonceHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_NONCE)
+
+        val token = request.token
+        if (!isValidTokenFormat(token)) {
+            return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        }
+
+        val tokenHash = hashToken(token)
+        val record = agentRegistrationMapper.findStatusByTokenHash(tokenHash)
+            ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        val expiredAt = record.expiredAt
+        if (record.used || expiredAt == null || !expiredAt.isAfter(now)) {
+            return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+        }
+
+        val clientEphemeralPubKey = agentChallengeCrypto.parseX25519PublicKey(ephemeralPubKeyHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
+        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(request.ed25519PublicKey)
+            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
+
+        if (!consumeRequestNonce(requestNonceKey, requestTimestamp, now)) {
+            return Result.error(AgentErrorCode.INVALID_REQUEST_NONCE)
+        }
+
+        val requestId = UUID.randomUUID().toString()
+        val challenge = generateToken()
+        val encrypted = agentChallengeCrypto.encryptChallenge(
+            clientEphemeralPubKey = clientEphemeralPubKey,
+            requestId = requestId,
+            plaintext = challenge.toByteArray(Charsets.UTF_8)
+        ) ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
+
+        val agentKeyId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
+        pendingChallenges[agentKeyId] = PendingAgentRegistration(
+            requestId = requestId,
+            challenge = challenge,
+            ed25519PublicKey = ed25519PublicKey,
+            expiredAt = expiredAt
+        )
+
+        return Result.success(
+            RegisterAgentPayload(
+                serverPubKey = encrypted.serverPubKey,
+                nonce = encrypted.nonce,
+                body = RegisterAgentResponse(
+                    requestId = requestId,
+                    challenge = encrypted.ciphertext
+                )
+            )
+        )
+    }
+
+    /**
      * 查询临时注册 token 的当前状态，供前端轮询使用。
      * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]。
      *
@@ -85,6 +178,58 @@ class AgentService(
             else -> AgentRegistrationStatus.PENDING
         }
         return Result.success(AgentRegistrationStatusResponse(status))
+    }
+
+    /** 定时清理已过期的内存挑战与请求 Nonce 记录。 */
+    @Scheduled(fixedDelay = 10, initialDelay = 10, timeUnit = TimeUnit.MINUTES)
+    fun cleanUpExpiredState() {
+        val now = Instant.now()
+        val challengesBefore = pendingChallenges.size
+        pendingChallenges.values.removeIf { !it.expiredAt.isAfter(now) }
+        val removedChallenges = challengesBefore - pendingChallenges.size
+
+        val noncesBefore = seenNonces.size
+        seenNonces.values.removeIf { !it.isAfter(now) }
+        val removedNonces = noncesBefore - seenNonces.size
+
+        if (removedChallenges > 0 || removedNonces > 0) {
+            log.debug(
+                "Cleaned up {} expired agent challenge(s) and {} expired request nonce(s)",
+                removedChallenges,
+                removedNonces
+            )
+        }
+    }
+
+    private fun parseValidTimestamp(timestampHeader: String?, now: Instant): Instant? {
+        val epochSeconds = timestampHeader?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull() ?: return null
+        val skewSeconds = agentProperties.registerTimestampSkew.seconds
+        if (abs(now.epochSecond - epochSeconds) > skewSeconds) {
+            return null
+        }
+        return Instant.ofEpochSecond(epochSeconds)
+    }
+
+    private fun parseRequestNonceKey(nonceHeader: String?): String? {
+        val decoded = agentChallengeCrypto.decodeBase64Url(nonceHeader) ?: return null
+        if (decoded.size !in MIN_REQUEST_NONCE_BYTES..MAX_REQUEST_NONCE_BYTES) {
+            return null
+        }
+        return EncodingSupport.encodeBase64Url(decoded)
+    }
+
+    private fun consumeRequestNonce(nonceKey: String, requestTimestamp: Instant, now: Instant): Boolean {
+        val expiresAt = maxOf(now, requestTimestamp).plus(agentProperties.registerTimestampSkew)
+        var accepted = false
+        seenNonces.compute(nonceKey) { _, existingExpiry ->
+            if (existingExpiry != null && existingExpiry.isAfter(now)) {
+                existingExpiry
+            } else {
+                accepted = true
+                expiresAt
+            }
+        }
+        return accepted
     }
 
     /**
@@ -110,7 +255,7 @@ class AgentService(
         )
 
     /**
-     * 使用密码学安全随机数生成 URL 安全的临时注册 token。
+     * 使用密码学安全随机数生成 URL 安全的临时注册 token 或随机挑战串。
      *
      * @return 43 字符的 Base64URL 编码随机串
      */

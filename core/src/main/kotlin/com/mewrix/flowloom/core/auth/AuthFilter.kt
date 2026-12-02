@@ -26,7 +26,8 @@ class AuthFilter(
         /** 不需要登录的接口，格式为“方法 路径”，精确匹配 */
         private val PUBLIC_ENDPOINTS = setOf(
             "${HttpMethod.POST.name()} /api/v1/auth/login",
-            "${HttpMethod.GET.name()} /api/v1/instance/ping"
+            "${HttpMethod.GET.name()} /api/v1/instance/ping",
+            "${HttpMethod.POST.name()} /api/v1/agent/register"
         )
     }
 

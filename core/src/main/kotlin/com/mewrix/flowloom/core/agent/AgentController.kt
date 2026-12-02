@@ -1,7 +1,9 @@
 package com.mewrix.flowloom.core.agent
 
+import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
@@ -10,6 +12,8 @@ import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.RequestBody
+import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
@@ -25,6 +29,13 @@ class AgentController(
     private val agentService: AgentService,
     private val apiResponseFactory: ApiResponseFactory
 ) {
+    companion object {
+        const val HEADER_EPHEMERAL_PUBKEY = "X-Ephemeral-Pubkey"
+        const val HEADER_TIMESTAMP = "X-Timestamp"
+        const val HEADER_NONCE = "X-Nonce"
+        const val HEADER_SERVER_PUBKEY = "X-Server-Pubkey"
+    }
+
     /**
      * 创建新的 Agent 临时注册 token，并返回该 token 与当前实例记录的对外 URL。
      *
@@ -33,6 +44,37 @@ class AgentController(
     @PostMapping("/add")
     fun add(): ApiResponse<AddAgentRegistrationResponse> =
         apiResponseFactory.success(agentService.createRegistration())
+
+    /**
+     * Agent 注册握手接口：校验临时注册 token、请求时间戳、Nonce、客户端临时 X25519 公钥与 Ed25519 身份公钥，
+     * 返回加密后的随机挑战串，并在响应头返回服务端临时公钥与 AES-GCM Nonce。
+     *
+     * @param ephemeralPubKeyHeader 请求头 `X-Ephemeral-Pubkey`（Base64URL 编码的 32 字节 X25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param nonceHeader 请求头 `X-Nonce`（Base64URL 编码的防重放 Nonce）
+     * @param body 包含注册 `token` 与 `ed25519PublicKey` 的请求体
+     * @return 含 `requestId` 与 AES-256-GCM 密文的响应，及 `X-Server-Pubkey`、`X-Nonce` 响应头
+     */
+    @PostMapping("/register")
+    fun register(
+        @RequestHeader(HEADER_EPHEMERAL_PUBKEY, required = false) ephemeralPubKeyHeader: String?,
+        @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
+        @RequestHeader(HEADER_NONCE, required = false) nonceHeader: String?,
+        @RequestBody body: RegisterAgentRequest
+    ): ResponseEntity<ApiResponse<RegisterAgentResponse>> {
+        val result = agentService.register(ephemeralPubKeyHeader, timestampHeader, nonceHeader, body)
+        if (result.errorCode != CommonErrorCode.OK) {
+            return ResponseEntity.badRequest()
+                .body(apiResponseFactory.error(result.errorCode, *result.args))
+        }
+
+        val payload = checkNotNull(result.data)
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header(HEADER_SERVER_PUBKEY, payload.serverPubKey)
+            .header(HEADER_NONCE, payload.nonce)
+            .body(apiResponseFactory.success(payload.body))
+    }
 
     /**
      * 查询临时注册 token 状态，供前端轮询使用，禁止缓存。
