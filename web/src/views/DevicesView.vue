@@ -2,7 +2,7 @@
 /**
  * 设备节点与终端接入路由视图。
  * 对接 Flowloom Core `/api/v1/agent/add` 与 `/api/v1/agent/register/add/{token}/status` 接口，
- * 生成一次性注册凭证并自动轮询状态直至使用或过期。
+ * 生成一次性注册凭证并自动轮询状态，在凭证被使用后携带返回的 `agentId` 自动跳转至设备详情页。
  */
 
 import {Laptop, Plus} from '@lucide/vue';
@@ -107,7 +107,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 查询当前临时注册 Token 的最新状态；处于终态时自动停止轮询。 */
+/** 查询当前临时注册 Token 的最新状态；若已使用则携带返回的 `agentId` 自动跳转至设备详情页。 */
 async function pollRegistrationStatus(): Promise<void> {
   const current = activeRegistration.value;
   if (!current || checkingStatus.value) {
@@ -130,6 +130,16 @@ async function pollRegistrationStatus(): Promise<void> {
     registrationStatus.value = response.status;
     if (response.status !== AGENT_REGISTRATION_STATUS.PENDING) {
       stopPolling();
+    }
+    if (
+      response.status === AGENT_REGISTRATION_STATUS.USED &&
+      response.agentId
+    ) {
+      activeRegistration.value = null;
+      await router.push({
+        name: ROUTE_NAMES.DEVICE_DETAIL,
+        params: {agentId: response.agentId},
+      });
     }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {

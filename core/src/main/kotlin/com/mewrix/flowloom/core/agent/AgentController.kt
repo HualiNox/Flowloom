@@ -123,10 +123,11 @@ class AgentController(
 
     /**
      * 查询临时注册 token 状态，供前端轮询使用，禁止缓存。
-     * 非法或不存在的 token 返回业务错误码（不附带错误消息）。
+     * 若 token 已被使用，服务端会原子删除当前注册记录并返回 `USED` 与 `agentId` 交由前端跳转设备详情页。
+     * 非法、不存在或已被消费移除的 token 统一返回业务错误码（不附带错误消息）。
      *
      * @param token 临时注册 token
-     * @return 有效 token 返回 `status`；非法 token 返回 400 业务错误码
+     * @return 有效 token 返回 `status`（已使用时附带 `agentId`）；非法或已移除 token 返回 400 业务错误码
      */
     @GetMapping("/register/add/{token}/status")
     fun getRegistrationStatus(

@@ -132,7 +132,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       },
       usedTitle: 'Registration token consumed',
       usedDescription:
-        'A device has completed registration with this token and it has been consumed.',
+        'A device has completed registration with this token; the one-time token has been consumed and removed.',
       expiredTitle: 'Registration token expired',
       expiredDescription:
         'This one-time token has expired. Generate a new token to pair a device.',
@@ -143,7 +143,28 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
         handshake:
           'Running flowloom register triggers flowloomd to generate an Ed25519 identity and ephemeral X25519 keys for an encrypted challenge.',
         confirm:
-          'The agent signs the plaintext challenge and raw request body with its Ed25519 private key to complete verification.',
+          'The agent signs the plaintext challenge and raw request body with its Ed25519 private key; upon verification, the token is consumed and you are redirected to the device detail page.',
+      },
+    },
+  },
+  deviceDetail: {
+    title: 'Device Details',
+    subtitle:
+      'This device completed the Ed25519 handshake and is paired with your Flowloom Core instance',
+    backToDevices: 'Back to Devices',
+    registeredBadge: 'Registered',
+    identityCardTitle: 'Device Identity',
+    agentIdLabel: 'Agent ID (Ed25519 Public Key)',
+    copyAgentId: 'Copy ID',
+    copied: 'Copied',
+    empty: {
+      title: 'Device detail workspace is empty',
+      description:
+        'The device identity has been registered. Live telemetry, remote terminal control, and task orchestration modules will be mounted here.',
+      modules: {
+        telemetry: 'Status & heartbeat telemetry',
+        terminal: 'Secure remote control',
+        tasks: 'Tasks & workflow execution',
       },
     },
   },
@@ -171,7 +192,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       hostPlaceholder: 'e.g. 127.0.0.1 or db.internal',
       hostRequired: 'Please enter the database host.',
       hostInvalid:
-        'Host must not contain whitespace or special delimiters (/ ? & # \\\\ @).',
+        'Host must not contain whitespace or special delimiters (/ ? & # \\\\\\\\ @).',
       portLabel: 'Port',
       portInvalid: 'Port must be an integer between 1 and 65535.',
       databaseLabel: 'Database Name',

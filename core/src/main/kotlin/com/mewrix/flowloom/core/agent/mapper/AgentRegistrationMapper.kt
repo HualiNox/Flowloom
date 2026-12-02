@@ -1,6 +1,7 @@
 package com.mewrix.flowloom.core.agent.mapper
 
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
+import org.apache.ibatis.annotations.Delete
 import org.apache.ibatis.annotations.Insert
 import org.apache.ibatis.annotations.Mapper
 import org.apache.ibatis.annotations.Param
@@ -12,10 +13,12 @@ import java.time.Instant
  * 仅用于查询 token 状态所需的最小字段投影。
  *
  * @property used 是否已使用
+ * @property agentId 完成注册后关联的设备 ID
  * @property expiredAt 过期时间
  */
 data class AgentRegistrationStatusProjection(
     var used: Boolean = false,
+    var agentId: String? = null,
     var expiredAt: Instant? = null
 )
 
@@ -59,7 +62,9 @@ interface AgentRegistrationMapper {
      */
     @Select(
         """
-        SELECT used, expired_at AS expiredAt
+        SELECT used,
+               agent_id AS agentId,
+               expired_at AS expiredAt
         FROM agent_registration
         WHERE token_hash = #{tokenHash}
         """
@@ -135,7 +140,7 @@ interface AgentRegistrationMapper {
     ): Int
 
     /**
-     * 原子核销尚未使用且未过期的临时注册 token，并清空 `agent_id` 与 `challenge` 临时字段。
+     * 原子核销尚未使用且未过期的临时注册 token，清空 `challenge` 临时字段并保留关联的 `agent_id` 供前端状态轮询消费。
      *
      * @param tokenHash 临时注册 token 的 SHA-256 哈希值
      * @param agentId 规范化后的 Agent Ed25519 公钥
@@ -148,7 +153,6 @@ interface AgentRegistrationMapper {
         UPDATE agent_registration
         SET used = TRUE,
             used_at = #{usedAt},
-            agent_id = NULL,
             challenge = NULL
         WHERE token_hash = #{tokenHash}
           AND agent_id = #{agentId}
@@ -163,4 +167,19 @@ interface AgentRegistrationMapper {
         @Param("challenge") challenge: String,
         @Param("usedAt") usedAt: Instant
     ): Int
+
+    /**
+     * 原子删除已被使用的临时注册记录，确保已使用状态被前端消费后移除当前记录。
+     *
+     * @param tokenHash 临时注册 token 的 SHA-256 哈希值
+     * @return 删除行数；返回 1 表示移除成功，返回 0 表示已被其他请求消费或不存在
+     */
+    @Delete(
+        """
+        DELETE FROM agent_registration
+        WHERE token_hash = #{tokenHash}
+          AND used
+        """
+    )
+    fun deleteUsedByTokenHash(@Param("tokenHash") tokenHash: String): Int
 }

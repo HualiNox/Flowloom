@@ -117,7 +117,7 @@ export const ZH_CN_MESSAGES = {
       },
       usedTitle: '凭证已被使用',
       usedDescription:
-        '目标设备已使用此凭证完成注册握手，该临时 Token 已核销。',
+        '目标设备已使用此凭证完成注册握手，该临时 Token 已核销并移除。',
       expiredTitle: '注册凭证已过期',
       expiredDescription: '此临时 Token 已超过有效期，请重新生成新凭证后再试。',
       protocolTitle: '注册握手流程说明',
@@ -126,7 +126,27 @@ export const ZH_CN_MESSAGES = {
         handshake:
           '设备端执行 flowloom register 后，由 flowloomd 生成 Ed25519 身份与 X25519 临时密钥协商加密挑战。',
         confirm:
-          '设备端使用 Ed25519 私钥对明文挑战与原始请求体签名验签后完成身份入库。',
+          '设备端使用 Ed25519 私钥对明文挑战与原始请求体签名验签，完成后自动消费凭证并跳转至设备详情页。',
+      },
+    },
+  },
+  deviceDetail: {
+    title: '设备详情',
+    subtitle: '设备已完成 Ed25519 身份握手并接入当前 Flowloom Core 实例',
+    backToDevices: '返回设备节点',
+    registeredBadge: '已注册',
+    identityCardTitle: '设备身份标识',
+    agentIdLabel: 'Agent ID（Ed25519 公钥）',
+    copyAgentId: '复制 ID',
+    copied: '已复制',
+    empty: {
+      title: '设备详细视图暂为空白',
+      description:
+        '该设备已成功完成身份注册，后续将在此页面接入实时运行状态、远程终端与任务编排能力。',
+      modules: {
+        telemetry: '状态与心跳遥测',
+        terminal: '安全远程控制',
+        tasks: '任务与工作流执行',
       },
     },
   },
@@ -152,7 +172,8 @@ export const ZH_CN_MESSAGES = {
       hostLabel: '主机地址',
       hostPlaceholder: '例如 127.0.0.1 或 db.internal',
       hostRequired: '请输入数据库主机地址。',
-      hostInvalid: '主机地址不能包含空白字符或 / ? & # \\\\ @ 等特殊分隔符。',
+      hostInvalid:
+        '主机地址不能包含空白字符或 / ? & # \\\\\\\\ @ 等特殊分隔符。',
       portLabel: '端口',
       portInvalid: '端口必须为 1 到 65535 之间的整数。',
       databaseLabel: '数据库名',

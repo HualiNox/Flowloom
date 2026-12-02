@@ -22,4 +22,6 @@ export interface AddAgentRegistrationResponse {
 /** GET /api/v1/agent/register/add/{token}/status 查询 Token 状态响应体，对应 AgentRegistrationStatusResponse。 */
 export interface AgentRegistrationStatusResponse {
   readonly status: AgentRegistrationStatus;
+  /** 当 status 为 USED 时由 Core 返回已完成注册的设备 ID，供前端跳转设备详情页。 */
+  readonly agentId?: string | null;
 }

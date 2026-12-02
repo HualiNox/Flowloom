@@ -8,7 +8,7 @@ import java.util.UUID
  *
  * @property id 主键 UUID
  * @property tokenHash 一次性注册 token 的 SHA-256 哈希值
- * @property agentId 当前绑定本次注册挑战的 Agent Ed25519 公钥（confirm 核销后清空）
+ * @property agentId 当前绑定本次注册挑战或已核销绑定的 Agent Ed25519 公钥
  * @property challenge 当前握手生成的明文挑战串（confirm 核销后清空）
  * @property used 是否已使用
  * @property usedAt 使用时间

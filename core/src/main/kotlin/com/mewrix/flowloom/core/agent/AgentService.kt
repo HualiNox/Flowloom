@@ -164,7 +164,7 @@ class AgentService(
 
     /**
      * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名与解密后的明文挑战串，
-     * 核销关联的 `agent_registration` 记录、清空 `agent_id` 与 `challenge` 字段并持久化 Agent 身份。
+     * 核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id` 供前端轮询消费）并持久化 Agent 身份。
      *
      * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
@@ -227,23 +227,39 @@ class AgentService(
 
     /**
      * 查询临时注册 token 的当前状态，供前端轮询使用。
-     * 格式非法或不存在的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]。
+     * 若注册码已被使用（`used = true`），则原子删除当前注册记录并返回关联的 `agentId` 交由前端跳转设备详情页；
+     * 格式非法、不存在或已被并发消费移除的 token 统一返回 [AgentErrorCode.INVALID_REGISTRATION_TOKEN]。
      *
      * @param token 待查询的临时注册明文 token
-     * @return 有效 token 返回对应状态，非法或不存在返回错误码
+     * @return 有效 token 返回对应状态（已使用时附带 `agentId`），非法或不存在返回错误码
      */
+    @Transactional
     fun getRegistrationStatus(token: String): Result<AgentRegistrationStatusResponse> {
         if (!isValidTokenFormat(token)) {
             return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
         }
 
-        val record = agentRegistrationMapper.findStatusByTokenHash(hashToken(token))
+        val tokenHash = hashToken(token)
+        val record = agentRegistrationMapper.findStatusByTokenHash(tokenHash)
             ?: return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
 
-        val status = when {
-            record.used -> AgentRegistrationStatus.USED
-            record.expiredAt?.let { !it.isAfter(Instant.now()) } ?: true -> AgentRegistrationStatus.EXPIRED
-            else -> AgentRegistrationStatus.PENDING
+        if (record.used) {
+            val agentId = record.agentId
+            if (agentId == null || agentRegistrationMapper.deleteUsedByTokenHash(tokenHash) == 0) {
+                return Result.error(AgentErrorCode.INVALID_REGISTRATION_TOKEN)
+            }
+            return Result.success(
+                AgentRegistrationStatusResponse(
+                    status = AgentRegistrationStatus.USED,
+                    agentId = agentId
+                )
+            )
+        }
+
+        val status = if (record.expiredAt?.let { !it.isAfter(Instant.now()) } ?: true) {
+            AgentRegistrationStatus.EXPIRED
+        } else {
+            AgentRegistrationStatus.PENDING
         }
         return Result.success(AgentRegistrationStatusResponse(status))
     }

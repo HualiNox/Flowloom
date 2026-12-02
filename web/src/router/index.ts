@@ -8,6 +8,7 @@ import {useAuthSession} from '@/composables/useAuthSession';
 import {ROUTE_NAMES} from '@/router/routes';
 import BootstrapView from '@/views/BootstrapView.vue';
 import DashboardView from '@/views/DashboardView.vue';
+import DeviceDetailView from '@/views/DeviceDetailView.vue';
 import DevicesView from '@/views/DevicesView.vue';
 import LoginView from '@/views/LoginView.vue';
 
@@ -36,6 +37,11 @@ const routes: RouteRecordRaw[] = [
     name: ROUTE_NAMES.DEVICES,
     component: DevicesView,
   },
+  {
+    path: '/devices/:agentId',
+    name: ROUTE_NAMES.DEVICE_DETAIL,
+    component: DeviceDetailView,
+  },
 ];
 
 export const router = createRouter({
@@ -59,7 +65,11 @@ router.beforeEach(async (to) => {
     return true;
   }
 
-  if (to.name === ROUTE_NAMES.DASHBOARD || to.name === ROUTE_NAMES.DEVICES) {
+  if (
+    to.name === ROUTE_NAMES.DASHBOARD ||
+    to.name === ROUTE_NAMES.DEVICES ||
+    to.name === ROUTE_NAMES.DEVICE_DETAIL
+  ) {
     if (!isAuthenticated.value) {
       return {name: ROUTE_NAMES.LOGIN};
     }
