@@ -87,6 +87,66 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       title: 'Active Instance Session',
     },
   },
+  devices: {
+    title: 'Devices',
+    subtitle:
+      'Generate one-time registration tokens to securely pair terminal agents with Flowloom Core',
+    addAction: 'Add Device',
+    creating: 'Generating...',
+    networkError:
+      'Unable to reach Flowloom Core. Verify that the backend service is running.',
+    createError:
+      'Failed to generate a registration token. Check the instance URL configuration and try again.',
+    statusError: 'Failed to check registration token status. Please try again.',
+    errors: {
+      INVALID_REGISTRATION_TOKEN:
+        'Registration token is invalid, missing, or already invalidated. Please generate a new one.',
+      INSTANCE_NOT_INITIALIZED:
+        'Instance is not initialized yet. Complete bootstrap setup first.',
+    },
+    empty: {
+      title: 'Ready to pair a new device',
+      description:
+        'Generate a one-time registration token and instance URL, then run the registration command on your target terminal to complete the key handshake.',
+      cta: 'Generate Registration Token',
+    },
+    registration: {
+      title: 'Device Registration Token',
+      subtitle:
+        'Run the command below on your target device (default TTL is 15 minutes). Status updates automatically.',
+      pollingHint: 'Polling every 3s',
+      refreshStatus: 'Check Status',
+      regenerate: 'Regenerate',
+      dismiss: 'Dismiss',
+      commandLabel: 'Terminal Command',
+      copyCommand: 'Copy Command',
+      copied: 'Copied',
+      urlLabel: 'Instance URL',
+      copyUrl: 'Copy URL',
+      tokenLabel: 'One-Time Token',
+      copyToken: 'Copy Token',
+      status: {
+        PENDING: 'Waiting for device',
+        USED: 'Used',
+        EXPIRED: 'Expired',
+      },
+      usedTitle: 'Registration token consumed',
+      usedDescription:
+        'A device has completed registration with this token and it has been consumed.',
+      expiredTitle: 'Registration token expired',
+      expiredDescription:
+        'This one-time token has expired. Generate a new token to pair a device.',
+      protocolTitle: 'Handshake Sequence',
+      protocolSteps: {
+        create:
+          'Core issues a 32-byte random token and stores only its SHA-256 digest.',
+        handshake:
+          'Running flowloom register triggers flowloomd to generate an Ed25519 identity and ephemeral X25519 keys for an encrypted challenge.',
+        confirm:
+          'The agent signs the plaintext challenge and raw request body with its Ed25519 private key to complete verification.',
+      },
+    },
+  },
   bootstrap: {
     instanceIdLabel: 'Instance ID',
     networkError:

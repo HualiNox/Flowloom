@@ -1,0 +1,16 @@
+/**
+ * Agent 设备注册与管理业务错误码定义，对应 Flowloom Core 的 AgentErrorCode。
+ */
+
+/** Agent 模块业务错误码，对应 AgentErrorCode（Core 侧不返回 message 文本）。 */
+export const AGENT_ERROR_CODE = {
+  INVALID_REGISTRATION_TOKEN: 'INVALID_REGISTRATION_TOKEN',
+  INVALID_REQUEST_TIMESTAMP: 'INVALID_REQUEST_TIMESTAMP',
+  INVALID_REQUEST_NONCE: 'INVALID_REQUEST_NONCE',
+  INVALID_PUBLIC_KEY: 'INVALID_PUBLIC_KEY',
+  INVALID_SIGNATURE: 'INVALID_SIGNATURE',
+  INVALID_CHALLENGE: 'INVALID_CHALLENGE',
+} as const;
+
+export type AgentErrorCode =
+  (typeof AGENT_ERROR_CODE)[keyof typeof AGENT_ERROR_CODE];

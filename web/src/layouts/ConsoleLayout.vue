@@ -16,9 +16,11 @@ import {
 } from '@lucide/vue';
 import {computed, onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
+import {useRouter} from 'vue-router';
 import FlButton from '@/components/base/FlButton.vue';
 import BrandMark from '@/components/common/BrandMark.vue';
 import ToolbarControls from '@/components/common/ToolbarControls.vue';
+import {ROUTE_NAMES} from '@/router/routes';
 
 export type ConsoleNavKey =
   'overview' | 'devices' | 'workflows' | 'skills' | 'settings';
@@ -49,6 +51,7 @@ const emit = defineEmits<{
 }>();
 
 const {t} = useI18n();
+const router = useRouter();
 const mobileNavOpen = ref<boolean>(false);
 
 const navItems = computed(() => [
@@ -56,36 +59,49 @@ const navItems = computed(() => [
     key: 'overview' as const,
     label: t('dashboard.nav.overview'),
     icon: LayoutGrid,
+    routeName: ROUTE_NAMES.DASHBOARD,
     enabled: true,
   },
   {
     key: 'devices' as const,
     label: t('dashboard.nav.devices'),
     icon: Laptop,
-    enabled: false,
+    routeName: ROUTE_NAMES.DEVICES,
+    enabled: true,
   },
   {
     key: 'workflows' as const,
     label: t('dashboard.nav.workflows'),
     icon: Workflow,
+    routeName: null,
     enabled: false,
   },
   {
     key: 'skills' as const,
     label: t('dashboard.nav.skills'),
     icon: Cpu,
+    routeName: null,
     enabled: false,
   },
   {
     key: 'settings' as const,
     label: t('dashboard.nav.settings'),
     icon: SlidersHorizontal,
+    routeName: null,
     enabled: false,
   },
 ]);
 
 function closeMobileNav(): void {
   mobileNavOpen.value = false;
+}
+
+async function handleNavSelect(routeName: string | null): Promise<void> {
+  if (!routeName) {
+    return;
+  }
+  closeMobileNav();
+  await router.push({name: routeName});
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -155,6 +171,7 @@ onUnmounted(() => {
                   'console-layout__nav-item--disabled': !item.enabled,
                 },
               ]"
+              @click="handleNavSelect(item.routeName)"
             >
               <span class="console-layout__nav-leading">
                 <component :is="item.icon" :size="16" aria-hidden="true" />

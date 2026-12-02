@@ -6,4 +6,5 @@ export const ROUTE_NAMES = {
   LOGIN: 'login',
   BOOTSTRAP: 'bootstrap',
   DASHBOARD: 'dashboard',
+  DEVICES: 'devices',
 } as const;

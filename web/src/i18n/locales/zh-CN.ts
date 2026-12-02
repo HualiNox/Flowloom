@@ -77,6 +77,59 @@ export const ZH_CN_MESSAGES = {
       title: '当前实例会话',
     },
   },
+  devices: {
+    title: '设备节点',
+    subtitle: '生成一次性注册凭证，将终端设备安全接入当前 Flowloom Core 实例',
+    addAction: '添加设备',
+    creating: '正在生成...',
+    networkError: '无法连接 Flowloom Core 服务，请确认后端已启动。',
+    createError: '生成设备注册凭证失败，请检查实例访问地址配置后重试。',
+    statusError: '查询注册凭证状态失败，请稍后重试。',
+    errors: {
+      INVALID_REGISTRATION_TOKEN: '注册凭证无效、不存在或已失效，请重新生成。',
+      INSTANCE_NOT_INITIALIZED: '实例尚未完成初始化，请先完成引导配置。',
+    },
+    empty: {
+      title: '准备接入新设备',
+      description:
+        '点击下方按钮生成临时注册 Token 与实例地址，然后在目标终端执行注册命令完成密钥握手。',
+      cta: '生成注册凭证',
+    },
+    registration: {
+      title: '设备注册凭证',
+      subtitle:
+        '请在目标设备终端运行以下命令（默认有效期 15 分钟），系统将自动轮询注册状态。',
+      pollingHint: '每 3 秒自动同步状态',
+      refreshStatus: '刷新状态',
+      regenerate: '重新生成',
+      dismiss: '收起',
+      commandLabel: '终端注册命令',
+      copyCommand: '复制命令',
+      copied: '已复制',
+      urlLabel: '实例访问地址（URL）',
+      copyUrl: '复制地址',
+      tokenLabel: '临时注册 Token',
+      copyToken: '复制 Token',
+      status: {
+        PENDING: '等待设备注册',
+        USED: '已使用',
+        EXPIRED: '已过期',
+      },
+      usedTitle: '凭证已被使用',
+      usedDescription:
+        '目标设备已使用此凭证完成注册握手，该临时 Token 已核销。',
+      expiredTitle: '注册凭证已过期',
+      expiredDescription: '此临时 Token 已超过有效期，请重新生成新凭证后再试。',
+      protocolTitle: '注册握手流程说明',
+      protocolSteps: {
+        create: '生成一次性 32 字节临时 Token，服务端仅持久化其 SHA-256 哈希。',
+        handshake:
+          '设备端执行 flowloom register 后，由 flowloomd 生成 Ed25519 身份与 X25519 临时密钥协商加密挑战。',
+        confirm:
+          '设备端使用 Ed25519 私钥对明文挑战与原始请求体签名验签后完成身份入库。',
+      },
+    },
+  },
   bootstrap: {
     instanceIdLabel: '实例 ID',
     networkError: '无法连接 Flowloom Core 服务，请确认后端已启动。',

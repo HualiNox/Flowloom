@@ -8,6 +8,7 @@ import {useAuthSession} from '@/composables/useAuthSession';
 import {ROUTE_NAMES} from '@/router/routes';
 import BootstrapView from '@/views/BootstrapView.vue';
 import DashboardView from '@/views/DashboardView.vue';
+import DevicesView from '@/views/DevicesView.vue';
 import LoginView from '@/views/LoginView.vue';
 
 const routes: RouteRecordRaw[] = [
@@ -29,6 +30,11 @@ const routes: RouteRecordRaw[] = [
     path: '/dashboard',
     name: ROUTE_NAMES.DASHBOARD,
     component: DashboardView,
+  },
+  {
+    path: '/devices',
+    name: ROUTE_NAMES.DEVICES,
+    component: DevicesView,
   },
 ];
 
@@ -53,7 +59,7 @@ router.beforeEach(async (to) => {
     return true;
   }
 
-  if (to.name === ROUTE_NAMES.DASHBOARD) {
+  if (to.name === ROUTE_NAMES.DASHBOARD || to.name === ROUTE_NAMES.DEVICES) {
     if (!isAuthenticated.value) {
       return {name: ROUTE_NAMES.LOGIN};
     }
