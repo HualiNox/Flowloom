@@ -2,38 +2,41 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
-use flowloom_agent_core::{IpcAddr, IpcListener, IpcStream};
-use serde::Serialize;
+use flowloom_agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::signal;
 use tokio::sync::Mutex;
 
 use crate::cli::Args;
-use crate::error::CliError;
+use crate::config::{AgentConfig, normalize_core_url};
+use crate::error::{CliError, RegistrationError};
 use crate::identity::DeviceIdentity;
+use crate::register::{register_with_core, validate_token};
+
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct DaemonState {
     home: PathBuf,
-    /// 串行化首次密钥初始化，防止并发 `register` 请求同时创建密钥文件。
+    /// 串行化配置写入与首次密钥初始化，防止并发 `register` 请求发生写冲突。
     identity_lock: Mutex<()>,
+    http: reqwest::Client,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RegisterResponse {
-    status: &'static str,
-    agent_id: String,
-    ed25519_public_key: String,
-    x25519_public_key: String,
-    created: bool,
-}
-
-#[derive(Serialize)]
-struct ErrorResponse {
-    status: &'static str,
-    error: String,
+impl DaemonState {
+    fn new(home: PathBuf) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(HTTP_REQUEST_TIMEOUT)
+            .build()
+            .context("failed to initialize HTTP client")?;
+        Ok(Self {
+            home,
+            identity_lock: Mutex::new(()),
+            http,
+        })
+    }
 }
 
 /// `flowloomd` 主启动入口：初始化日志、运行守护进程并映射退出码。
@@ -68,10 +71,7 @@ async fn start() -> anyhow::Result<()> {
 
 /// 运行守护进程监听循环，直到收到退出信号。
 pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<()> {
-    let state = Arc::new(DaemonState {
-        home,
-        identity_lock: Mutex::new(()),
-    });
+    let state = Arc::new(DaemonState::new(home)?);
 
     let shutdown = wait_for_shutdown();
     tokio::pin!(shutdown);
@@ -108,14 +108,20 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
     let mut lines = BufReader::new(reader).lines();
 
     while let Some(line) = lines.next_line().await? {
-        let cmd = line.trim();
-        let reply = match cmd {
-            "ping" => "pong".to_string(),
-            "register" => handle_register(&state).await,
-            _ => serde_json::to_string(&ErrorResponse {
-                status: "error",
-                error: format!("unknown command: {cmd}"),
-            })?,
+        let trimmed = line.trim();
+        let reply = if trimmed == "ping" {
+            "pong".to_string()
+        } else {
+            let response = match serde_json::from_str::<IpcRequest>(trimmed) {
+                Ok(IpcRequest::Ping) => IpcResponse::Pong,
+                Ok(IpcRequest::Register { url, token }) => {
+                    handle_register(&state, &url, &token).await
+                }
+                Err(err) => IpcResponse::Error {
+                    error: format!("invalid IPC command: {err}"),
+                },
+            };
+            serialize_response(&response)
         };
 
         writer.write_all(reply.as_bytes()).await?;
@@ -126,46 +132,61 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
     Ok(())
 }
 
-async fn handle_register(state: &DaemonState) -> String {
-    let _guard = state.identity_lock.lock().await;
-    let home = state.home.clone();
-
-    let result = tokio::task::spawn_blocking(move || DeviceIdentity::init_or_load(&home)).await;
-    match result {
-        Ok(Ok(outcome)) => {
-            let ed_pub = outcome.identity.ed25519_public_key_b64();
-            let x_pub = outcome.identity.x25519_public_key_b64();
-            tracing::info!(
-                agent_id = %ed_pub,
-                created = outcome.created,
-                "device keypairs ready"
-            );
-            serde_json::to_string(&RegisterResponse {
-                status: "ok",
-                agent_id: ed_pub.clone(),
-                ed25519_public_key: ed_pub,
-                x25519_public_key: x_pub,
-                created: outcome.created,
-            })
-            .unwrap_or_else(|err| error_json(err.to_string()))
-        }
-        Ok(Err(err)) => {
-            tracing::error!(error = %err, "failed to initialize device keypairs");
-            error_json(err.to_string())
-        }
+async fn handle_register(state: &DaemonState, raw_url: &str, token: &str) -> IpcResponse {
+    match execute_register(state, raw_url, token).await {
+        Ok(resp) => resp,
         Err(err) => {
-            tracing::error!(error = %err, "keypair initialization task failed");
-            error_json(err.to_string())
+            tracing::error!(error = %err, "device registration failed");
+            IpcResponse::Error {
+                error: err.to_string(),
+            }
         }
     }
 }
 
-fn error_json(error: String) -> String {
-    serde_json::to_string(&ErrorResponse {
-        status: "error",
-        error,
+async fn execute_register(
+    state: &DaemonState,
+    raw_url: &str,
+    token: &str,
+) -> Result<IpcResponse, RegistrationError> {
+    validate_token(token)?;
+    let core_url = normalize_core_url(raw_url)?;
+
+    // 在持有锁期间先持久化 Core URL 到 {home}/config.toml，再初始化/加载本地密钥对，随后释放锁再执行网络请求。
+    let outcome = {
+        let _guard = state.identity_lock.lock().await;
+        let home = state.home.clone();
+        let url_to_save = core_url.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<_, RegistrationError> {
+            let (_, config_path) = AgentConfig::save_core_url(&home, &url_to_save)?;
+            tracing::info!(path = %config_path.display(), core_url = %url_to_save, "saved Core URL to config.toml");
+
+            let outcome = DeviceIdentity::init_or_load(&home)?;
+            Ok(outcome)
+        })
+        .await
+        .map_err(|err| RegistrationError::TaskJoin(err.to_string()))??
+    };
+
+    let agent_id = register_with_core(&state.http, &core_url, token, &outcome.identity).await?;
+    tracing::info!(
+        agent_id = %agent_id,
+        core_url = %core_url,
+        created_keys = outcome.created,
+        "device registered with Core"
+    );
+
+    Ok(IpcResponse::Registered {
+        agent_id,
+        core_url,
+        created_keys: outcome.created,
     })
-    .unwrap_or_else(|_| r#"{"status":"error","error":"serialization failed"}"#.to_string())
+}
+
+fn serialize_response(resp: &IpcResponse) -> String {
+    serde_json::to_string(resp)
+        .unwrap_or_else(|_| r#"{"status":"error","error":"serialization failed"}"#.to_string())
 }
 
 async fn wait_for_shutdown() {
@@ -197,6 +218,8 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::register::tests::spawn_mock_core_server;
+
     use super::*;
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -208,18 +231,25 @@ mod tests {
         ))
     }
 
-    async fn send_register(addr: &IpcAddr) -> serde_json::Value {
+    async fn send_register(addr: &IpcAddr, url: &str, token: &str) -> IpcResponse {
         let stream = IpcStream::connect(addr).await.unwrap();
         let (reader, mut writer) = tokio::io::split(stream);
-        writer.write_all(b"register\n").await.unwrap();
+        let payload = serde_json::to_string(&IpcRequest::Register {
+            url: url.to_string(),
+            token: token.to_string(),
+        })
+        .unwrap();
+        writer.write_all(payload.as_bytes()).await.unwrap();
+        writer.write_all(b"\n").await.unwrap();
         writer.flush().await.unwrap();
+
         let mut line = String::new();
         BufReader::new(reader).read_line(&mut line).await.unwrap();
         serde_json::from_str(&line).unwrap()
     }
 
     #[tokio::test]
-    async fn register_command_creates_keys_in_home_over_ipc() {
+    async fn register_command_saves_config_creates_keys_and_registers_with_core() {
         let base = temp_dir("ipc-reg");
         let home = base.join("home");
 
@@ -232,10 +262,7 @@ mod tests {
         ));
 
         let mut listener = IpcListener::bind(&addr).await.unwrap();
-        let state = Arc::new(DaemonState {
-            home: home.clone(),
-            identity_lock: Mutex::new(()),
-        });
+        let state = Arc::new(DaemonState::new(home.clone()).unwrap());
 
         let server = tokio::spawn(async move {
             for _ in 0..2 {
@@ -247,21 +274,55 @@ mod tests {
 
         assert!(!home.join("keys").exists());
 
-        // 第一次通过 socket 发送 register：生成密钥对。
-        let resp1 = send_register(&addr).await;
-        assert_eq!(resp1["status"], "ok");
-        assert_eq!(resp1["created"], true);
-        assert_eq!(resp1["agentId"].as_str().unwrap().len(), 43);
-        assert_eq!(resp1["x25519PublicKey"].as_str().unwrap().len(), 43);
+        assert!(!home.join("config.toml").exists());
+        assert!(!home.join("keys").exists());
+
+        // 第一次注册：保存 config.toml，生成密钥对并向模拟 Core 完成注册。
+        let mock1 = spawn_mock_core_server("one-time-token-1").await;
+        let resp1 = send_register(&addr, &format!("{}/", mock1.base_url), "one-time-token-1").await;
+        mock1.handle.await.unwrap();
+
+        let (agent_id_1, core_url_1) = match resp1 {
+            IpcResponse::Registered {
+                agent_id,
+                core_url,
+                created_keys,
+            } => {
+                assert!(created_keys);
+                assert_eq!(agent_id.len(), 43);
+                assert_eq!(core_url, mock1.base_url);
+                (agent_id, core_url)
+            }
+            other => panic!("unexpected IPC response: {other:?}"),
+        };
+
+        let config_text = fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(config_text.contains(&format!("url = \"{core_url_1}\"")));
+        assert!(!config_text.contains("one-time-token-1"));
         assert!(home.join("keys/ed25519.key").is_file());
         assert!(home.join("keys/x25519.key").is_file());
 
-        // 第二次通过 socket 发送 register：复用已有密钥对。
-        let resp2 = send_register(&addr).await;
-        assert_eq!(resp2["status"], "ok");
-        assert_eq!(resp2["created"], false);
-        assert_eq!(resp2["agentId"], resp1["agentId"]);
-        assert_eq!(resp2["x25519PublicKey"], resp1["x25519PublicKey"]);
+        // 第二次注册：复用已有密钥对并更新 config.toml 中的 Core URL。
+        let mock2 = spawn_mock_core_server("one-time-token-2").await;
+        let resp2 = send_register(&addr, &mock2.base_url, "one-time-token-2").await;
+        mock2.handle.await.unwrap();
+
+        match resp2 {
+            IpcResponse::Registered {
+                agent_id,
+                core_url,
+                created_keys,
+            } => {
+                assert!(!created_keys);
+                assert_eq!(agent_id, agent_id_1);
+                assert_eq!(core_url, mock2.base_url);
+            }
+            other => panic!("unexpected IPC response: {other:?}"),
+        }
+
+        let updated_config = fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(updated_config.contains(&format!("url = \"{}\"", mock2.base_url)));
+        assert!(!updated_config.contains("one-time-token-2"));
 
         server.await.unwrap();
         let _ = fs::remove_dir_all(&base);
