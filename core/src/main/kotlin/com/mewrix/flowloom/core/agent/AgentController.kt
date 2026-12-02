@@ -1,8 +1,10 @@
 package com.mewrix.flowloom.core.agent
 
+import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
@@ -16,24 +18,30 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
+import tools.jackson.core.JacksonException
+import tools.jackson.databind.ObjectMapper
 
 /**
  * Agent 注册与管理接口控制器。
  *
  * @param agentService Agent 注册与管理服务
  * @param apiResponseFactory 统一响应包装工厂
+ * @param objectMapper JSON 映射器，用于解析保留原始签名字节流的确认请求体
  */
 @RestController
 @RequestMapping("/api/v1/agent")
 class AgentController(
     private val agentService: AgentService,
-    private val apiResponseFactory: ApiResponseFactory
+    private val apiResponseFactory: ApiResponseFactory,
+    private val objectMapper: ObjectMapper
 ) {
     companion object {
         const val HEADER_EPHEMERAL_PUBKEY = "X-Ephemeral-Pubkey"
         const val HEADER_TIMESTAMP = "X-Timestamp"
         const val HEADER_NONCE = "X-Nonce"
         const val HEADER_SERVER_PUBKEY = "X-Server-Pubkey"
+        const val HEADER_AGENT_ID = "X-Agent-Id"
+        const val HEADER_SIGNATURE = "X-Signature"
     }
 
     /**
@@ -74,6 +82,43 @@ class AgentController(
             .header(HEADER_SERVER_PUBKEY, payload.serverPubKey)
             .header(HEADER_NONCE, payload.nonce)
             .body(apiResponseFactory.success(payload.body))
+    }
+
+    /**
+     * Agent 注册确认接口：校验请求头 `X-Agent-Id`（Ed25519 公钥）、`X-Timestamp`、`X-Signature`（对原始请求体签名）
+     * 以及请求体中解密后的明文挑战串，确认通过后返回 Agent 唯一标识。
+     *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
+     * @param rawBody 未经过重新序列化的原始请求体字节流
+     * @return 含 `agentId` 的确认成功响应；校验失败返回 400 业务错误码
+     */
+    @PostMapping("/register/confirm")
+    fun confirmRegister(
+        @RequestHeader(HEADER_AGENT_ID, required = false) agentIdHeader: String?,
+        @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
+        @RequestHeader(HEADER_SIGNATURE, required = false) signatureHeader: String?,
+        @RequestBody(required = false) rawBody: ByteArray?
+    ): ResponseEntity<ApiResponse<ConfirmAgentResponse>> {
+        if (rawBody == null || rawBody.isEmpty()) {
+            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
+        }
+
+        val request = try {
+            objectMapper.readValue(rawBody, ConfirmAgentRequest::class.java)
+        } catch (_: JacksonException) {
+            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
+        }
+
+        val result = agentService.confirmRegister(agentIdHeader, timestampHeader, signatureHeader, rawBody, request)
+        if (result.errorCode != CommonErrorCode.OK) {
+            return ResponseEntity.badRequest().body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
     }
 
     /**

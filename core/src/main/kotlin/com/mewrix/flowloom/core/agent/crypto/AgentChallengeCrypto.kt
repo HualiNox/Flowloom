@@ -28,17 +28,19 @@ data class EncryptedChallengePayload(
 )
 
 /**
- * Agent 注册握手加解密组件。
+ * Agent 注册握手加解密与验签组件。
  *
  * - 校验客户端临时 X25519 公钥与长期 Ed25519 签名公钥（32 字节 Base64URL）；
  * - 每次注册在内存中生成服务端临时 X25519 密钥对并计算共享秘密；
  * - 通过 HKDF-SHA256（`salt = Q_client || Q_server`，`info = "flowloom-s2c-v1:" + requestId`）派生 32 字节 AES 密钥；
- * - 使用 `SecureRandom` 生成随机 12 字节 Nonce 并以 AES-256-GCM 加密挑战明文。
+ * - 使用 `SecureRandom` 生成随机 12 字节 Nonce 并以 AES-256-GCM 加密挑战明文；
+ * - 校验客户端对请求体提交的 Ed25519 签名。
  */
 @Component
 class AgentChallengeCrypto {
     companion object {
         private const val CURVE25519_KEY_BYTES = 32
+        private const val ED25519_SIGNATURE_BYTES = Ed25519.SIGNATURE_SIZE
         private const val AES_KEY_BYTES = 32
         private const val GCM_NONCE_BYTES = 12
         private const val GCM_TAG_BITS = 128
@@ -78,6 +80,30 @@ class AgentChallengeCrypto {
             return null
         }
         return raw
+    }
+
+    /**
+     * 解析并校验 Base64URL 编码的 64 字节 Ed25519 签名。
+     *
+     * @param encoded Base64URL 编码签名
+     * @return 64 字节原始签名字节数组；格式或长度非法时返回 null
+     */
+    fun parseEd25519Signature(encoded: String?): ByteArray? =
+        decodeFixedLengthBase64Url(encoded, ED25519_SIGNATURE_BYTES)
+
+    /**
+     * 使用 Ed25519 公钥验证消息字节流的签名是否有效。
+     *
+     * @param publicKey 32 字节原始 Ed25519 公钥
+     * @param message 被签名的原始消息字节流
+     * @param signature 64 字节原始 Ed25519 签名
+     * @return 验签通过返回 true
+     */
+    fun verifyEd25519Signature(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
+        if (publicKey.size != CURVE25519_KEY_BYTES || signature.size != ED25519_SIGNATURE_BYTES) {
+            return false
+        }
+        return Ed25519.verify(signature, 0, publicKey, 0, message, 0, message.size)
     }
 
     /**

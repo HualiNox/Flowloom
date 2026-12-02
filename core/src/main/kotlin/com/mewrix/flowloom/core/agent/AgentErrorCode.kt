@@ -19,7 +19,13 @@ enum class AgentErrorCode(
     INVALID_REQUEST_NONCE,
 
     /** 提交的 X25519 或 Ed25519 公钥缺失、格式非法或未通过曲线校验 */
-    INVALID_PUBLIC_KEY;
+    INVALID_PUBLIC_KEY,
+
+    /** 请求头签名缺失、格式非法或 Ed25519 验签失败 */
+    INVALID_SIGNATURE,
+
+    /** 注册挑战不存在、已过期或挑战内容不匹配 */
+    INVALID_CHALLENGE;
 
     override fun getCode(): String = this.name
 

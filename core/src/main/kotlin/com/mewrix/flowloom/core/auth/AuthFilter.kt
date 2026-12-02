@@ -27,7 +27,8 @@ class AuthFilter(
         private val PUBLIC_ENDPOINTS = setOf(
             "${HttpMethod.POST.name()} /api/v1/auth/login",
             "${HttpMethod.GET.name()} /api/v1/instance/ping",
-            "${HttpMethod.POST.name()} /api/v1/agent/register"
+            "${HttpMethod.POST.name()} /api/v1/agent/register",
+            "${HttpMethod.POST.name()} /api/v1/agent/register/confirm"
         )
     }
 

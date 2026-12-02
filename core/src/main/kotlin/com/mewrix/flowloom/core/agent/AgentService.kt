@@ -3,12 +3,16 @@ package com.mewrix.flowloom.core.agent
 import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
 import com.mewrix.flowloom.core.agent.dto.PendingAgentRegistration
 import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
+import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
+import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
+import com.mewrix.flowloom.core.agent.entity.Agent
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
+import com.mewrix.flowloom.core.agent.mapper.AgentMapper
 import com.mewrix.flowloom.core.agent.mapper.AgentRegistrationMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
@@ -29,13 +33,15 @@ import kotlin.math.abs
  * Agent 注册与管理核心服务。
  * 数据库中仅保存临时注册 token 的 SHA-256 哈希值，不在服务端持久化明文 token。
  *
+ * @param agentMapper 已注册 Agent 表 Mapper
  * @param agentRegistrationMapper 注册 token 表 Mapper
  * @param instanceService 实例信息服务，用于读取当前实例对外访问 URL
  * @param agentProperties Agent 相关配置项
- * @param agentChallengeCrypto Agent 握手密钥协商与挑战加密组件
+ * @param agentChallengeCrypto Agent 握手密钥协商、挑战加密与 Ed25519 验签组件
  */
 @Service
 class AgentService(
+    private val agentMapper: AgentMapper,
     private val agentRegistrationMapper: AgentRegistrationMapper,
     private val instanceService: InstanceService,
     private val agentProperties: AgentProperties,
@@ -139,7 +145,6 @@ class AgentService(
 
         val agentKeyId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
         pendingChallenges[agentKeyId] = PendingAgentRegistration(
-            requestId = requestId,
             challenge = challenge,
             ed25519PublicKey = ed25519PublicKey,
             expiredAt = expiredAt
@@ -155,6 +160,63 @@ class AgentService(
                 )
             )
         )
+    }
+
+    /**
+     * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名与解密后的明文挑战串，
+     * 通过后持久化 Agent 身份并消费一次性挑战状态。
+     *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
+     * @param rawBody 客户端提交的原始 HTTP 请求体字节流，用于 Ed25519 验签
+     * @param request 解析后的请求体，包含解密后的 `challenge`
+     * @return 成功返回包含 `agentId` 的 [ConfirmAgentResponse]；校验失败返回对应业务错误码
+     */
+    fun confirmRegister(
+        agentIdHeader: String?,
+        timestampHeader: String?,
+        signatureHeader: String?,
+        rawBody: ByteArray,
+        request: ConfirmAgentRequest
+    ): Result<ConfirmAgentResponse> {
+        val now = Instant.now()
+        parseValidTimestamp(timestampHeader, now)
+            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_TIMESTAMP)
+
+        val signature = agentChallengeCrypto.parseEd25519Signature(signatureHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_SIGNATURE)
+
+        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(agentIdHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
+
+        val agentId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
+        val pending = pendingChallenges[agentId]
+        if (pending == null || !pending.expiredAt.isAfter(now)) {
+            if (pending != null) {
+                pendingChallenges.remove(agentId, pending)
+            }
+            return Result.error(AgentErrorCode.INVALID_CHALLENGE)
+        }
+
+        if (!agentChallengeCrypto.verifyEd25519Signature(pending.ed25519PublicKey, rawBody, signature)) {
+            return Result.error(AgentErrorCode.INVALID_SIGNATURE)
+        }
+
+        val challengeMatched = MessageDigest.isEqual(
+            pending.challenge.toByteArray(Charsets.UTF_8),
+            request.challenge.toByteArray(Charsets.UTF_8)
+        )
+        if (!challengeMatched) {
+            return Result.error(AgentErrorCode.INVALID_CHALLENGE)
+        }
+
+        if (!pendingChallenges.remove(agentId, pending)) {
+            return Result.error(AgentErrorCode.INVALID_CHALLENGE)
+        }
+
+        agentMapper.insertIfAbsent(Agent(id = agentId, createdAt = now))
+        return Result.success(ConfirmAgentResponse(agentId = agentId))
     }
 
     /**
