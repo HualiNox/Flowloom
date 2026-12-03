@@ -1,5 +1,5 @@
 [package]
-name = "flowloom-agent-daemon"
+name = "daemon"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -15,8 +15,8 @@ aes-gcm.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
+core.workspace = true
 ed25519-dalek.workspace = true
-flowloom-agent-core.workspace = true
 hkdf.workspace = true
 rand.workspace = true
 reqwest.workspace = true

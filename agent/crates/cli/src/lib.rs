@@ -6,7 +6,7 @@ mod error;
 use std::env;
 use std::process::ExitCode;
 
-use flowloom_agent_core::{IpcAddr, IpcRequest, IpcResponse, IpcStream};
+use agent_core::{IpcAddr, IpcRequest, IpcResponse, IpcStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub use cli::{Args, Command};

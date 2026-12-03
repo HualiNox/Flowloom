@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use flowloom_agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream};
+use agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::signal;
 use tokio::sync::{Mutex, Notify, watch};

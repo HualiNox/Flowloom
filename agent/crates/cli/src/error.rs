@@ -29,7 +29,7 @@ pub enum CliError {
     ConnectDaemon {
         addr: String,
         #[source]
-        source: flowloom_agent_core::IpcError,
+        source: agent_core::IpcError,
     },
 
     /// IPC 通信底层读写失败。

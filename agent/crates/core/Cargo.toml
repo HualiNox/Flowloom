@@ -1,10 +1,13 @@
 [package]
-name = "flowloom-agent-core"
+name = "core"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "Core shared library for Flowloom agent"
+
+[lib]
+name = "agent_core"
 
 [dependencies]
 serde.workspace = true
