@@ -14,6 +14,7 @@ import jakarta.servlet.ServletInputStream
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletRequestWrapper
 import jakarta.servlet.http.HttpServletResponse
+import org.slf4j.LoggerFactory
 import org.springframework.core.annotation.Order
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
@@ -49,6 +50,8 @@ class AgentAuthFilter(
     private val apiResponseFactory: ApiResponseFactory,
     private val objectMapper: ObjectMapper
 ) : OncePerRequestFilter() {
+
+    private val log = LoggerFactory.getLogger(AgentAuthFilter::class.java)
 
     companion object {
         const val HEADER_AGENT_ID = "X-Agent-Id"
@@ -126,9 +129,18 @@ class AgentAuthFilter(
 
         val canonicalAgentId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
         val endpoint = "${request.method} ${request.requestURI.removePrefix(request.contextPath)}"
-        if (endpoint in REGISTERED_AGENT_ENDPOINTS && !agentMapper.existsById(canonicalAgentId)) {
-            writeError(response, HttpStatus.NOT_FOUND, AgentErrorCode.AGENT_NOT_FOUND)
-            return
+        if (endpoint in REGISTERED_AGENT_ENDPOINTS) {
+            val registered = try {
+                agentMapper.existsById(canonicalAgentId)
+            } catch (ex: RuntimeException) {
+                log.error("Failed to verify registered agent in database for {}", endpoint, ex)
+                writeError(response, HttpStatus.INTERNAL_SERVER_ERROR, CommonErrorCode.INTERNAL_ERROR)
+                return
+            }
+            if (!registered) {
+                writeError(response, HttpStatus.NOT_FOUND, AgentErrorCode.AGENT_NOT_FOUND)
+                return
+            }
         }
 
         request.setAttribute(ATTR_AGENT_ID, canonicalAgentId)
