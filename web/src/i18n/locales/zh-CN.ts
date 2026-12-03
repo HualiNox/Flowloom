@@ -199,8 +199,7 @@ export const ZH_CN_MESSAGES = {
       hostLabel: '主机地址',
       hostPlaceholder: '例如 127.0.0.1 或 db.internal',
       hostRequired: '请输入数据库主机地址。',
-      hostInvalid:
-        '主机地址不能包含空白字符或 / ? & # \\\\\\\\ @ 等特殊分隔符。',
+      hostInvalid: '主机地址不能包含空白字符或 / ? & # \\ @ 等特殊分隔符。',
       portLabel: '端口',
       portInvalid: '端口必须为 1 到 65535 之间的整数。',
       databaseLabel: '数据库名',
@@ -258,7 +257,7 @@ export const ZH_CN_MESSAGES = {
       saving: '正在保存...',
       test: {
         passedTitle: '实例地址连通性测试通过',
-        passedSummary: '已成功命中当前实例（{url}，耗时 {latencyMs} ms）。',
+        passedSummary: '已成功连接到当前实例（{url}，耗时 {latencyMs} ms）。',
         failedTitle: '实例地址连通性测试未通过',
       },
     },
@@ -292,7 +291,7 @@ export const ZH_CN_MESSAGES = {
     complete: {
       title: '初始化已完成',
       subtitle: '请使用新设置的管理员凭据重新登录控制台。',
-      restartRequired: '部分配置需要重启 Flowloom Core 服务后才能生效。',
+      restartRequired: '部分配置需要重启 Flowloom 服务后才能生效。',
       goToLogin: '前往登录',
     },
   },
