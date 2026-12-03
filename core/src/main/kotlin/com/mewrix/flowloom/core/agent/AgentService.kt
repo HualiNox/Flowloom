@@ -31,7 +31,6 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -105,17 +104,19 @@ class AgentService(
     }
 
     /**
-     * 校验注册请求头（临时 X25519 公钥、时间戳与防重放 Nonce）、临时注册 token 与 Ed25519 公钥，
+     * 校验注册请求头（`X-Agent-Id`、`X-Ephemeral-Pubkey`、`X-Timestamp`、`X-Nonce`）与临时注册 token，
      * 派生服务端临时 X25519 密钥对与 AES-256-GCM 密钥，并将 `agent_id` 与明文挑战写入 `agent_registration` 表。
      *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 身份公钥）
      * @param ephemeralPubKeyHeader 请求头 `X-Ephemeral-Pubkey`（Base64URL 编码的 32 字节 X25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
      * @param nonceHeader 请求头 `X-Nonce`（Base64URL 编码的随机 Nonce）
-     * @param request 包含明文 `token` 与 `ed25519PublicKey` 的请求体
+     * @param request 包含明文 `token` 的请求体
      * @return 成功时返回 [RegisterAgentPayload]；校验失败返回对应业务错误码
      */
     @Transactional
     fun register(
+        agentIdHeader: String?,
         ephemeralPubKeyHeader: String?,
         timestampHeader: String?,
         nonceHeader: String?,
@@ -143,18 +144,16 @@ class AgentService(
 
         val clientEphemeralPubKey = agentChallengeCrypto.parseX25519PublicKey(ephemeralPubKeyHeader)
             ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
-        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(request.ed25519PublicKey)
+        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(agentIdHeader)
             ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
 
         if (!consumeRequestNonce(requestNonceKey, requestTimestamp, now)) {
             return Result.error(AgentErrorCode.INVALID_REQUEST_NONCE)
         }
 
-        val requestId = UUID.randomUUID().toString()
         val challenge = generateToken()
         val encrypted = agentChallengeCrypto.encryptChallenge(
             clientEphemeralPubKey = clientEphemeralPubKey,
-            requestId = requestId,
             plaintext = challenge.toByteArray(Charsets.UTF_8)
         ) ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
 
@@ -169,7 +168,6 @@ class AgentService(
                 serverPubKey = encrypted.serverPubKey,
                 nonce = encrypted.nonce,
                 body = RegisterAgentResponse(
-                    requestId = requestId,
                     challenge = encrypted.ciphertext
                 )
             )
@@ -177,45 +175,25 @@ class AgentService(
     }
 
     /**
-     * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名、
-     * 解密后的明文挑战串以及设备元数据字段，核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id`
-     * 供前端轮询消费），同时计算设备组合指纹并持久化或覆盖更新 Agent 记录。
+     * 校验 `/register/confirm` 解密后的明文挑战串以及设备元数据字段，
+     * 核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id` 供前端轮询消费），
+     * 同时计算设备组合指纹并持久化或覆盖更新 Agent 记录。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 客户端提交的原始 HTTP 请求体字节流，用于 Ed25519 验签
+     * @param agentId 经鉴权过滤器校验并规范化后的 Agent 唯一标识
      * @param request 解析后的请求体，包含解密后的 `challenge` 及设备元数据字段
      * @return 成功返回包含 `agentId` 的 [ConfirmAgentResponse]；校验失败返回对应业务错误码
      */
     @Transactional
     fun confirmRegister(
-        agentIdHeader: String?,
-        timestampHeader: String?,
-        signatureHeader: String?,
-        rawBody: ByteArray,
+        agentId: String,
         request: ConfirmAgentRequest
     ): Result<ConfirmAgentResponse> {
         val now = Instant.now()
-        parseValidTimestamp(timestampHeader, now)
-            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_TIMESTAMP)
-
-        val signature = agentChallengeCrypto.parseEd25519Signature(signatureHeader)
-            ?: return Result.error(AgentErrorCode.INVALID_SIGNATURE)
-
-        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(agentIdHeader)
-            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
-
-        val agentId = EncodingSupport.encodeBase64Url(ed25519PublicKey)
         val pending = agentRegistrationMapper.findPendingChallengeByAgentId(agentId)
         val pendingChallenge = pending?.challenge
         val expiredAt = pending?.expiredAt
         if (pending == null || pendingChallenge == null || expiredAt == null || !expiredAt.isAfter(now)) {
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
-        }
-
-        if (!agentChallengeCrypto.verifyEd25519Signature(ed25519PublicKey, rawBody, signature)) {
-            return Result.error(AgentErrorCode.INVALID_SIGNATURE)
         }
 
         val challengeMatched = MessageDigest.isEqual(
@@ -270,35 +248,23 @@ class AgentService(
     }
 
     /**
-     * 处理已注册 Agent 上报的心跳请求：校验时间戳、`X-Agent-Id` 与整体验签，并比对请求携带的设备指纹；
+     * 处理已注册 Agent 上报的心跳请求：比对请求携带的设备指纹；
      * 若指纹与服务端记录不一致，返回 [AgentErrorCode.FINGERPRINT_MISMATCH] 要求 Agent 更新设备信息；
      * 一致则刷新 `last_heartbeat_at` 并返回心跳响应。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 客户端提交的原始 HTTP 请求体字节流
+     * @param agentId 经鉴权过滤器校验并规范化后的 Agent 唯一标识
      * @param request 解析后的心跳请求体，包含设备当前计算的 `fingerprint`
      * @return 成功返回 [AgentHeartbeatResponse]；指纹不一致返回 [AgentErrorCode.FINGERPRINT_MISMATCH]，其他校验失败返回对应业务错误码
      */
     @Transactional
     fun heartbeat(
-        agentIdHeader: String?,
-        timestampHeader: String?,
-        signatureHeader: String?,
-        rawBody: ByteArray,
+        agentId: String,
         request: AgentHeartbeatRequest
     ): Result<AgentHeartbeatResponse> {
         val now = Instant.now()
-        val verified = verifySignedAgentRequest(agentIdHeader, timestampHeader, signatureHeader, rawBody, now)
-        if (verified.errorCode != CommonErrorCode.OK) {
-            return Result.error(verified.errorCode, *verified.args)
-        }
-
         val normalizedFingerprint = normalizeFingerprint(request.fingerprint)
             ?: return Result.error(CommonErrorCode.BAD_REQUEST)
 
-        val agentId = checkNotNull(verified.data)
         val agent = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
 
@@ -321,32 +287,20 @@ class AgentService(
     /**
      * 更新已注册 Agent 的设备元数据并重新计算设备指纹（通常在心跳返回 [AgentErrorCode.FINGERPRINT_MISMATCH] 后由 Agent 调用）。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 客户端提交的原始 HTTP 请求体字节流
+     * @param agentId 经鉴权过滤器校验并规范化后的 Agent 唯一标识
      * @param request 包含最新设备不变量与元数据的请求体
      * @return 更新成功返回最新 [AgentResponse]；校验失败或设备不存在返回对应业务错误码
      */
     @Transactional
     fun updateMetadata(
-        agentIdHeader: String?,
-        timestampHeader: String?,
-        signatureHeader: String?,
-        rawBody: ByteArray,
+        agentId: String,
         request: UpdateAgentMetadataRequest
     ): Result<AgentResponse> {
         val now = Instant.now()
-        val verified = verifySignedAgentRequest(agentIdHeader, timestampHeader, signatureHeader, rawBody, now)
-        if (verified.errorCode != CommonErrorCode.OK) {
-            return Result.error(verified.errorCode, *verified.args)
-        }
-
         if (!isValidMetadataFields(request.hostname, request.tag, request.agentVersion, request.os, request.arch)) {
             return Result.error(CommonErrorCode.BAD_REQUEST)
         }
 
-        val agentId = checkNotNull(verified.data)
         val existing = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
 
@@ -515,29 +469,6 @@ class AgentService(
             }
         }
         return EncodingSupport.encodeHex(digest.digest())
-    }
-
-    private fun verifySignedAgentRequest(
-        agentIdHeader: String?,
-        timestampHeader: String?,
-        signatureHeader: String?,
-        rawBody: ByteArray,
-        now: Instant
-    ): Result<String> {
-        parseValidTimestamp(timestampHeader, now)
-            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_TIMESTAMP)
-
-        val signature = agentChallengeCrypto.parseEd25519Signature(signatureHeader)
-            ?: return Result.error(AgentErrorCode.INVALID_SIGNATURE)
-
-        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(agentIdHeader)
-            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
-
-        if (!agentChallengeCrypto.verifyEd25519Signature(ed25519PublicKey, rawBody, signature)) {
-            return Result.error(AgentErrorCode.INVALID_SIGNATURE)
-        }
-
-        return Result.success(EncodingSupport.encodeBase64Url(ed25519PublicKey))
     }
 
     private fun parseValidTimestamp(timestampHeader: String?, now: Instant): Instant? {

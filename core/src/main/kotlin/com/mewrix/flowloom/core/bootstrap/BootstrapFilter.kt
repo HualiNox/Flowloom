@@ -5,6 +5,7 @@ import com.mewrix.flowloom.core.common.http.ErrorCode
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.core.annotation.Order
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -21,6 +22,7 @@ import tools.jackson.databind.ObjectMapper
  * 那部分由 [BootstrapService] 在锁内再次检查。
  */
 @Component
+@Order(10)
 class BootstrapFilter(
     private val bootstrapService: BootstrapService,
     private val apiResponseFactory: ApiResponseFactory,

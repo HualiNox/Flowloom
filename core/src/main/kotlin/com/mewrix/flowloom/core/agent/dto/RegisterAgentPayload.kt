@@ -7,7 +7,7 @@ import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
  *
  * @property serverPubKey 服务端临时 X25519 公钥（Base64URL）
  * @property nonce AES-256-GCM 12 字节随机 Nonce（Base64URL）
- * @property body 包含 `requestId` 与加密 `challenge` 的响应体
+ * @property body 包含加密 `challenge` 的响应体
  */
 data class RegisterAgentPayload(
     val serverPubKey: String,

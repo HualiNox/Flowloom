@@ -84,6 +84,23 @@ interface AgentMapper {
     fun findById(@Param("id") id: String): Agent?
 
     /**
+     * 判断指定 `agentId` 是否为已注册设备。
+     *
+     * @param id Agent 唯一标识
+     * @return 存在返回 true，否则返回 false
+     */
+    @Select(
+        """
+        SELECT EXISTS(
+            SELECT 1
+            FROM agent
+            WHERE id = #{id}
+        )
+        """
+    )
+    fun existsById(@Param("id") id: String): Boolean
+
+    /**
      * 更新指定已注册 Agent 的最近一次心跳时间。
      *
      * @param id Agent 唯一标识

@@ -11,6 +11,7 @@ import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusRespon
 import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
+import com.mewrix.flowloom.core.agent.filter.AgentAuthFilter
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
@@ -23,26 +24,23 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
+import org.springframework.web.bind.annotation.RequestAttribute
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
-import tools.jackson.core.JacksonException
-import tools.jackson.databind.ObjectMapper
 
 /**
  * Agent 注册与管理接口控制器。
  *
  * @param agentService Agent 注册与管理服务
  * @param apiResponseFactory 统一响应包装工厂
- * @param objectMapper JSON 映射器，用于解析保留原始签名字节流的确认请求体
  */
 @RestController
 @RequestMapping("/api/v1/agent")
 class AgentController(
     private val agentService: AgentService,
-    private val apiResponseFactory: ApiResponseFactory,
-    private val objectMapper: ObjectMapper
+    private val apiResponseFactory: ApiResponseFactory
 ) {
     companion object {
         const val HEADER_EPHEMERAL_PUBKEY = "X-Ephemeral-Pubkey"
@@ -50,7 +48,6 @@ class AgentController(
         const val HEADER_NONCE = "X-Nonce"
         const val HEADER_SERVER_PUBKEY = "X-Server-Pubkey"
         const val HEADER_AGENT_ID = "X-Agent-Id"
-        const val HEADER_SIGNATURE = "X-Signature"
     }
 
     /**
@@ -63,23 +60,31 @@ class AgentController(
         apiResponseFactory.success(agentService.createRegistration())
 
     /**
-     * Agent 注册握手接口：校验临时注册 token、请求时间戳、Nonce、客户端临时 X25519 公钥与 Ed25519 身份公钥，
+     * Agent 注册握手接口：校验临时注册 token、请求时间戳、Nonce、客户端临时 X25519 公钥与请求头 `X-Agent-Id`（Ed25519 公钥），
      * 返回加密后的随机挑战串，并在响应头返回服务端临时公钥与 AES-GCM Nonce。
      *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 身份公钥）
      * @param ephemeralPubKeyHeader 请求头 `X-Ephemeral-Pubkey`（Base64URL 编码的 32 字节 X25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
      * @param nonceHeader 请求头 `X-Nonce`（Base64URL 编码的防重放 Nonce）
-     * @param body 包含注册 `token` 与 `ed25519PublicKey` 的请求体
-     * @return 含 `requestId` 与 AES-256-GCM 密文的响应，及 `X-Server-Pubkey`、`X-Nonce` 响应头
+     * @param body 包含注册 `token` 的请求体
+     * @return 含 AES-256-GCM 密文的响应，及 `X-Server-Pubkey`、`X-Nonce` 响应头
      */
     @PostMapping("/register")
     fun register(
+        @RequestHeader(HEADER_AGENT_ID, required = false) agentIdHeader: String?,
         @RequestHeader(HEADER_EPHEMERAL_PUBKEY, required = false) ephemeralPubKeyHeader: String?,
         @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
         @RequestHeader(HEADER_NONCE, required = false) nonceHeader: String?,
         @RequestBody body: RegisterAgentRequest
     ): ResponseEntity<ApiResponse<RegisterAgentResponse>> {
-        val result = agentService.register(ephemeralPubKeyHeader, timestampHeader, nonceHeader, body)
+        val result = agentService.register(
+            agentIdHeader = agentIdHeader,
+            ephemeralPubKeyHeader = ephemeralPubKeyHeader,
+            timestampHeader = timestampHeader,
+            nonceHeader = nonceHeader,
+            request = body
+        )
         if (result.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.badRequest()
                 .body(apiResponseFactory.error(result.errorCode, *result.args))
@@ -94,33 +99,19 @@ class AgentController(
     }
 
     /**
-     * Agent 注册确认接口：校验请求头 `X-Agent-Id`（Ed25519 公钥）、`X-Timestamp`、`X-Signature`（对原始请求体签名）
-     * 以及请求体中解密后的明文挑战串，确认通过后返回 Agent 唯一标识。
+     * Agent 注册确认接口：由 [AgentAuthFilter] 完成 `X-Agent-Id`、`X-Timestamp`、`X-Signature` 与 `X-Ephemeral-Pubkey` 鉴权，
+     * 本接口核验解密后的明文挑战串并持久化设备记录，响应体由后处理加密过滤器自动加密。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 未经过重新序列化的原始请求体字节流
+     * @param agentId 经鉴权过滤器规范化后的 Agent 唯一标识
+     * @param request 包含解密后的 `challenge` 及设备元数据字段的请求体
      * @return 含 `agentId` 的确认成功响应；校验失败返回 400 业务错误码
      */
     @PostMapping("/register/confirm")
     fun confirmRegister(
-        @RequestHeader(HEADER_AGENT_ID, required = false) agentIdHeader: String?,
-        @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
-        @RequestHeader(HEADER_SIGNATURE, required = false) signatureHeader: String?,
-        @RequestBody(required = false) rawBody: ByteArray?
+        @RequestAttribute(AgentAuthFilter.ATTR_AGENT_ID) agentId: String,
+        @RequestBody request: ConfirmAgentRequest
     ): ResponseEntity<ApiResponse<ConfirmAgentResponse>> {
-        if (rawBody == null || rawBody.isEmpty()) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val request = try {
-            objectMapper.readValue(rawBody, ConfirmAgentRequest::class.java)
-        } catch (_: JacksonException) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val result = agentService.confirmRegister(agentIdHeader, timestampHeader, signatureHeader, rawBody, request)
+        val result = agentService.confirmRegister(agentId, request)
         if (result.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.badRequest().body(apiResponseFactory.fromResult(result))
         }
@@ -131,33 +122,20 @@ class AgentController(
     }
 
     /**
-     * Agent 心跳接口：校验请求头 `X-Agent-Id`、`X-Timestamp`、`X-Signature`（对原始请求体签名）
-     * 以及请求体携带的设备指纹；若设备指纹与服务端记录不一致，返回 409 与错误码 `FINGERPRINT_MISMATCH` 要求更新设备信息。
+     * Agent 心跳接口：由 [AgentAuthFilter] 完成签名鉴权，比对请求体携带的设备指纹；
+     * 若设备指纹与服务端记录不一致，返回 409 与错误码 `FINGERPRINT_MISMATCH` 要求更新设备信息。
+     * 响应体由后处理加密过滤器自动加密。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 未经过重新序列化的原始请求体字节流
+     * @param agentId 经鉴权过滤器规范化后的 Agent 唯一标识
+     * @param request 包含设备当前计算的 `fingerprint` 的心跳请求体
      * @return 心跳成功返回 `agentId` 与 `lastHeartbeatAt`；指纹不一致返回 409 `FINGERPRINT_MISMATCH`，设备不存在返回 404
      */
     @PostMapping("/heartbeat")
     fun heartbeat(
-        @RequestHeader(HEADER_AGENT_ID, required = false) agentIdHeader: String?,
-        @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
-        @RequestHeader(HEADER_SIGNATURE, required = false) signatureHeader: String?,
-        @RequestBody(required = false) rawBody: ByteArray?
+        @RequestAttribute(AgentAuthFilter.ATTR_AGENT_ID) agentId: String,
+        @RequestBody request: AgentHeartbeatRequest
     ): ResponseEntity<ApiResponse<AgentHeartbeatResponse>> {
-        if (rawBody == null || rawBody.isEmpty()) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val request = try {
-            objectMapper.readValue(rawBody, AgentHeartbeatRequest::class.java)
-        } catch (_: JacksonException) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val result = agentService.heartbeat(agentIdHeader, timestampHeader, signatureHeader, rawBody, request)
+        val result = agentService.heartbeat(agentId, request)
         if (result.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.status(errorStatusOf(result.errorCode)).body(apiResponseFactory.fromResult(result))
         }
@@ -168,33 +146,20 @@ class AgentController(
     }
 
     /**
-     * Agent 设备信息更新接口：校验请求头 `X-Agent-Id`、`X-Timestamp`、`X-Signature`（对原始请求体签名），
+     * Agent 设备信息更新接口：由 [AgentAuthFilter] 完成签名鉴权，
      * 更新设备主机名、标签、软件版本、操作系统与架构，并重新计算设备指纹与刷新心跳时间。
+     * 响应体由后处理加密过滤器自动加密。
      *
-     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
-     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
-     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
-     * @param rawBody 未经过重新序列化的原始请求体字节流
+     * @param agentId 经鉴权过滤器规范化后的 Agent 唯一标识
+     * @param request 包含最新设备不变量与元数据的请求体
      * @return 更新成功返回最新 [AgentResponse]；设备不存在返回 404，其他校验失败返回 400
      */
     @PutMapping("/metadata")
     fun updateMetadata(
-        @RequestHeader(HEADER_AGENT_ID, required = false) agentIdHeader: String?,
-        @RequestHeader(HEADER_TIMESTAMP, required = false) timestampHeader: String?,
-        @RequestHeader(HEADER_SIGNATURE, required = false) signatureHeader: String?,
-        @RequestBody(required = false) rawBody: ByteArray?
+        @RequestAttribute(AgentAuthFilter.ATTR_AGENT_ID) agentId: String,
+        @RequestBody request: UpdateAgentMetadataRequest
     ): ResponseEntity<ApiResponse<AgentResponse>> {
-        if (rawBody == null || rawBody.isEmpty()) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val request = try {
-            objectMapper.readValue(rawBody, UpdateAgentMetadataRequest::class.java)
-        } catch (_: JacksonException) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.error(CommonErrorCode.BAD_REQUEST))
-        }
-
-        val result = agentService.updateMetadata(agentIdHeader, timestampHeader, signatureHeader, rawBody, request)
+        val result = agentService.updateMetadata(agentId, request)
         if (result.errorCode != CommonErrorCode.OK) {
             return ResponseEntity.status(errorStatusOf(result.errorCode)).body(apiResponseFactory.fromResult(result))
         }
@@ -206,7 +171,7 @@ class AgentController(
 
     /**
      * 查询临时注册 token 状态，供前端轮询使用，禁止缓存。
-     * 若 token 已被使用，服务端会原子删除当前注册记录并返回 `USED` 与 `agentId` 交由前端跳转设备详情页。
+     * 若 token 已被使用，服务端会原子删除当前注册记录并返回 `USED` 与 `agentId` 交由前端跳转设备详情页；
      * 非法、不存在或已被消费移除的 token 统一返回业务错误码（不附带错误消息）。
      *
      * @param token 临时注册 token

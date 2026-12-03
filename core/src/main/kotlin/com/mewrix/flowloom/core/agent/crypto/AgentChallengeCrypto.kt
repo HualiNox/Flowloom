@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 使用 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 加密挑战载荷的结果。
+ * 使用 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 加密挑战载荷的结果（密文为 Base64URL）。
  *
  * @property serverPubKey 服务端临时 X25519 公钥（32 字节 Base64URL）
  * @property nonce AES-256-GCM 随机 12 字节 Nonce（Base64URL）
@@ -28,12 +28,25 @@ data class EncryptedChallengePayload(
 )
 
 /**
- * Agent 注册握手加解密与验签组件。
+ * 使用 X25519 密钥协商 + HKDF-SHA256 + AES-256-GCM 加密二进制响应载荷的结果。
+ *
+ * @property serverPubKey 服务端临时 X25519 公钥（32 字节 Base64URL）
+ * @property nonce AES-256-GCM 随机 12 字节 Nonce（Base64URL）
+ * @property ciphertext AES-256-GCM 原始密文字节流（含 16 字节认证标签）
+ */
+class EncryptedBytesPayload(
+    val serverPubKey: String,
+    val nonce: String,
+    val ciphertext: ByteArray
+)
+
+/**
+ * Agent 握手与响应通道加解密及验签组件。
  *
  * - 校验客户端临时 X25519 公钥与长期 Ed25519 签名公钥（32 字节 Base64URL）；
- * - 每次注册在内存中生成服务端临时 X25519 密钥对并计算共享秘密；
- * - 通过 HKDF-SHA256（`salt = Q_client || Q_server`，`info = "flowloom-s2c-v1:" + requestId`）派生 32 字节 AES 密钥；
- * - 使用 `SecureRandom` 生成随机 12 字节 Nonce 并以 AES-256-GCM 加密挑战明文；
+ * - 每次响应在内存中生成服务端临时 X25519 密钥对并计算共享秘密；
+ * - 通过 HKDF-SHA256（`salt = Q_client || Q_server`，`info = "flowloom-s2c-v1"`）派生 32 字节 AES 密钥；
+ * - 使用 `SecureRandom` 生成随机 12 字节 Nonce 并以 AES-256-GCM 加密明文字节流；
  * - 校验客户端对请求体提交的 Ed25519 签名。
  */
 @Component
@@ -44,7 +57,7 @@ class AgentChallengeCrypto {
         private const val AES_KEY_BYTES = 32
         private const val GCM_NONCE_BYTES = 12
         private const val GCM_TAG_BITS = 128
-        private const val HKDF_INFO_PREFIX = "flowloom-s2c-v1:"
+        private val HKDF_INFO = "flowloom-s2c-v1".toByteArray(Charsets.UTF_8)
     }
 
     private val secureRandom = SecureRandom()
@@ -125,18 +138,35 @@ class AgentChallengeCrypto {
     }
 
     /**
-     * 生成服务端临时 X25519 密钥对，派生 AES-256-GCM 密钥并加密挑战载荷。
+     * 生成服务端临时 X25519 密钥对，派生 AES-256-GCM 密钥并加密注册挑战载荷（输出 Base64URL 密文）。
      *
      * @param clientEphemeralPubKey 客户端临时 X25519 公钥（32 字节原始字节）
-     * @param requestId 服务端生成的随机请求标识
      * @param plaintext 待加密的挑战明文字节
      * @return 包含服务端临时公钥、随机 12 字节 Nonce 及 Base64URL 密文的结果；共享秘密全零时返回 null
      */
     fun encryptChallenge(
         clientEphemeralPubKey: ByteArray,
-        requestId: String,
         plaintext: ByteArray
     ): EncryptedChallengePayload? {
+        val encrypted = encryptPayload(clientEphemeralPubKey, plaintext) ?: return null
+        return EncryptedChallengePayload(
+            serverPubKey = encrypted.serverPubKey,
+            nonce = encrypted.nonce,
+            ciphertext = EncodingSupport.encodeBase64Url(encrypted.ciphertext)
+        )
+    }
+
+    /**
+     * 生成服务端临时 X25519 密钥对，派生 AES-256-GCM 密钥并加密任意明文字节流。
+     *
+     * @param clientEphemeralPubKey 客户端临时 X25519 公钥（32 字节原始字节）
+     * @param plaintext 待加密的明文字节流
+     * @return 包含服务端临时公钥、随机 12 字节 Nonce 及原始密文字节的结果；共享秘密全零时返回 null
+     */
+    fun encryptPayload(
+        clientEphemeralPubKey: ByteArray,
+        plaintext: ByteArray
+    ): EncryptedBytesPayload? {
         val clientPubParams = try {
             X25519PublicKeyParameters(clientEphemeralPubKey, 0)
         } catch (_: IllegalArgumentException) {
@@ -159,9 +189,8 @@ class AgentChallengeCrypto {
                 System.arraycopy(clientEphemeralPubKey, 0, this, 0, clientEphemeralPubKey.size)
                 System.arraycopy(serverPubBytes, 0, this, clientEphemeralPubKey.size, serverPubBytes.size)
             }
-            val info = "$HKDF_INFO_PREFIX$requestId".toByteArray(Charsets.UTF_8)
             val hkdf = HKDFBytesGenerator(SHA256Digest())
-            hkdf.init(HKDFParameters(sharedSecret, salt, info))
+            hkdf.init(HKDFParameters(sharedSecret, salt, HKDF_INFO))
             hkdf.generateBytes(aesKeyBytes, 0, aesKeyBytes.size)
 
             val nonce = ByteArray(GCM_NONCE_BYTES).also(secureRandom::nextBytes)
@@ -173,10 +202,10 @@ class AgentChallengeCrypto {
             )
             val encrypted = cipher.doFinal(plaintext)
 
-            EncryptedChallengePayload(
+            EncryptedBytesPayload(
                 serverPubKey = EncodingSupport.encodeBase64Url(serverPubBytes),
                 nonce = EncodingSupport.encodeBase64Url(nonce),
-                ciphertext = EncodingSupport.encodeBase64Url(encrypted)
+                ciphertext = encrypted
             )
         } finally {
             sharedSecret.fill(0)

@@ -1,16 +1,9 @@
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ed25519_dalek::Signer;
 use reqwest::Method;
-use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RegistrationError;
 use crate::identity::DeviceIdentity;
-use crate::register::{
-    CoreApiResponse, DeviceMetadata, HEADER_AGENT_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP,
-    map_rejected, unix_timestamp_secs,
-};
+use crate::register::{DeviceMetadata, send_signed_json};
 
 const HEARTBEAT_ENDPOINT: &str = "/api/v1/agent/heartbeat";
 const METADATA_ENDPOINT: &str = "/api/v1/agent/metadata";
@@ -128,56 +121,4 @@ async fn update_metadata(
     )
     .await?;
     Ok(())
-}
-
-async fn send_signed_json<TReq: Serialize, TResp: for<'de> Deserialize<'de>>(
-    http: &reqwest::Client,
-    method: Method,
-    core_url: &str,
-    endpoint: &'static str,
-    identity: &DeviceIdentity,
-    body: &TReq,
-) -> Result<TResp, RegistrationError> {
-    let url = format!("{core_url}{endpoint}");
-    let raw_body = serde_json::to_vec(body)?;
-    let signature = identity.ed25519_signing_key().sign(&raw_body);
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
-    let agent_id = identity.ed25519_public_key_b64();
-    let timestamp = unix_timestamp_secs().to_string();
-
-    let resp = http
-        .request(method, &url)
-        .header(HEADER_AGENT_ID, &agent_id)
-        .header(HEADER_TIMESTAMP, &timestamp)
-        .header(HEADER_SIGNATURE, &signature_b64)
-        .header(CONTENT_TYPE, "application/json")
-        .body(raw_body)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        return Err(map_rejected(endpoint, resp).await);
-    }
-
-    let api: CoreApiResponse<TResp> =
-        resp.json()
-            .await
-            .map_err(|err| RegistrationError::InvalidCoreResponse {
-                endpoint,
-                detail: err.to_string(),
-            })?;
-
-    if api.code != "OK" {
-        return Err(RegistrationError::CoreRejected {
-            endpoint,
-            http_status: 200,
-            code: Some(api.code),
-        });
-    }
-
-    api.data
-        .ok_or_else(|| RegistrationError::InvalidCoreResponse {
-            endpoint,
-            detail: "missing 'data' field in response".to_string(),
-        })
 }

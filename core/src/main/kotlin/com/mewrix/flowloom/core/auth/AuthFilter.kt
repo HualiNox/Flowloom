@@ -4,6 +4,7 @@ import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.core.annotation.Order
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -15,6 +16,7 @@ import tools.jackson.databind.ObjectMapper
  * 登录校验过滤器：除公开白名单接口外，所有请求都必须带有效会话 Cookie，否则返回 401。
  */
 @Component
+@Order(20)
 class AuthFilter(
     private val sessionService: SessionService,
     private val sessionCookieManager: SessionCookieManager,

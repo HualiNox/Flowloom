@@ -8,6 +8,7 @@ use ed25519_dalek::Signer;
 use hkdf::Hkdf;
 use rand::RngCore;
 use rand::rngs::OsRng;
+use reqwest::Method;
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,20 +23,18 @@ const MAX_TOKEN_LENGTH: usize = 128;
 const MAX_HOSTNAME_LENGTH: usize = 255;
 const REQUEST_NONCE_BYTES: usize = 16;
 const GCM_NONCE_BYTES: usize = 12;
-const HKDF_INFO_PREFIX: &str = "flowloom-s2c-v1:";
+const HKDF_INFO: &[u8] = b"flowloom-s2c-v1";
 
-const HEADER_EPHEMERAL_PUBKEY: &str = "X-Ephemeral-Pubkey";
+pub(crate) const HEADER_EPHEMERAL_PUBKEY: &str = "X-Ephemeral-Pubkey";
 pub(crate) const HEADER_TIMESTAMP: &str = "X-Timestamp";
-const HEADER_NONCE: &str = "X-Nonce";
-const HEADER_SERVER_PUBKEY: &str = "X-Server-Pubkey";
+pub(crate) const HEADER_NONCE: &str = "X-Nonce";
+pub(crate) const HEADER_SERVER_PUBKEY: &str = "X-Server-Pubkey";
 pub(crate) const HEADER_AGENT_ID: &str = "X-Agent-Id";
 pub(crate) const HEADER_SIGNATURE: &str = "X-Signature";
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct CoreRegisterBody<'a> {
     token: &'a str,
-    ed25519_public_key: &'a str,
 }
 
 #[derive(Serialize)]
@@ -116,9 +115,7 @@ pub(crate) struct CoreApiResponse<T> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct CoreRegisterData {
-    request_id: String,
     challenge: String,
 }
 
@@ -162,7 +159,6 @@ pub async fn register_with_core(
     let register_endpoint = "/api/v1/agent/register";
     let confirm_endpoint = "/api/v1/agent/register/confirm";
     let register_url = format!("{core_url}{register_endpoint}");
-    let confirm_url = format!("{core_url}{confirm_endpoint}");
 
     let ed_pub_b64 = identity.ed25519_public_key_b64();
     let x_pub_b64 = identity.x25519_public_key_b64();
@@ -174,13 +170,11 @@ pub async fn register_with_core(
 
     let reg_resp = http
         .post(&register_url)
+        .header(HEADER_AGENT_ID, &ed_pub_b64)
         .header(HEADER_EPHEMERAL_PUBKEY, &x_pub_b64)
         .header(HEADER_TIMESTAMP, &timestamp)
         .header(HEADER_NONCE, &req_nonce_b64)
-        .json(&CoreRegisterBody {
-            token,
-            ed25519_public_key: &ed_pub_b64,
-        })
+        .json(&CoreRegisterBody { token })
         .send()
         .await?;
 
@@ -219,60 +213,26 @@ pub async fn register_with_core(
         identity,
         &server_pub_header,
         &gcm_nonce_header,
-        &reg_data.request_id,
         &reg_data.challenge,
     )?;
 
-    // 严格按原始 JSON 字节流签名后直接作为 HTTP body 发送，避免二次序列化改动字节。
-    let raw_confirm_body = serde_json::to_vec(&CoreConfirmBody {
+    let confirm_body = CoreConfirmBody {
         challenge: &plaintext_challenge,
         hostname: metadata.hostname.as_deref(),
         tag: metadata.tag.as_deref(),
         agent_version: metadata.agent_version,
         os: metadata.os,
         arch: metadata.arch,
-    })?;
-    let signature = identity.ed25519_signing_key().sign(&raw_confirm_body);
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
-    let confirm_timestamp = unix_timestamp_secs().to_string();
-
-    let confirm_resp = http
-        .post(&confirm_url)
-        .header(HEADER_AGENT_ID, &ed_pub_b64)
-        .header(HEADER_TIMESTAMP, &confirm_timestamp)
-        .header(HEADER_SIGNATURE, &signature_b64)
-        .header(CONTENT_TYPE, "application/json")
-        .body(raw_confirm_body)
-        .send()
-        .await?;
-
-    if !confirm_resp.status().is_success() {
-        return Err(map_rejected(confirm_endpoint, confirm_resp).await);
-    }
-
-    let confirm_api: CoreApiResponse<CoreConfirmData> =
-        confirm_resp
-            .json()
-            .await
-            .map_err(|err| RegistrationError::InvalidCoreResponse {
-                endpoint: confirm_endpoint,
-                detail: err.to_string(),
-            })?;
-
-    if confirm_api.code != "OK" {
-        return Err(RegistrationError::CoreRejected {
-            endpoint: confirm_endpoint,
-            http_status: 200,
-            code: Some(confirm_api.code),
-        });
-    }
-
-    let confirm_data = confirm_api
-        .data
-        .ok_or_else(|| RegistrationError::InvalidCoreResponse {
-            endpoint: confirm_endpoint,
-            detail: "missing 'data' field in response".to_string(),
-        })?;
+    };
+    let confirm_data: CoreConfirmData = send_signed_json(
+        http,
+        Method::POST,
+        core_url,
+        confirm_endpoint,
+        identity,
+        &confirm_body,
+    )
+    .await?;
 
     if confirm_data.agent_id != ed_pub_b64 {
         return Err(RegistrationError::InvalidCoreResponse {
@@ -287,14 +247,97 @@ pub async fn register_with_core(
     Ok(confirm_data.agent_id)
 }
 
-/// 解密 Core `/register` 下发的 AES-256-GCM 挑战密文。
+/// 向受 `AgentAuthFilter` 与 `AgentResponseEncryptionFilter` 保护的 Core 接口发送签名 JSON 请求，并解密响应体。
+pub(crate) async fn send_signed_json<TReq: Serialize, TResp: for<'de> Deserialize<'de>>(
+    http: &reqwest::Client,
+    method: Method,
+    core_url: &str,
+    endpoint: &'static str,
+    identity: &DeviceIdentity,
+    body: &TReq,
+) -> Result<TResp, RegistrationError> {
+    let url = format!("{core_url}{endpoint}");
+    // 严格按原始 JSON 字节流签名后直接作为 HTTP body 发送，避免二次序列化改动字节。
+    let raw_body = serde_json::to_vec(body)?;
+    let signature = identity.ed25519_signing_key().sign(&raw_body);
+    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
+    let agent_id = identity.ed25519_public_key_b64();
+    let ephemeral_pub_b64 = identity.x25519_public_key_b64();
+    let timestamp = unix_timestamp_secs().to_string();
+
+    let resp = http
+        .request(method, &url)
+        .header(HEADER_AGENT_ID, &agent_id)
+        .header(HEADER_EPHEMERAL_PUBKEY, &ephemeral_pub_b64)
+        .header(HEADER_TIMESTAMP, &timestamp)
+        .header(HEADER_SIGNATURE, &signature_b64)
+        .header(CONTENT_TYPE, "application/json")
+        .body(raw_body)
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        return Err(map_signed_rejected(endpoint, identity, resp).await);
+    }
+
+    let server_pub_header = required_header(&resp, HEADER_SERVER_PUBKEY)?;
+    let gcm_nonce_header = required_header(&resp, HEADER_NONCE)?;
+    let encrypted_bytes = resp.bytes().await?;
+    let plaintext_bytes = decrypt_s2c_payload(
+        identity,
+        &server_pub_header,
+        &gcm_nonce_header,
+        &encrypted_bytes,
+    )?;
+
+    let api: CoreApiResponse<TResp> =
+        serde_json::from_slice(&plaintext_bytes).map_err(|err| {
+            RegistrationError::InvalidCoreResponse {
+                endpoint,
+                detail: err.to_string(),
+            }
+        })?;
+
+    if api.code != "OK" {
+        return Err(RegistrationError::CoreRejected {
+            endpoint,
+            http_status: 200,
+            code: Some(api.code),
+        });
+    }
+
+    api.data
+        .ok_or_else(|| RegistrationError::InvalidCoreResponse {
+            endpoint,
+            detail: "missing 'data' field in response".to_string(),
+        })
+}
+
+/// 解密 Core `/register` 下发的 Base64URL 编码 AES-256-GCM 挑战密文。
 fn decrypt_challenge(
     identity: &DeviceIdentity,
     server_pub_b64: &str,
     gcm_nonce_b64: &str,
-    request_id: &str,
     ciphertext_b64: &str,
 ) -> Result<String, RegistrationError> {
+    let ciphertext = URL_SAFE_NO_PAD
+        .decode(ciphertext_b64.trim())
+        .map_err(|err| RegistrationError::InvalidCoreResponse {
+            endpoint: "/api/v1/agent/register",
+            detail: format!("invalid challenge ciphertext encoding: {err}"),
+        })?;
+
+    let plaintext = decrypt_s2c_payload(identity, server_pub_b64, gcm_nonce_b64, &ciphertext)?;
+    String::from_utf8(plaintext).map_err(|_| RegistrationError::InvalidChallengeUtf8)
+}
+
+/// 使用 X25519 + HKDF-SHA256（`info = "flowloom-s2c-v1"`）+ AES-256-GCM 解密服务端加密载荷。
+pub(crate) fn decrypt_s2c_payload(
+    identity: &DeviceIdentity,
+    server_pub_b64: &str,
+    gcm_nonce_b64: &str,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, RegistrationError> {
     let server_pub_bytes = decode_fixed::<32>(server_pub_b64, HEADER_SERVER_PUBKEY)?;
     if server_pub_bytes.iter().all(|&b| b == 0) {
         return Err(RegistrationError::InvalidResponseHeader {
@@ -316,32 +359,22 @@ fn decrypt_challenge(
         return Err(RegistrationError::ZeroSharedSecret);
     }
 
-    // salt = Q_client(32B) || Q_server(32B)，info = "flowloom-s2c-v1:" + requestId
+    // salt = Q_client(32B) || Q_server(32B)，info = "flowloom-s2c-v1"
     let client_pub_bytes = identity.x25519_public_key_bytes();
     let mut salt = [0u8; 64];
     salt[..32].copy_from_slice(&client_pub_bytes);
     salt[32..].copy_from_slice(&server_pub_bytes);
 
-    let info = format!("{HKDF_INFO_PREFIX}{request_id}");
     let hkdf = Hkdf::<Sha256>::new(Some(&salt), &*shared_secret);
     let mut aes_key = Zeroizing::new([0u8; 32]);
-    hkdf.expand(info.as_bytes(), &mut *aes_key)
+    hkdf.expand(HKDF_INFO, &mut *aes_key)
         .map_err(|_| RegistrationError::ChallengeDecryptionFailed)?;
-
-    let ciphertext = URL_SAFE_NO_PAD
-        .decode(ciphertext_b64.trim())
-        .map_err(|err| RegistrationError::InvalidCoreResponse {
-            endpoint: "/api/v1/agent/register",
-            detail: format!("invalid challenge ciphertext encoding: {err}"),
-        })?;
 
     let cipher = Aes256Gcm::new_from_slice(&*aes_key)
         .map_err(|_| RegistrationError::ChallengeDecryptionFailed)?;
-    let plaintext = cipher
-        .decrypt(Nonce::from_slice(&gcm_nonce_bytes), ciphertext.as_slice())
-        .map_err(|_| RegistrationError::ChallengeDecryptionFailed)?;
-
-    String::from_utf8(plaintext).map_err(|_| RegistrationError::InvalidChallengeUtf8)
+    cipher
+        .decrypt(Nonce::from_slice(&gcm_nonce_bytes), ciphertext)
+        .map_err(|_| RegistrationError::ChallengeDecryptionFailed)
 }
 
 fn current_hostname() -> Option<String> {
@@ -411,6 +444,14 @@ fn required_header(
     Ok(text.trim().to_string())
 }
 
+fn optional_header(resp: &reqwest::Response, name: &'static str) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
 fn decode_fixed<const N: usize>(
     encoded: &str,
     header: &'static str,
@@ -432,11 +473,52 @@ fn decode_fixed<const N: usize>(
     Ok(out)
 }
 
-pub(crate) async fn map_rejected(endpoint: &'static str, resp: reqwest::Response) -> RegistrationError {
+async fn map_rejected(endpoint: &'static str, resp: reqwest::Response) -> RegistrationError {
     let http_status = resp.status().as_u16();
     let code = resp
         .json::<CoreApiResponse<serde_json::Value>>()
         .await
+        .ok()
+        .map(|body| body.code);
+    RegistrationError::CoreRejected {
+        endpoint,
+        http_status,
+        code,
+    }
+}
+
+async fn map_signed_rejected(
+    endpoint: &'static str,
+    identity: &DeviceIdentity,
+    resp: reqwest::Response,
+) -> RegistrationError {
+    let http_status = resp.status().as_u16();
+    let server_pub = optional_header(&resp, HEADER_SERVER_PUBKEY);
+    let gcm_nonce = optional_header(&resp, HEADER_NONCE);
+
+    let Ok(body_bytes) = resp.bytes().await else {
+        return RegistrationError::CoreRejected {
+            endpoint,
+            http_status,
+            code: None,
+        };
+    };
+
+    let json_bytes = match (server_pub, gcm_nonce) {
+        (Some(sp), Some(nonce)) => match decrypt_s2c_payload(identity, &sp, &nonce, &body_bytes) {
+            Ok(plain) => plain,
+            Err(_) => {
+                return RegistrationError::CoreRejected {
+                    endpoint,
+                    http_status,
+                    code: None,
+                };
+            }
+        },
+        _ => body_bytes.to_vec(),
+    };
+
+    let code = serde_json::from_slice::<CoreApiResponse<serde_json::Value>>(&json_bytes)
         .ok()
         .map(|body| body.code);
     RegistrationError::CoreRejected {
@@ -486,6 +568,37 @@ pub(crate) mod tests {
         pub handle: tokio::task::JoinHandle<()>,
     }
 
+    fn encrypt_for_client(
+        client_x_pub_raw: [u8; 32],
+        plaintext: &[u8],
+        gcm_nonce: [u8; 12],
+    ) -> (String, String, Vec<u8>) {
+        let server_priv = X25519StaticSecret::random_from_rng(OsRng);
+        let server_pub_bytes = X25519PublicKey::from(&server_priv).to_bytes();
+        let client_pub = X25519PublicKey::from(client_x_pub_raw);
+        let shared = server_priv.diffie_hellman(&client_pub).to_bytes();
+
+        let mut salt = [0u8; 64];
+        salt[..32].copy_from_slice(&client_x_pub_raw);
+        salt[32..].copy_from_slice(&server_pub_bytes);
+
+        let mut aes_key = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(&salt), &shared)
+            .expand(HKDF_INFO, &mut aes_key)
+            .unwrap();
+
+        let encrypted = Aes256Gcm::new_from_slice(&aes_key)
+            .unwrap()
+            .encrypt(Nonce::from_slice(&gcm_nonce), plaintext)
+            .unwrap();
+
+        (
+            URL_SAFE_NO_PAD.encode(server_pub_bytes),
+            URL_SAFE_NO_PAD.encode(gcm_nonce),
+            encrypted,
+        )
+    }
+
     /// 启动本地模拟 Core HTTP 服务器，完整校验与执行 `/register` 及 `/register/confirm` 密码学握手。
     pub(crate) async fn spawn_mock_core_server(expected_token: &str) -> MockCoreResult {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -507,6 +620,8 @@ pub(crate) mod tests {
                 let (method, path, headers, body) = read_http_request(&mut stream).await;
 
                 if method == "POST" && path == "/api/v1/agent/register" {
+                    let ed_pub_b64 = headers.get("x-agent-id").unwrap().clone();
+                    let ed_pub_raw = decode_fixed::<32>(&ed_pub_b64, "X-Agent-Id").unwrap();
                     let client_x_pub_raw = decode_fixed::<32>(
                         headers.get("x-ephemeral-pubkey").unwrap(),
                         "X-Ephemeral-Pubkey",
@@ -516,6 +631,7 @@ pub(crate) mod tests {
                     assert!(!headers.get("x-nonce").unwrap().is_empty());
 
                     let req_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert!(req_json.get("ed25519PublicKey").is_none());
                     let token = req_json["token"].as_str().unwrap().to_string();
                     *rec_tok.lock().unwrap() = Some(token.clone());
 
@@ -523,46 +639,23 @@ pub(crate) mod tests {
                         write_http_response(
                             &mut stream,
                             400,
+                            "application/json",
                             &[],
-                            r#"{"code":"INVALID_REGISTRATION_TOKEN"}"#,
+                            br#"{"code":"INVALID_REGISTRATION_TOKEN"}"#,
                         )
                         .await;
                         return;
                     }
 
-                    let ed_pub_b64 = req_json["ed25519PublicKey"].as_str().unwrap().to_string();
-                    let ed_pub_raw = decode_fixed::<32>(&ed_pub_b64, "ed25519PublicKey").unwrap();
-
-                    let server_priv = X25519StaticSecret::random_from_rng(OsRng);
-                    let server_pub_bytes = X25519PublicKey::from(&server_priv).to_bytes();
-                    let client_pub = X25519PublicKey::from(client_x_pub_raw);
-                    let shared = server_priv.diffie_hellman(&client_pub).to_bytes();
-
-                    let request_id = "11111111-2222-3333-4444-555555555555".to_string();
                     let challenge = "plain_challenge_secret_token_42".to_string();
-
-                    let mut salt = [0u8; 64];
-                    salt[..32].copy_from_slice(&client_x_pub_raw);
-                    salt[32..].copy_from_slice(&server_pub_bytes);
-
-                    let info = format!("flowloom-s2c-v1:{request_id}");
-                    let mut aes_key = [0u8; 32];
-                    Hkdf::<Sha256>::new(Some(&salt), &shared)
-                        .expand(info.as_bytes(), &mut aes_key)
-                        .unwrap();
-
-                    let gcm_nonce = [9u8; 12];
-                    let cipher = Aes256Gcm::new_from_slice(&aes_key).unwrap();
-                    let encrypted = cipher
-                        .encrypt(Nonce::from_slice(&gcm_nonce), challenge.as_bytes())
-                        .unwrap();
+                    let (server_pub_b64, nonce_b64, encrypted) =
+                        encrypt_for_client(client_x_pub_raw, challenge.as_bytes(), [9u8; 12]);
 
                     pending.insert(ed_pub_b64, (challenge, ed_pub_raw));
 
                     let resp_body = serde_json::json!({
                         "code": "OK",
                         "data": {
-                            "requestId": request_id,
                             "challenge": URL_SAFE_NO_PAD.encode(encrypted),
                         }
                     })
@@ -571,15 +664,21 @@ pub(crate) mod tests {
                     write_http_response(
                         &mut stream,
                         200,
+                        "application/json",
                         &[
-                            ("X-Server-Pubkey", URL_SAFE_NO_PAD.encode(server_pub_bytes)),
-                            ("X-Nonce", URL_SAFE_NO_PAD.encode(gcm_nonce)),
+                            ("X-Server-Pubkey", server_pub_b64),
+                            ("X-Nonce", nonce_b64),
                         ],
-                        &resp_body,
+                        resp_body.as_bytes(),
                     )
                     .await;
                 } else if method == "POST" && path == "/api/v1/agent/register/confirm" {
                     let agent_id = headers.get("x-agent-id").unwrap().clone();
+                    let client_x_pub_raw = decode_fixed::<32>(
+                        headers.get("x-ephemeral-pubkey").unwrap(),
+                        "X-Ephemeral-Pubkey",
+                    )
+                    .unwrap();
                     assert!(headers.get("x-timestamp").unwrap().parse::<u64>().is_ok());
                     let sig_raw =
                         decode_fixed::<64>(headers.get("x-signature").unwrap(), "X-Signature")
@@ -603,7 +702,21 @@ pub(crate) mod tests {
                         }
                     })
                     .to_string();
-                    write_http_response(&mut stream, 200, &[], &resp_body).await;
+                    let (server_pub_b64, nonce_b64, encrypted) =
+                        encrypt_for_client(client_x_pub_raw, resp_body.as_bytes(), [7u8; 12]);
+
+                    write_http_response(
+                        &mut stream,
+                        200,
+                        "application/octet-stream",
+                        &[
+                            ("X-Server-Pubkey", server_pub_b64),
+                            ("X-Nonce", nonce_b64),
+                            ("Cache-Control", "no-store".to_string()),
+                        ],
+                        &encrypted,
+                    )
+                    .await;
                 } else {
                     panic!("unexpected HTTP request: {method} {path}");
                 }
@@ -665,12 +778,13 @@ pub(crate) mod tests {
     async fn write_http_response(
         stream: &mut tokio::net::TcpStream,
         status: u16,
+        content_type: &str,
         extra_headers: &[(&str, String)],
-        body: &str,
+        body: &[u8],
     ) {
         let reason = if status == 200 { "OK" } else { "Bad Request" };
         let mut head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
         );
         for (k, v) in extra_headers {
@@ -678,54 +792,33 @@ pub(crate) mod tests {
         }
         head.push_str("\r\n");
         stream.write_all(head.as_bytes()).await.unwrap();
-        stream.write_all(body.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
         stream.flush().await.unwrap();
     }
 
     #[test]
-    fn decrypts_challenge_and_rejects_wrong_request_id() {
+    fn decrypts_challenge_and_rejects_tampered_ciphertext() {
         let home = temp_home("crypto");
         let identity = DeviceIdentity::init_or_load(&home).unwrap().identity;
 
-        let server_priv = X25519StaticSecret::random_from_rng(OsRng);
-        let server_pub_bytes = X25519PublicKey::from(&server_priv).to_bytes();
-        let client_pub = X25519PublicKey::from(identity.x25519_public_key_bytes());
-        let shared = server_priv.diffie_hellman(&client_pub).to_bytes();
-
-        let request_id = "req-123";
-        let mut salt = [0u8; 64];
-        salt[..32].copy_from_slice(&identity.x25519_public_key_bytes());
-        salt[32..].copy_from_slice(&server_pub_bytes);
-
-        let mut aes_key = [0u8; 32];
-        Hkdf::<Sha256>::new(Some(&salt), &shared)
-            .expand(
-                format!("flowloom-s2c-v1:{request_id}").as_bytes(),
-                &mut aes_key,
-            )
-            .unwrap();
-
-        let gcm_nonce = [4u8; 12];
-        let encrypted = Aes256Gcm::new_from_slice(&aes_key)
-            .unwrap()
-            .encrypt(
-                Nonce::from_slice(&gcm_nonce),
-                b"my-challenge-value".as_slice(),
-            )
-            .unwrap();
-
-        let server_pub_b64 = URL_SAFE_NO_PAD.encode(server_pub_bytes);
-        let nonce_b64 = URL_SAFE_NO_PAD.encode(gcm_nonce);
-        let ct_b64 = URL_SAFE_NO_PAD.encode(encrypted);
+        let (server_pub_b64, nonce_b64, encrypted) = encrypt_for_client(
+            identity.x25519_public_key_bytes(),
+            b"my-challenge-value",
+            [4u8; 12],
+        );
+        let ct_b64 = URL_SAFE_NO_PAD.encode(&encrypted);
 
         let plain =
-            decrypt_challenge(&identity, &server_pub_b64, &nonce_b64, request_id, &ct_b64).unwrap();
+            decrypt_challenge(&identity, &server_pub_b64, &nonce_b64, &ct_b64).unwrap();
         assert_eq!(plain, "my-challenge-value");
 
-        let wrong_id =
-            decrypt_challenge(&identity, &server_pub_b64, &nonce_b64, "wrong-id", &ct_b64);
+        let mut tampered = encrypted;
+        tampered[0] ^= 0xff;
+        let tampered_b64 = URL_SAFE_NO_PAD.encode(tampered);
+        let tampered_err =
+            decrypt_challenge(&identity, &server_pub_b64, &nonce_b64, &tampered_b64);
         assert!(matches!(
-            wrong_id,
+            tampered_err,
             Err(RegistrationError::ChallengeDecryptionFailed)
         ));
 
