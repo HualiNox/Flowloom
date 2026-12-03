@@ -16,21 +16,16 @@ import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
-import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
+import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
 
 const {t} = useI18n();
 const router = useRouter();
-const {
-  bootstrapStatus,
-  isInitialized,
-  refreshStatus,
-  signOut,
-  clearLocalSession,
-} = useAuthSession();
+const {bootstrapStatus, isInitialized, refreshStatus, clearLocalSession} =
+  useAuthSession();
+const {topbarActionsTarget, loggingOut} = useConsoleShell();
 
 const refreshing = ref<boolean>(false);
-const loggingOut = ref<boolean>(false);
 const errorMessage = ref<string | null>(null);
 
 function resolveErrorMessage(error: unknown): string {
@@ -71,34 +66,11 @@ async function handleRefreshStatus(): Promise<void> {
     refreshing.value = false;
   }
 }
-
-/** 退出管理员会话并返回登录页。 */
-async function handleLogout(): Promise<void> {
-  if (loggingOut.value) {
-    return;
-  }
-
-  loggingOut.value = true;
-
-  try {
-    await signOut();
-  } finally {
-    loggingOut.value = false;
-    await router.replace({name: ROUTE_NAMES.LOGIN});
-  }
-}
 </script>
 
 <template>
-  <ConsoleLayout
-    :title="t('dashboard.nav.overview')"
-    active-nav="overview"
-    :instance-id="bootstrapStatus?.instanceId"
-    :instance-url="bootstrapStatus?.instanceUrl"
-    :logging-out="loggingOut"
-    @logout="handleLogout"
-  >
-    <template #headerActions>
+  <div class="dashboard-view">
+    <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
       <FlButton
         variant="secondary"
         size="sm"
@@ -109,90 +81,88 @@ async function handleLogout(): Promise<void> {
         <RefreshCw v-if="!refreshing" :size="14" aria-hidden="true" />
         <span>{{ t('session.refresh') }}</span>
       </FlButton>
-    </template>
+    </Teleport>
 
-    <div class="dashboard-view">
-      <header class="dashboard-view__header">
-        <div class="dashboard-view__heading">
-          <h1 class="dashboard-view__title">
-            {{ t('dashboard.overview.title') }}
-          </h1>
-          <p class="dashboard-view__subtitle">
-            {{ t('dashboard.overview.subtitle') }}
-          </p>
-        </div>
-
-        <FlBadge v-if="bootstrapStatus" variant="outline">
-          <span class="dashboard-view__badge-dot" aria-hidden="true" />
-          <code>{{ bootstrapStatus.phase }}</code>
-        </FlBadge>
-      </header>
-
-      <Transition name="fl-fade-slide">
-        <FlAlert v-if="errorMessage" variant="error">
-          {{ errorMessage }}
-        </FlAlert>
-      </Transition>
-
-      <section class="dashboard-empty">
-        <div class="dashboard-empty__emblem" aria-hidden="true">
-          <LayoutGrid :size="20" />
-        </div>
-        <h2 class="dashboard-empty__title">
-          {{ t('dashboard.empty.title') }}
-        </h2>
-        <p class="dashboard-empty__description">
-          {{ t('dashboard.empty.description') }}
+    <header class="dashboard-view__header">
+      <div class="dashboard-view__heading">
+        <h1 class="dashboard-view__title">
+          {{ t('dashboard.overview.title') }}
+        </h1>
+        <p class="dashboard-view__subtitle">
+          {{ t('dashboard.overview.subtitle') }}
         </p>
+      </div>
 
-        <div class="dashboard-empty__modules">
-          <span class="dashboard-empty__chip">
-            <Laptop :size="13" aria-hidden="true" />
-            <span>{{ t('dashboard.empty.modules.devices') }}</span>
-          </span>
-          <span class="dashboard-empty__chip">
-            <Workflow :size="13" aria-hidden="true" />
-            <span>{{ t('dashboard.empty.modules.workflows') }}</span>
-          </span>
-          <span class="dashboard-empty__chip">
-            <Cpu :size="13" aria-hidden="true" />
-            <span>{{ t('dashboard.empty.modules.skills') }}</span>
-          </span>
-        </div>
-      </section>
+      <FlBadge v-if="bootstrapStatus" variant="outline">
+        <span class="dashboard-view__badge-dot" aria-hidden="true" />
+        <code>{{ bootstrapStatus.phase }}</code>
+      </FlBadge>
+    </header>
 
-      <FlCard v-if="bootstrapStatus" padding="md" :elevated="false">
-        <div class="dashboard-instance">
-          <span class="dashboard-instance__title">
-            {{ t('dashboard.instanceCard.title') }}
-          </span>
-          <dl class="dashboard-instance__meta">
-            <div class="dashboard-instance__item">
-              <dt>{{ t('session.instanceIdLabel') }}</dt>
-              <dd>
-                <code>{{ bootstrapStatus.instanceId }}</code>
-              </dd>
-            </div>
-            <div
-              v-if="bootstrapStatus.instanceUrl"
-              class="dashboard-instance__item"
-            >
-              <dt>{{ t('session.instanceUrlLabel') }}</dt>
-              <dd>
-                <code>{{ bootstrapStatus.instanceUrl }}</code>
-              </dd>
-            </div>
-            <div class="dashboard-instance__item">
-              <dt>{{ t('session.phaseLabel') }}</dt>
-              <dd>
-                <code>{{ bootstrapStatus.phase }}</code>
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </FlCard>
-    </div>
-  </ConsoleLayout>
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="errorMessage" variant="error">
+        {{ errorMessage }}
+      </FlAlert>
+    </Transition>
+
+    <section class="dashboard-empty">
+      <div class="dashboard-empty__emblem" aria-hidden="true">
+        <LayoutGrid :size="20" />
+      </div>
+      <h2 class="dashboard-empty__title">
+        {{ t('dashboard.empty.title') }}
+      </h2>
+      <p class="dashboard-empty__description">
+        {{ t('dashboard.empty.description') }}
+      </p>
+
+      <div class="dashboard-empty__modules">
+        <span class="dashboard-empty__chip">
+          <Laptop :size="13" aria-hidden="true" />
+          <span>{{ t('dashboard.empty.modules.devices') }}</span>
+        </span>
+        <span class="dashboard-empty__chip">
+          <Workflow :size="13" aria-hidden="true" />
+          <span>{{ t('dashboard.empty.modules.workflows') }}</span>
+        </span>
+        <span class="dashboard-empty__chip">
+          <Cpu :size="13" aria-hidden="true" />
+          <span>{{ t('dashboard.empty.modules.skills') }}</span>
+        </span>
+      </div>
+    </section>
+
+    <FlCard v-if="bootstrapStatus" padding="md" :elevated="false">
+      <div class="dashboard-instance">
+        <span class="dashboard-instance__title">
+          {{ t('dashboard.instanceCard.title') }}
+        </span>
+        <dl class="dashboard-instance__meta">
+          <div class="dashboard-instance__item">
+            <dt>{{ t('session.instanceIdLabel') }}</dt>
+            <dd>
+              <code>{{ bootstrapStatus.instanceId }}</code>
+            </dd>
+          </div>
+          <div
+            v-if="bootstrapStatus.instanceUrl"
+            class="dashboard-instance__item"
+          >
+            <dt>{{ t('session.instanceUrlLabel') }}</dt>
+            <dd>
+              <code>{{ bootstrapStatus.instanceUrl }}</code>
+            </dd>
+          </div>
+          <div class="dashboard-instance__item">
+            <dt>{{ t('session.phaseLabel') }}</dt>
+            <dd>
+              <code>{{ bootstrapStatus.phase }}</code>
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </FlCard>
+  </div>
 </template>
 
 <style scoped>

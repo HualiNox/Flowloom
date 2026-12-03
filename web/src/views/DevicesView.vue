@@ -3,7 +3,7 @@
  * 设备节点与终端接入路由视图。
  * 对接 Flowloom Core `/api/v1/agent` 增删查与临时注册凭证轮询接口，
  * 支持查看/移除已注册设备节点（以主机名作为展示名称，展示平台、版本与在线状态并定时静默轮询刷新），
- * 以及生成一次性注册凭证并在完成后自动跳转至设备详情页。
+ * 并优先使用内存缓存实现零闪屏切回与后台静默刷新。
  */
 
 import {
@@ -40,8 +40,9 @@ import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
+import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
-import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
+import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
 import {
   formatAgentPlatform,
@@ -57,8 +58,10 @@ const ONLINE_CLOCK_INTERVAL_MS = 15000;
 
 const {t} = useI18n();
 const router = useRouter();
-const {bootstrapStatus, refreshStatus, signOut, clearLocalSession} =
-  useAuthSession();
+const {refreshStatus, clearLocalSession} = useAuthSession();
+const {topbarActionsTarget, loggingOut} = useConsoleShell();
+const {cachedAgents, hasLoadedList, cacheAgentList, removeCachedAgent} =
+  useAgentsCache();
 
 const creating = ref<boolean>(false);
 const checkingStatus = ref<boolean>(false);
@@ -66,7 +69,6 @@ const loadingAgents = ref<boolean>(false);
 const deletingId = ref<string | null>(null);
 const confirmDeleteId = ref<string | null>(null);
 const copiedAgentId = ref<string | null>(null);
-const loggingOut = ref<boolean>(false);
 const nowMs = ref<number>(Date.now());
 
 const createError = ref<string | null>(null);
@@ -74,7 +76,7 @@ const statusError = ref<string | null>(null);
 const listError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
 
-const agents = ref<AgentItem[]>([]);
+const agents = ref<AgentItem[]>([...cachedAgents.value]);
 const activeRegistration = ref<AddAgentRegistrationResponse | null>(null);
 const registrationStatus = ref<AgentRegistrationStatus>(
   AGENT_REGISTRATION_STATUS.PENDING,
@@ -202,6 +204,7 @@ async function loadAgents(silent: boolean): Promise<void> {
     nowMs.value = Date.now();
     listError.value = null;
     agents.value = [...response.agents];
+    cacheAgentList(response.agents);
     if (
       confirmDeleteId.value &&
       !agents.value.some((item) => item.id === confirmDeleteId.value)
@@ -389,6 +392,7 @@ async function confirmDelete(agentId: string): Promise<void> {
   try {
     await deleteAgent(agentId);
     agents.value = agents.value.filter((item) => item.id !== agentId);
+    removeCachedAgent(agentId);
     confirmDeleteId.value = null;
   } catch (error) {
     if (await handleAuthOrBootstrapRedirect(error)) {
@@ -399,6 +403,7 @@ async function confirmDelete(agentId: string): Promise<void> {
       error.code === AGENT_ERROR_CODE.AGENT_NOT_FOUND
     ) {
       agents.value = agents.value.filter((item) => item.id !== agentId);
+      removeCachedAgent(agentId);
       confirmDeleteId.value = null;
       return;
     }
@@ -411,27 +416,12 @@ async function confirmDelete(agentId: string): Promise<void> {
   }
 }
 
-/** 退出管理员会话并返回登录页。 */
-async function handleLogout(): Promise<void> {
-  if (loggingOut.value) {
-    return;
-  }
-
-  loggingOut.value = true;
-  stopPolling();
-  stopDevicesPolling();
-  abortListFetch();
-
-  try {
-    await signOut();
-  } finally {
-    loggingOut.value = false;
-    await router.replace({name: ROUTE_NAMES.LOGIN});
-  }
-}
-
 onMounted(() => {
-  fetchAgents();
+  if (hasLoadedList.value) {
+    void loadAgents(true);
+  } else {
+    fetchAgents();
+  }
   startDevicesPolling();
   document.addEventListener('visibilitychange', handleVisibilityChange);
   onlineClockTimer = setInterval(() => {
@@ -456,15 +446,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <ConsoleLayout
-    :title="t('devices.title')"
-    active-nav="devices"
-    :instance-id="bootstrapStatus?.instanceId"
-    :instance-url="bootstrapStatus?.instanceUrl"
-    :logging-out="loggingOut"
-    @logout="handleLogout"
-  >
-    <template #headerActions>
+  <div class="devices-view">
+    <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
       <FlButton
         variant="secondary"
         size="sm"
@@ -488,235 +471,228 @@ onUnmounted(() => {
           {{ creating ? t('devices.creating') : t('devices.addAction') }}
         </span>
       </FlButton>
-    </template>
+    </Teleport>
 
-    <div class="devices-view">
-      <header class="devices-view__header">
-        <h1 class="devices-view__title">{{ t('devices.title') }}</h1>
-        <p class="devices-view__subtitle">{{ t('devices.subtitle') }}</p>
-      </header>
+    <header class="devices-view__header">
+      <h1 class="devices-view__title">{{ t('devices.title') }}</h1>
+      <p class="devices-view__subtitle">{{ t('devices.subtitle') }}</p>
+    </header>
 
-      <Transition name="fl-fade-slide">
-        <FlAlert v-if="createError" variant="error">
-          {{ createError }}
-        </FlAlert>
-      </Transition>
-
-      <Transition name="fl-fade-slide">
-        <AgentRegistrationCard
-          v-if="activeRegistration"
-          :key="activeRegistration.token"
-          :registration="activeRegistration"
-          :status="registrationStatus"
-          :checking-status="checkingStatus"
-          :regenerating="creating"
-          :status-error="statusError"
-          @refresh-status="pollRegistrationStatus"
-          @regenerate="handleCreateRegistration"
-          @dismiss="handleDismissRegistration"
-        />
-      </Transition>
-
-      <Transition name="fl-fade-slide">
-        <FlAlert v-if="deleteError" variant="error">
-          {{ deleteError }}
-        </FlAlert>
-      </Transition>
-
-      <FlAlert v-if="listError" variant="error">
-        <div class="devices-list-error">
-          <span>{{ listError }}</span>
-          <FlButton variant="secondary" size="sm" @click="fetchAgents">
-            {{ t('devices.list.retry') }}
-          </FlButton>
-        </div>
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="createError" variant="error">
+        {{ createError }}
       </FlAlert>
+    </Transition>
 
-      <FlCard v-if="agents.length > 0" padding="lg" :elevated="false">
-        <template #header>
-          <div class="devices-list__header">
-            <div class="devices-list__heading">
-              <h2 class="devices-list__title">{{ t('devices.list.title') }}</h2>
-              <p class="devices-list__subtitle">
-                {{ t('devices.list.subtitle') }}
-              </p>
-            </div>
-            <FlBadge variant="outline">
-              {{ t('devices.list.countLabel', {count: agents.length}) }}
-            </FlBadge>
+    <Transition name="fl-fade-slide">
+      <AgentRegistrationCard
+        v-if="activeRegistration"
+        :key="activeRegistration.token"
+        :registration="activeRegistration"
+        :status="registrationStatus"
+        :checking-status="checkingStatus"
+        :regenerating="creating"
+        :status-error="statusError"
+        @refresh-status="pollRegistrationStatus"
+        @regenerate="handleCreateRegistration"
+        @dismiss="handleDismissRegistration"
+      />
+    </Transition>
+
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="deleteError" variant="error">
+        {{ deleteError }}
+      </FlAlert>
+    </Transition>
+
+    <FlAlert v-if="listError" variant="error">
+      <div class="devices-list-error">
+        <span>{{ listError }}</span>
+        <FlButton variant="secondary" size="sm" @click="fetchAgents">
+          {{ t('devices.list.retry') }}
+        </FlButton>
+      </div>
+    </FlAlert>
+
+    <FlCard v-if="agents.length > 0" padding="lg" :elevated="false">
+      <template #header>
+        <div class="devices-list__header">
+          <div class="devices-list__heading">
+            <h2 class="devices-list__title">{{ t('devices.list.title') }}</h2>
+            <p class="devices-list__subtitle">
+              {{ t('devices.list.subtitle') }}
+            </p>
           </div>
-        </template>
+          <FlBadge variant="outline">
+            {{ t('devices.list.countLabel', {count: agents.length}) }}
+          </FlBadge>
+        </div>
+      </template>
 
-        <ul class="devices-list">
-          <li
-            v-for="agent in agents"
-            :key="agent.id"
-            class="devices-list__item"
-          >
-            <div class="devices-list__identity">
-              <span class="devices-list__icon" aria-hidden="true">
-                <Laptop :size="16" />
-              </span>
-              <div class="devices-list__meta">
-                <div class="devices-list__title-row">
-                  <button
-                    type="button"
-                    class="devices-list__name-btn"
-                    :title="displayName(agent)"
-                    @click="handleOpenDetail(agent.id)"
-                  >
-                    {{ displayName(agent) }}
-                  </button>
-                  <FlBadge
-                    v-for="tag in parseAgentTags(agent.tag)"
-                    :key="tag"
-                    variant="muted"
-                    class="devices-list__tag"
-                  >
-                    {{ tag }}
-                  </FlBadge>
-                </div>
+      <ul class="devices-list">
+        <li v-for="agent in agents" :key="agent.id" class="devices-list__item">
+          <div class="devices-list__identity">
+            <span class="devices-list__icon" aria-hidden="true">
+              <Laptop :size="16" />
+            </span>
+            <div class="devices-list__meta">
+              <div class="devices-list__title-row">
+                <button
+                  type="button"
+                  class="devices-list__name-btn"
+                  :title="displayName(agent)"
+                  @click="handleOpenDetail(agent.id)"
+                >
+                  {{ displayName(agent) }}
+                </button>
+                <FlBadge
+                  v-for="tag in parseAgentTags(agent.tag)"
+                  :key="tag"
+                  variant="muted"
+                  class="devices-list__tag"
+                >
+                  {{ tag }}
+                </FlBadge>
+              </div>
 
-                <div class="devices-list__submeta">
+              <div class="devices-list__submeta">
+                <span
+                  :class="[
+                    'devices-list__status',
+                    {'devices-list__status--online': checkOnline(agent)},
+                  ]"
+                >
                   <span
                     :class="[
-                      'devices-list__status',
-                      {'devices-list__status--online': checkOnline(agent)},
+                      'devices-list__status-dot',
+                      {
+                        'devices-list__status-dot--online': checkOnline(agent),
+                      },
                     ]"
-                  >
-                    <span
-                      :class="[
-                        'devices-list__status-dot',
-                        {
-                          'devices-list__status-dot--online':
-                            checkOnline(agent),
-                        },
-                      ]"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {{
-                        checkOnline(agent)
-                          ? t('devices.list.online')
-                          : t('devices.list.offline')
-                      }}
-                    </span>
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {{
+                      checkOnline(agent)
+                        ? t('devices.list.online')
+                        : t('devices.list.offline')
+                    }}
                   </span>
-                  <span
-                    v-if="formatAgentPlatform(agent.os, agent.arch)"
-                    class="devices-list__meta-item"
-                  >
-                    {{ formatAgentPlatform(agent.os, agent.arch) }}
-                  </span>
-                  <span
-                    v-if="formatAgentVersion(agent.agentVersion)"
-                    class="devices-list__meta-item"
-                  >
-                    {{ formatAgentVersion(agent.agentVersion) }}
-                  </span>
-                </div>
+                </span>
+                <span
+                  v-if="formatAgentPlatform(agent.os, agent.arch)"
+                  class="devices-list__meta-item"
+                >
+                  {{ formatAgentPlatform(agent.os, agent.arch) }}
+                </span>
+                <span
+                  v-if="formatAgentVersion(agent.agentVersion)"
+                  class="devices-list__meta-item"
+                >
+                  {{ formatAgentVersion(agent.agentVersion) }}
+                </span>
               </div>
             </div>
+          </div>
 
-            <div class="devices-list__actions">
+          <div class="devices-list__actions">
+            <FlButton
+              variant="ghost"
+              size="sm"
+              :disabled="Boolean(deletingId)"
+              @click="copyAgentId(agent.id)"
+            >
+              <Check
+                v-if="copiedAgentId === agent.id"
+                :size="13"
+                aria-hidden="true"
+              />
+              <Copy v-else :size="13" aria-hidden="true" />
+              <span>
+                {{
+                  copiedAgentId === agent.id
+                    ? t('devices.list.copied')
+                    : t('devices.list.copyId')
+                }}
+              </span>
+            </FlButton>
+
+            <FlButton
+              variant="secondary"
+              size="sm"
+              :disabled="Boolean(deletingId)"
+              @click="handleOpenDetail(agent.id)"
+            >
+              <span>{{ t('devices.list.viewDetail') }}</span>
+              <ChevronRight :size="14" aria-hidden="true" />
+            </FlButton>
+
+            <template v-if="confirmDeleteId === agent.id">
+              <FlButton
+                variant="danger"
+                size="sm"
+                :loading="deletingId === agent.id"
+                @click="confirmDelete(agent.id)"
+              >
+                <span>{{ t('devices.list.confirmDelete') }}</span>
+              </FlButton>
               <FlButton
                 variant="ghost"
                 size="sm"
-                :disabled="Boolean(deletingId)"
-                @click="copyAgentId(agent.id)"
+                :disabled="deletingId === agent.id"
+                @click="cancelDelete"
               >
-                <Check
-                  v-if="copiedAgentId === agent.id"
-                  :size="13"
-                  aria-hidden="true"
-                />
-                <Copy v-else :size="13" aria-hidden="true" />
-                <span>
-                  {{
-                    copiedAgentId === agent.id
-                      ? t('devices.list.copied')
-                      : t('devices.list.copyId')
-                  }}
-                </span>
+                <span>{{ t('devices.list.cancelDelete') }}</span>
               </FlButton>
+            </template>
 
-              <FlButton
-                variant="secondary"
-                size="sm"
-                :disabled="Boolean(deletingId)"
-                @click="handleOpenDetail(agent.id)"
-              >
-                <span>{{ t('devices.list.viewDetail') }}</span>
-                <ChevronRight :size="14" aria-hidden="true" />
-              </FlButton>
+            <FlButton
+              v-else
+              variant="ghost"
+              size="sm"
+              :aria-label="t('devices.list.deleteAction')"
+              :title="t('devices.list.deleteAction')"
+              :disabled="Boolean(deletingId)"
+              @click="requestDelete(agent.id)"
+            >
+              <Trash2 :size="14" aria-hidden="true" />
+              <span>{{ t('devices.list.deleteAction') }}</span>
+            </FlButton>
+          </div>
+        </li>
+      </ul>
+    </FlCard>
 
-              <template v-if="confirmDeleteId === agent.id">
-                <FlButton
-                  variant="danger"
-                  size="sm"
-                  :loading="deletingId === agent.id"
-                  @click="confirmDelete(agent.id)"
-                >
-                  <span>{{ t('devices.list.confirmDelete') }}</span>
-                </FlButton>
-                <FlButton
-                  variant="ghost"
-                  size="sm"
-                  :disabled="deletingId === agent.id"
-                  @click="cancelDelete"
-                >
-                  <span>{{ t('devices.list.cancelDelete') }}</span>
-                </FlButton>
-              </template>
+    <section v-else-if="loadingAgents" class="devices-loading">
+      <LoaderCircle class="devices-loading__spinner" :size="20" />
+      <span>{{ t('devices.list.loading') }}</span>
+    </section>
 
-              <FlButton
-                v-else
-                variant="ghost"
-                size="sm"
-                :aria-label="t('devices.list.deleteAction')"
-                :title="t('devices.list.deleteAction')"
-                :disabled="Boolean(deletingId)"
-                @click="requestDelete(agent.id)"
-              >
-                <Trash2 :size="14" aria-hidden="true" />
-                <span>{{ t('devices.list.deleteAction') }}</span>
-              </FlButton>
-            </div>
-          </li>
-        </ul>
-      </FlCard>
-
-      <section v-else-if="loadingAgents" class="devices-loading">
-        <LoaderCircle class="devices-loading__spinner" :size="20" />
-        <span>{{ t('devices.list.loading') }}</span>
-      </section>
-
-      <section
-        v-else-if="!activeRegistration && !listError"
-        class="devices-empty"
+    <section
+      v-else-if="!activeRegistration && !listError"
+      class="devices-empty"
+    >
+      <div class="devices-empty__emblem" aria-hidden="true">
+        <Laptop :size="20" />
+      </div>
+      <h2 class="devices-empty__title">{{ t('devices.empty.title') }}</h2>
+      <p class="devices-empty__description">
+        {{ t('devices.empty.description') }}
+      </p>
+      <FlButton
+        class="devices-empty__cta"
+        variant="primary"
+        size="md"
+        :loading="creating"
+        @click="handleCreateRegistration"
       >
-        <div class="devices-empty__emblem" aria-hidden="true">
-          <Laptop :size="20" />
-        </div>
-        <h2 class="devices-empty__title">{{ t('devices.empty.title') }}</h2>
-        <p class="devices-empty__description">
-          {{ t('devices.empty.description') }}
-        </p>
-        <FlButton
-          class="devices-empty__cta"
-          variant="primary"
-          size="md"
-          :loading="creating"
-          @click="handleCreateRegistration"
-        >
-          <Plus v-if="!creating" :size="15" aria-hidden="true" />
-          <span>
-            {{ creating ? t('devices.creating') : t('devices.empty.cta') }}
-          </span>
-        </FlButton>
-      </section>
-    </div>
-  </ConsoleLayout>
+        <Plus v-if="!creating" :size="15" aria-hidden="true" />
+        <span>
+          {{ creating ? t('devices.creating') : t('devices.empty.cta') }}
+        </span>
+      </FlButton>
+    </section>
+  </div>
 </template>
 
 <style scoped>

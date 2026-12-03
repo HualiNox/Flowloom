@@ -3,7 +3,7 @@
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
  * 展示设备基本信息（主机名、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
- * 并支持定时静默轮询刷新与安全移除设备。
+ * 并结合内存缓存与定时静默轮询实现零闪屏切入与实时同步。
  */
 
 import {
@@ -31,8 +31,9 @@ import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
+import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
-import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
+import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
 import {
   formatAgentPlatform,
@@ -49,8 +50,10 @@ const CLOCK_TICK_INTERVAL_MS = 15000;
 const {t, locale} = useI18n();
 const route = useRoute();
 const router = useRouter();
-const {bootstrapStatus, refreshStatus, signOut, clearLocalSession} =
-  useAuthSession();
+const {refreshStatus, clearLocalSession} = useAuthSession();
+const {topbarActionsTarget, loggingOut, setPageTitle} = useConsoleShell();
+const {getCachedAgentDetail, cacheAgentDetail, removeCachedAgent} =
+  useAgentsCache();
 
 const loading = ref<boolean>(false);
 const notFound = ref<boolean>(false);
@@ -58,7 +61,6 @@ const loadError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
 const confirmDelete = ref<boolean>(false);
 const deleting = ref<boolean>(false);
-const loggingOut = ref<boolean>(false);
 const copied = ref<boolean>(false);
 const nowMs = ref<number>(Date.now());
 
@@ -257,6 +259,7 @@ async function loadAgentDetail(silent: boolean): Promise<void> {
     loadError.value = null;
     notFound.value = false;
     agent.value = detail;
+    cacheAgentDetail(detail);
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       return;
@@ -273,6 +276,7 @@ async function loadAgentDetail(silent: boolean): Promise<void> {
       agent.value = null;
       loadError.value = null;
       notFound.value = true;
+      removeCachedAgent(id);
       return;
     }
     if (!silent) {
@@ -347,6 +351,7 @@ async function handleConfirmDelete(): Promise<void> {
 
   try {
     await deleteAgent(id);
+    removeCachedAgent(id);
     await router.replace({name: ROUTE_NAMES.DEVICES});
   } catch (error) {
     if (await handleAuthOrBootstrapRedirect(error)) {
@@ -356,6 +361,7 @@ async function handleConfirmDelete(): Promise<void> {
       error instanceof ApiRequestError &&
       error.code === AGENT_ERROR_CODE.AGENT_NOT_FOUND
     ) {
+      removeCachedAgent(id);
       await router.replace({name: ROUTE_NAMES.DEVICES});
       return;
     }
@@ -365,28 +371,31 @@ async function handleConfirmDelete(): Promise<void> {
   }
 }
 
-/** 退出管理员会话并返回登录页。 */
-async function handleLogout(): Promise<void> {
-  if (loggingOut.value) {
-    return;
-  }
-
-  loggingOut.value = true;
-  stopDevicePolling();
-  abortFetch();
-
-  try {
-    await signOut();
-  } finally {
-    loggingOut.value = false;
-    await router.replace({name: ROUTE_NAMES.LOGIN});
-  }
-}
+watch(
+  displayTitle,
+  (title) => {
+    setPageTitle(title);
+  },
+  {immediate: true},
+);
 
 watch(
   agentId,
-  () => {
-    fetchAgentDetail();
+  (id) => {
+    abortFetch();
+    const cached = getCachedAgentDetail(id);
+    if (cached) {
+      agent.value = cached;
+      notFound.value = false;
+      loadError.value = null;
+      deleteError.value = null;
+      confirmDelete.value = false;
+      loading.value = false;
+      void loadAgentDetail(true);
+    } else {
+      agent.value = null;
+      fetchAgentDetail();
+    }
     startDevicePolling();
   },
   {immediate: true},
@@ -400,6 +409,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  setPageTitle(null);
   stopDevicePolling();
   abortFetch();
   document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -415,15 +425,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <ConsoleLayout
-    :title="displayTitle"
-    active-nav="devices"
-    :instance-id="bootstrapStatus?.instanceId"
-    :instance-url="bootstrapStatus?.instanceUrl"
-    :logging-out="loggingOut"
-    @logout="handleLogout"
-  >
-    <template #headerActions>
+  <div class="device-detail-view">
+    <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
       <FlButton
         variant="secondary"
         size="sm"
@@ -444,246 +447,244 @@ onUnmounted(() => {
         <ArrowLeft :size="14" aria-hidden="true" />
         <span>{{ t('deviceDetail.backToDevices') }}</span>
       </FlButton>
-    </template>
+    </Teleport>
 
-    <div class="device-detail-view">
-      <header class="device-detail-view__header">
-        <div class="device-detail-view__heading">
-          <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
-          <p class="device-detail-view__subtitle">
-            {{ t('deviceDetail.subtitle') }}
-          </p>
+    <header class="device-detail-view__header">
+      <div class="device-detail-view__heading">
+        <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
+        <p class="device-detail-view__subtitle">
+          {{ t('deviceDetail.subtitle') }}
+        </p>
+      </div>
+
+      <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
+        <span
+          :class="[
+            'device-detail-view__badge-dot',
+            {'device-detail-view__badge-dot--online': isOnline},
+          ]"
+          aria-hidden="true"
+        />
+        <span>
+          {{
+            isOnline
+              ? t('deviceDetail.onlineBadge')
+              : t('deviceDetail.offlineBadge')
+          }}
+        </span>
+      </FlBadge>
+    </header>
+
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="loadError" variant="error">
+        {{ loadError }}
+      </FlAlert>
+    </Transition>
+
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="deleteError" variant="error">
+        {{ deleteError }}
+      </FlAlert>
+    </Transition>
+
+    <section v-if="loading && !agent" class="device-detail-loading">
+      <LoaderCircle class="device-detail-loading__spinner" :size="20" />
+      <span>{{ t('deviceDetail.loading') }}</span>
+    </section>
+
+    <section v-else-if="notFound" class="device-detail-empty">
+      <div class="device-detail-empty__emblem" aria-hidden="true">
+        <Laptop :size="20" />
+      </div>
+      <h2 class="device-detail-empty__title">
+        {{ t('deviceDetail.notFoundTitle') }}
+      </h2>
+      <p class="device-detail-empty__description">
+        {{ t('deviceDetail.notFoundDescription') }}
+      </p>
+      <FlButton
+        class="device-detail-empty__cta"
+        variant="primary"
+        size="md"
+        @click="handleBackToDevices"
+      >
+        <ArrowLeft :size="15" aria-hidden="true" />
+        <span>{{ t('deviceDetail.backToDevices') }}</span>
+      </FlButton>
+    </section>
+
+    <template v-else-if="agent">
+      <FlCard padding="md" :elevated="false">
+        <div class="device-identity">
+          <div class="device-identity__header">
+            <span class="device-identity__title">
+              {{ t('deviceDetail.identityCardTitle') }}
+            </span>
+
+            <div class="device-identity__danger-actions">
+              <template v-if="confirmDelete">
+                <FlButton
+                  variant="danger"
+                  size="sm"
+                  :loading="deleting"
+                  @click="handleConfirmDelete"
+                >
+                  <span>{{ t('deviceDetail.confirmDelete') }}</span>
+                </FlButton>
+                <FlButton
+                  variant="ghost"
+                  size="sm"
+                  :disabled="deleting"
+                  @click="confirmDelete = false"
+                >
+                  <span>{{ t('deviceDetail.cancelDelete') }}</span>
+                </FlButton>
+              </template>
+              <FlButton
+                v-else
+                variant="ghost"
+                size="sm"
+                :disabled="deleting"
+                @click="confirmDelete = true"
+              >
+                <Trash2 :size="14" aria-hidden="true" />
+                <span>{{ t('deviceDetail.deleteAction') }}</span>
+              </FlButton>
+            </div>
+          </div>
+
+          <div class="device-identity__grid">
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.hostnameLabel') }}
+              </span>
+              <span class="device-identity__meta-text">
+                {{ hostnameText }}
+              </span>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.platformLabel') }}
+              </span>
+              <span class="device-identity__meta-text">
+                {{ platformText }}
+              </span>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.versionLabel') }}
+              </span>
+              <span class="device-identity__meta-text">
+                {{ versionText }}
+              </span>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.lastActiveLabel') }}
+              </span>
+              <span
+                class="device-identity__meta-text"
+                :title="formattedLastActiveExact"
+              >
+                {{ formattedLastActive }}
+              </span>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.createdAtLabel') }}
+              </span>
+              <span class="device-identity__meta-text">
+                {{ formattedCreatedAt }}
+              </span>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.updatedAtLabel') }}
+              </span>
+              <span class="device-identity__meta-text">
+                {{ formattedUpdatedAt }}
+              </span>
+            </div>
+          </div>
+
+          <div class="device-identity__field">
+            <span class="device-identity__label">
+              {{ t('deviceDetail.tagsLabel') }}
+            </span>
+            <div v-if="tags.length > 0" class="device-identity__tags">
+              <FlBadge v-for="tag in tags" :key="tag" variant="outline">
+                {{ tag }}
+              </FlBadge>
+            </div>
+            <span v-else class="device-identity__meta-text">
+              {{ t('deviceDetail.noTags') }}
+            </span>
+          </div>
+
+          <div class="device-identity__field">
+            <span class="device-identity__label">
+              {{ t('deviceDetail.agentIdLabel') }}
+            </span>
+            <div class="device-identity__value-row">
+              <code class="device-identity__value">{{ agent.id }}</code>
+              <FlButton variant="secondary" size="sm" @click="copyAgentId">
+                <Check v-if="copied" :size="13" aria-hidden="true" />
+                <Copy v-else :size="13" aria-hidden="true" />
+                <span>
+                  {{
+                    copied
+                      ? t('deviceDetail.copied')
+                      : t('deviceDetail.copyAgentId')
+                  }}
+                </span>
+              </FlButton>
+            </div>
+          </div>
+
+          <div v-if="agent.fingerprint" class="device-identity__field">
+            <span class="device-identity__label">
+              {{ t('deviceDetail.fingerprintLabel') }}
+            </span>
+            <div class="device-identity__value-box">
+              <code class="device-identity__value">{{
+                agent.fingerprint
+              }}</code>
+            </div>
+          </div>
         </div>
+      </FlCard>
 
-        <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
-          <span
-            :class="[
-              'device-detail-view__badge-dot',
-              {'device-detail-view__badge-dot--online': isOnline},
-            ]"
-            aria-hidden="true"
-          />
-          <span>
-            {{
-              isOnline
-                ? t('deviceDetail.onlineBadge')
-                : t('deviceDetail.offlineBadge')
-            }}
-          </span>
-        </FlBadge>
-      </header>
+      <AgentSnapshotCard :snapshot="agent.snapshot" :now-ms="nowMs" />
 
-      <Transition name="fl-fade-slide">
-        <FlAlert v-if="loadError" variant="error">
-          {{ loadError }}
-        </FlAlert>
-      </Transition>
-
-      <Transition name="fl-fade-slide">
-        <FlAlert v-if="deleteError" variant="error">
-          {{ deleteError }}
-        </FlAlert>
-      </Transition>
-
-      <section v-if="loading && !agent" class="device-detail-loading">
-        <LoaderCircle class="device-detail-loading__spinner" :size="20" />
-        <span>{{ t('deviceDetail.loading') }}</span>
-      </section>
-
-      <section v-else-if="notFound" class="device-detail-empty">
+      <section class="device-detail-empty">
         <div class="device-detail-empty__emblem" aria-hidden="true">
           <Laptop :size="20" />
         </div>
         <h2 class="device-detail-empty__title">
-          {{ t('deviceDetail.notFoundTitle') }}
+          {{ t('deviceDetail.empty.title') }}
         </h2>
         <p class="device-detail-empty__description">
-          {{ t('deviceDetail.notFoundDescription') }}
+          {{ t('deviceDetail.empty.description') }}
         </p>
-        <FlButton
-          class="device-detail-empty__cta"
-          variant="primary"
-          size="md"
-          @click="handleBackToDevices"
-        >
-          <ArrowLeft :size="15" aria-hidden="true" />
-          <span>{{ t('deviceDetail.backToDevices') }}</span>
-        </FlButton>
+
+        <div class="device-detail-empty__modules">
+          <span class="device-detail-empty__chip">
+            <Terminal :size="13" aria-hidden="true" />
+            <span>{{ t('deviceDetail.empty.modules.terminal') }}</span>
+          </span>
+          <span class="device-detail-empty__chip">
+            <Workflow :size="13" aria-hidden="true" />
+            <span>{{ t('deviceDetail.empty.modules.tasks') }}</span>
+          </span>
+        </div>
       </section>
-
-      <template v-else-if="agent">
-        <FlCard padding="md" :elevated="false">
-          <div class="device-identity">
-            <div class="device-identity__header">
-              <span class="device-identity__title">
-                {{ t('deviceDetail.identityCardTitle') }}
-              </span>
-
-              <div class="device-identity__danger-actions">
-                <template v-if="confirmDelete">
-                  <FlButton
-                    variant="danger"
-                    size="sm"
-                    :loading="deleting"
-                    @click="handleConfirmDelete"
-                  >
-                    <span>{{ t('deviceDetail.confirmDelete') }}</span>
-                  </FlButton>
-                  <FlButton
-                    variant="ghost"
-                    size="sm"
-                    :disabled="deleting"
-                    @click="confirmDelete = false"
-                  >
-                    <span>{{ t('deviceDetail.cancelDelete') }}</span>
-                  </FlButton>
-                </template>
-                <FlButton
-                  v-else
-                  variant="ghost"
-                  size="sm"
-                  :disabled="deleting"
-                  @click="confirmDelete = true"
-                >
-                  <Trash2 :size="14" aria-hidden="true" />
-                  <span>{{ t('deviceDetail.deleteAction') }}</span>
-                </FlButton>
-              </div>
-            </div>
-
-            <div class="device-identity__grid">
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.hostnameLabel') }}
-                </span>
-                <span class="device-identity__meta-text">
-                  {{ hostnameText }}
-                </span>
-              </div>
-
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.platformLabel') }}
-                </span>
-                <span class="device-identity__meta-text">
-                  {{ platformText }}
-                </span>
-              </div>
-
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.versionLabel') }}
-                </span>
-                <span class="device-identity__meta-text">
-                  {{ versionText }}
-                </span>
-              </div>
-
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.lastActiveLabel') }}
-                </span>
-                <span
-                  class="device-identity__meta-text"
-                  :title="formattedLastActiveExact"
-                >
-                  {{ formattedLastActive }}
-                </span>
-              </div>
-
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.createdAtLabel') }}
-                </span>
-                <span class="device-identity__meta-text">
-                  {{ formattedCreatedAt }}
-                </span>
-              </div>
-
-              <div class="device-identity__field">
-                <span class="device-identity__label">
-                  {{ t('deviceDetail.updatedAtLabel') }}
-                </span>
-                <span class="device-identity__meta-text">
-                  {{ formattedUpdatedAt }}
-                </span>
-              </div>
-            </div>
-
-            <div class="device-identity__field">
-              <span class="device-identity__label">
-                {{ t('deviceDetail.tagsLabel') }}
-              </span>
-              <div v-if="tags.length > 0" class="device-identity__tags">
-                <FlBadge v-for="tag in tags" :key="tag" variant="outline">
-                  {{ tag }}
-                </FlBadge>
-              </div>
-              <span v-else class="device-identity__meta-text">
-                {{ t('deviceDetail.noTags') }}
-              </span>
-            </div>
-
-            <div class="device-identity__field">
-              <span class="device-identity__label">
-                {{ t('deviceDetail.agentIdLabel') }}
-              </span>
-              <div class="device-identity__value-row">
-                <code class="device-identity__value">{{ agent.id }}</code>
-                <FlButton variant="secondary" size="sm" @click="copyAgentId">
-                  <Check v-if="copied" :size="13" aria-hidden="true" />
-                  <Copy v-else :size="13" aria-hidden="true" />
-                  <span>
-                    {{
-                      copied
-                        ? t('deviceDetail.copied')
-                        : t('deviceDetail.copyAgentId')
-                    }}
-                  </span>
-                </FlButton>
-              </div>
-            </div>
-
-            <div v-if="agent.fingerprint" class="device-identity__field">
-              <span class="device-identity__label">
-                {{ t('deviceDetail.fingerprintLabel') }}
-              </span>
-              <div class="device-identity__value-box">
-                <code class="device-identity__value">{{
-                  agent.fingerprint
-                }}</code>
-              </div>
-            </div>
-          </div>
-        </FlCard>
-
-        <AgentSnapshotCard :snapshot="agent.snapshot" :now-ms="nowMs" />
-
-        <section class="device-detail-empty">
-          <div class="device-detail-empty__emblem" aria-hidden="true">
-            <Laptop :size="20" />
-          </div>
-          <h2 class="device-detail-empty__title">
-            {{ t('deviceDetail.empty.title') }}
-          </h2>
-          <p class="device-detail-empty__description">
-            {{ t('deviceDetail.empty.description') }}
-          </p>
-
-          <div class="device-detail-empty__modules">
-            <span class="device-detail-empty__chip">
-              <Terminal :size="13" aria-hidden="true" />
-              <span>{{ t('deviceDetail.empty.modules.terminal') }}</span>
-            </span>
-            <span class="device-detail-empty__chip">
-              <Workflow :size="13" aria-hidden="true" />
-              <span>{{ t('deviceDetail.empty.modules.tasks') }}</span>
-            </span>
-          </div>
-        </section>
-      </template>
-    </div>
-  </ConsoleLayout>
+    </template>
+  </div>
 </template>
 
 <style scoped>

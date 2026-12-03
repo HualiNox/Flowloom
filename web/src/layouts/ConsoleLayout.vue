@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * 控制台主工作台通用黑白极简外壳布局。
- * 提供左侧模块导航栏（含移动端抽屉适配）、顶部工具栏、实例连接摘要与主工作区画布。
+ * 控制台主工作台持久化黑白极简外壳布局。
+ * 作为控制台嵌套路由的父级布局常驻挂载：在页面切换时保持左侧导航栏、顶部工具栏与网格画布稳定不重绘，
+ * 仅在主舞台区按路由渲染对应子视图，并通过控制台上下文接收子页面投送的顶部操作与动态标题。
  */
 
 import {
@@ -14,45 +15,59 @@ import {
   Workflow,
   X,
 } from '@lucide/vue';
-import {computed, onMounted, onUnmounted, ref} from 'vue';
+import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
-import {useRouter} from 'vue-router';
+import {useRoute, useRouter} from 'vue-router';
 import FlButton from '@/components/base/FlButton.vue';
 import BrandMark from '@/components/common/BrandMark.vue';
 import ToolbarControls from '@/components/common/ToolbarControls.vue';
+import {useAuthSession} from '@/composables/useAuthSession';
+import {
+  provideConsoleShell,
+  type ConsoleNavKey,
+} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
 
-export type ConsoleNavKey =
-  'overview' | 'devices' | 'workflows' | 'skills' | 'settings';
+const {t} = useI18n();
+const route = useRoute();
+const router = useRouter();
+const {bootstrapStatus, signOut} = useAuthSession();
 
-interface ConsoleLayoutProps {
-  /** 顶部栏展示的当前页面标题。 */
-  title: string;
-  /** 当前激活的侧边栏导航项标识。 */
-  activeNav?: ConsoleNavKey;
-  /** 当前已连接 Core 的实例 ID。 */
-  instanceId?: string;
-  /** 当前实例配置的外网访问 URL（如有）。 */
-  instanceUrl?: string | null;
-  /** 是否处于退出登录提交中。 */
-  loggingOut?: boolean;
-}
+const mobileNavOpen = ref<boolean>(false);
+const loggingOut = ref<boolean>(false);
+const titleOverride = ref<string | null>(null);
+const topbarActionsRef = ref<HTMLElement | null>(null);
 
-const props = withDefaults(defineProps<ConsoleLayoutProps>(), {
-  activeNav: 'overview',
-  instanceId: undefined,
-  instanceUrl: null,
-  loggingOut: false,
+const activeNav = computed<ConsoleNavKey>(
+  () => route.meta.activeNav ?? 'overview',
+);
+
+const resolvedTitle = computed<string>(() => {
+  if (titleOverride.value) {
+    return titleOverride.value;
+  }
+  return route.meta.titleKey ? t(route.meta.titleKey) : '';
 });
 
-const emit = defineEmits<{
-  /** 用户点击侧边栏退出登录时派发。 */
-  logout: [];
-}>();
+function setPageTitle(title: string | null): void {
+  titleOverride.value = title;
+}
 
-const {t} = useI18n();
-const router = useRouter();
-const mobileNavOpen = ref<boolean>(false);
+provideConsoleShell({
+  topbarActionsTarget: topbarActionsRef,
+  loggingOut,
+  setPageTitle,
+});
+
+watch(
+  () => route.name,
+  (name) => {
+    closeMobileNav();
+    if (name !== ROUTE_NAMES.DEVICE_DETAIL) {
+      titleOverride.value = null;
+    }
+  },
+);
 
 const navItems = computed(() => [
   {
@@ -101,7 +116,26 @@ async function handleNavSelect(routeName: string | null): Promise<void> {
     return;
   }
   closeMobileNav();
+  if (route.name === routeName) {
+    return;
+  }
   await router.push({name: routeName});
+}
+
+/** 退出管理员会话并返回登录页。 */
+async function handleLogout(): Promise<void> {
+  if (loggingOut.value) {
+    return;
+  }
+
+  loggingOut.value = true;
+
+  try {
+    await signOut();
+  } finally {
+    loggingOut.value = false;
+    await router.replace({name: ROUTE_NAMES.LOGIN});
+  }
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -159,15 +193,13 @@ onUnmounted(() => {
               type="button"
               :disabled="!item.enabled"
               :aria-current="
-                item.enabled && props.activeNav === item.key
-                  ? 'page'
-                  : undefined
+                item.enabled && activeNav === item.key ? 'page' : undefined
               "
               :class="[
                 'console-layout__nav-item',
                 {
                   'console-layout__nav-item--active':
-                    item.enabled && props.activeNav === item.key,
+                    item.enabled && activeNav === item.key,
                   'console-layout__nav-item--disabled': !item.enabled,
                 },
               ]"
@@ -186,20 +218,26 @@ onUnmounted(() => {
       </nav>
 
       <div class="console-layout__sidebar-footer">
-        <div v-if="props.instanceId" class="console-layout__instance-box">
+        <div
+          v-if="bootstrapStatus?.instanceId"
+          class="console-layout__instance-box"
+        >
           <div class="console-layout__instance-status">
             <span class="console-layout__status-dot" aria-hidden="true" />
             <span>{{ t('session.authenticatedBadge') }}</span>
           </div>
-          <code class="console-layout__instance-id" :title="props.instanceId">
-            {{ props.instanceId }}
+          <code
+            class="console-layout__instance-id"
+            :title="bootstrapStatus.instanceId"
+          >
+            {{ bootstrapStatus.instanceId }}
           </code>
           <span
-            v-if="props.instanceUrl"
+            v-if="bootstrapStatus.instanceUrl"
             class="console-layout__instance-url"
-            :title="props.instanceUrl"
+            :title="bootstrapStatus.instanceUrl"
           >
-            {{ props.instanceUrl }}
+            {{ bootstrapStatus.instanceUrl }}
           </span>
         </div>
 
@@ -207,14 +245,12 @@ onUnmounted(() => {
           variant="ghost"
           size="sm"
           block
-          :loading="props.loggingOut"
-          @click="emit('logout')"
+          :loading="loggingOut"
+          @click="handleLogout"
         >
-          <LogOut v-if="!props.loggingOut" :size="14" aria-hidden="true" />
+          <LogOut v-if="!loggingOut" :size="14" aria-hidden="true" />
           <span>
-            {{
-              props.loggingOut ? t('session.loggingOut') : t('session.logout')
-            }}
+            {{ loggingOut ? t('session.loggingOut') : t('session.logout') }}
           </span>
         </FlButton>
       </div>
@@ -232,11 +268,11 @@ onUnmounted(() => {
           >
             <Menu :size="17" aria-hidden="true" />
           </FlButton>
-          <span class="console-layout__topbar-title">{{ props.title }}</span>
+          <span class="console-layout__topbar-title">{{ resolvedTitle }}</span>
         </div>
 
         <div class="console-layout__topbar-right">
-          <slot name="headerActions" />
+          <div ref="topbarActionsRef" class="console-layout__topbar-actions" />
           <ToolbarControls />
         </div>
       </header>
@@ -244,7 +280,11 @@ onUnmounted(() => {
       <main class="console-layout__main">
         <div class="console-layout__grid" aria-hidden="true" />
         <div class="console-layout__stage">
-          <slot />
+          <RouterView v-slot="{Component}">
+            <Transition name="fl-stage">
+              <component :is="Component" />
+            </Transition>
+          </RouterView>
         </div>
       </main>
     </div>
@@ -472,6 +512,16 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+.console-layout__topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fl-space-2);
+}
+
+.console-layout__topbar-actions:empty {
+  display: none;
+}
+
 .console-layout__main {
   position: relative;
   flex: 1 1 auto;
@@ -496,6 +546,18 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--fl-space-6);
+}
+
+/* 仅保留克制的入场微过渡，避免 leave 阶段留白导致闪白 */
+.fl-stage-enter-active {
+  transition:
+    opacity 140ms cubic-bezier(0.2, 0, 0, 1),
+    transform 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.fl-stage-enter-from {
+  opacity: 0.45;
+  transform: translateY(4px);
 }
 
 @media (max-width: 768px) {

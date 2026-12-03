@@ -12,6 +12,7 @@ import {
   type BootstrapStatusResponse,
 } from '@/api/bootstrap/types';
 import {ApiRequestError} from '@/api/common/httpClient';
+import {clearAgentsCache} from '@/composables/useAgentsCache';
 
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
 const sessionChecked = ref<boolean>(false);
@@ -113,6 +114,7 @@ export function useAuthSession() {
   function clearLocalSession(): void {
     bootstrapStatus.value = null;
     sessionChecked.value = true;
+    clearAgentsCache();
   }
 
   return {
