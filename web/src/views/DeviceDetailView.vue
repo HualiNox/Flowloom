@@ -9,7 +9,6 @@
 import {
   ArrowLeft,
   Check,
-  Copy,
   Laptop,
   LoaderCircle,
   RefreshCw,
@@ -48,6 +47,8 @@ import {
 const DEVICE_POLL_INTERVAL_MS = 10000;
 const CLOCK_TICK_INTERVAL_MS = 15000;
 
+type CopyableIdentityField = 'agentId' | 'fingerprint';
+
 const {t, locale} = useI18n();
 const route = useRoute();
 const router = useRouter();
@@ -62,7 +63,7 @@ const loadError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
 const confirmDelete = ref<boolean>(false);
 const deleting = ref<boolean>(false);
-const copied = ref<boolean>(false);
+const copiedField = ref<CopyableIdentityField | null>(null);
 const nowMs = ref<number>(Date.now());
 
 const agent = ref<AgentItem | null>(null);
@@ -316,20 +317,22 @@ function handleVisibilityChange(): void {
   }
 }
 
-async function copyAgentId(): Promise<void> {
-  const id = agent.value?.id ?? agentId.value;
-  if (!id || !navigator.clipboard?.writeText) {
+async function copyIdentityValue(
+  field: CopyableIdentityField,
+  value: string,
+): Promise<void> {
+  if (!value || !navigator.clipboard?.writeText) {
     return;
   }
 
   try {
-    await navigator.clipboard.writeText(id);
-    copied.value = true;
+    await navigator.clipboard.writeText(value);
+    copiedField.value = field;
     if (copyResetTimer !== null) {
       clearTimeout(copyResetTimer);
     }
     copyResetTimer = setTimeout(() => {
-      copied.value = false;
+      copiedField.value = null;
       copyResetTimer = null;
     }, 1800);
   } catch {
@@ -384,6 +387,7 @@ watch(
   agentId,
   (id) => {
     abortFetch();
+    copiedField.value = null;
     const cached = getCachedAgentDetail(id);
     if (cached) {
       agent.value = cached;
@@ -635,31 +639,52 @@ onUnmounted(() => {
             <span class="device-identity__label">
               {{ t('deviceDetail.agentIdLabel') }}
             </span>
-            <div class="device-identity__value-row">
+            <button
+              type="button"
+              class="device-identity__value-box device-identity__value-box--interactive"
+              :title="
+                copiedField === 'agentId'
+                  ? t('deviceDetail.copied')
+                  : t('deviceDetail.clickToCopy')
+              "
+              @click="copyIdentityValue('agentId', agent.id)"
+            >
               <code class="device-identity__value">{{ agent.id }}</code>
-              <FlButton variant="secondary" size="sm" @click="copyAgentId">
-                <Check v-if="copied" :size="13" aria-hidden="true" />
-                <Copy v-else :size="13" aria-hidden="true" />
-                <span>
-                  {{
-                    copied
-                      ? t('deviceDetail.copied')
-                      : t('deviceDetail.copyAgentId')
-                  }}
-                </span>
-              </FlButton>
-            </div>
+              <span
+                v-if="copiedField === 'agentId'"
+                class="device-identity__copy-feedback"
+              >
+                <Check :size="13" aria-hidden="true" />
+                <span>{{ t('deviceDetail.copied') }}</span>
+              </span>
+            </button>
           </div>
 
           <div v-if="agent.fingerprint" class="device-identity__field">
             <span class="device-identity__label">
               {{ t('deviceDetail.fingerprintLabel') }}
             </span>
-            <div class="device-identity__value-box">
+            <button
+              type="button"
+              class="device-identity__value-box device-identity__value-box--interactive"
+              :title="
+                copiedField === 'fingerprint'
+                  ? t('deviceDetail.copied')
+                  : t('deviceDetail.clickToCopy')
+              "
+              @click="copyIdentityValue('fingerprint', agent.fingerprint)"
+            >
               <code class="device-identity__value">{{
                 agent.fingerprint
               }}</code>
-            </div>
+              <span
+                v-if="copiedField === 'fingerprint'"
+                class="device-identity__copy-feedback"
+              >
+                <Check :size="13" aria-hidden="true" />
+                <span>{{ t('deviceDetail.copied') }}</span>
+              </span>
+            </button>
           </div>
         </div>
       </FlCard>
@@ -826,24 +851,34 @@ onUnmounted(() => {
   gap: var(--fl-space-2);
 }
 
-.device-identity__value-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--fl-space-2);
-  padding: 6px 6px 6px var(--fl-space-3);
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
-}
-
 .device-identity__value-box {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-3);
+  width: 100%;
   padding: 8px var(--fl-space-3);
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
+  text-align: left;
+}
+
+.device-identity__value-box--interactive {
+  cursor: pointer;
+  transition:
+    border-color var(--fl-transition-fast),
+    background-color var(--fl-transition-fast);
+}
+
+.device-identity__value-box--interactive:hover {
+  border-color: var(--fl-border-default);
+  background-color: var(--fl-bg-muted);
+}
+
+.device-identity__value-box--interactive:focus-visible {
+  outline: none;
+  box-shadow: var(--fl-focus-ring);
 }
 
 .device-identity__value {
@@ -851,6 +886,16 @@ onUnmounted(() => {
   color: var(--fl-fg-primary);
   word-break: break-all;
   min-width: 0;
+}
+
+.device-identity__copy-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fl-fg-secondary);
 }
 
 .device-identity__meta-text {

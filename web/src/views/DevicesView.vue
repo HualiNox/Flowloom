@@ -7,9 +7,7 @@
  */
 
 import {
-  Check,
   ChevronRight,
-  Copy,
   Laptop,
   LoaderCircle,
   Plus,
@@ -69,7 +67,6 @@ const checkingStatus = ref<boolean>(false);
 const loadingAgents = ref<boolean>(false);
 const deletingId = ref<string | null>(null);
 const confirmDeleteId = ref<string | null>(null);
-const copiedAgentId = ref<string | null>(null);
 const nowMs = ref<number>(Date.now());
 
 const createError = ref<string | null>(null);
@@ -88,7 +85,6 @@ let devicesPollTimer: ReturnType<typeof setInterval> | null = null;
 let onlineClockTimer: ReturnType<typeof setInterval> | null = null;
 let statusAbortController: AbortController | null = null;
 let listAbortController: AbortController | null = null;
-let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 let pollingAgents = false;
 
 function stopPolling(): void {
@@ -345,26 +341,6 @@ function handleDismissRegistration(): void {
   statusError.value = null;
 }
 
-async function copyAgentId(agentId: string): Promise<void> {
-  if (!navigator.clipboard?.writeText) {
-    return;
-  }
-
-  try {
-    await navigator.clipboard.writeText(agentId);
-    copiedAgentId.value = agentId;
-    if (copyResetTimer !== null) {
-      clearTimeout(copyResetTimer);
-    }
-    copyResetTimer = setTimeout(() => {
-      copiedAgentId.value = null;
-      copyResetTimer = null;
-    }, 1800);
-  } catch {
-    // 受限浏览器环境拒绝剪贴板写入时静默忽略
-  }
-}
-
 async function handleOpenDetail(agentId: string): Promise<void> {
   await router.push({
     name: ROUTE_NAMES.DEVICE_DETAIL,
@@ -438,10 +414,6 @@ onUnmounted(() => {
   if (onlineClockTimer !== null) {
     clearInterval(onlineClockTimer);
     onlineClockTimer = null;
-  }
-  if (copyResetTimer !== null) {
-    clearTimeout(copyResetTimer);
-    copyResetTimer = null;
   }
 });
 </script>
@@ -591,27 +563,6 @@ onUnmounted(() => {
           </div>
 
           <div class="devices-list__actions">
-            <FlButton
-              variant="ghost"
-              size="sm"
-              :disabled="Boolean(deletingId)"
-              @click="copyAgentId(agent.id)"
-            >
-              <Check
-                v-if="copiedAgentId === agent.id"
-                :size="13"
-                aria-hidden="true"
-              />
-              <Copy v-else :size="13" aria-hidden="true" />
-              <span>
-                {{
-                  copiedAgentId === agent.id
-                    ? t('devices.list.copied')
-                    : t('devices.list.copyId')
-                }}
-              </span>
-            </FlButton>
-
             <FlButton
               variant="secondary"
               size="sm"
