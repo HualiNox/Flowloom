@@ -18,30 +18,33 @@ use crate::identity::DeviceIdentity;
 use crate::register::{register_with_core, validate_token};
 
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
 struct DaemonState {
     home: PathBuf,
-    /// 串行化配置写入与首次密钥初始化，防止并发 `register` 请求发生写冲突。
+    /// 串行化配置与密钥文件的读写，保证注册与心跳读取到一致的磁盘快照。
     identity_lock: Mutex<()>,
-    http: reqwest::Client,
     /// 注册完成后触发一次即时心跳。
     heartbeat_notify: Notify,
 }
 
 impl DaemonState {
-    fn new(home: PathBuf) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_REQUEST_TIMEOUT)
-            .build()
-            .context("failed to initialize HTTP client")?;
-        Ok(Self {
+    fn new(home: PathBuf) -> Self {
+        Self {
             home,
             identity_lock: Mutex::new(()),
-            http,
             heartbeat_notify: Notify::new(),
-        })
+        }
     }
+}
+
+fn build_http_client() -> Result<reqwest::Client, RegistrationError> {
+    reqwest::Client::builder()
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        // 每次请求都新建客户端并禁用空闲连接池，确保代理环境、TLS 信任、DNS 解析与连接均不复用内存缓存。
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(RegistrationError::Http)
 }
 
 /// `flowloomd` 主启动入口：初始化日志、运行守护进程并映射退出码。
@@ -76,7 +79,7 @@ async fn start() -> anyhow::Result<()> {
 
 /// 运行守护进程监听循环与后台心跳任务，直到收到退出信号。
 pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<()> {
-    let state = Arc::new(DaemonState::new(home)?);
+    let state = Arc::new(DaemonState::new(home));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let heartbeat_handle = tokio::spawn(run_heartbeat_loop(Arc::clone(&state), shutdown_rx));
 
@@ -178,14 +181,9 @@ async fn execute_register(
         .map_err(|err| RegistrationError::TaskJoin(err.to_string()))??
     };
 
-    let agent_id = register_with_core(
-        &state.http,
-        &core_url,
-        token,
-        &outcome.identity,
-        &configured_tags,
-    )
-    .await?;
+    let http = build_http_client()?;
+    let agent_id =
+        register_with_core(&http, &core_url, token, &outcome.identity, &configured_tags).await?;
     tracing::info!(
         agent_id = %agent_id,
         core_url = %core_url,
@@ -224,13 +222,17 @@ async fn run_heartbeat_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Rec
 }
 
 async fn run_heartbeat_once(state: &DaemonState) {
-    let home = state.home.clone();
-    let loaded = tokio::task::spawn_blocking(move || -> Result<_, RegistrationError> {
-        let config = AgentConfig::load_or_default(&home)?;
-        let identity = DeviceIdentity::load_existing(&home)?;
-        Ok((config, identity))
-    })
-    .await;
+    // 每次心跳都从磁盘与当前系统环境重新读取权威状态，避免读取内存缓存导致信息不一致。
+    let loaded = {
+        let _guard = state.identity_lock.lock().await;
+        let home = state.home.clone();
+        tokio::task::spawn_blocking(move || -> Result<_, RegistrationError> {
+            let config = AgentConfig::load_or_default(&home)?;
+            let identity = DeviceIdentity::load_existing(&home)?;
+            Ok((config, identity))
+        })
+        .await
+    };
 
     let (config, identity) = match loaded {
         Ok(Ok((config, Some(identity)))) => (config, identity),
@@ -249,7 +251,15 @@ async fn run_heartbeat_once(state: &DaemonState) {
         return;
     };
 
-    match send_heartbeat_or_update(&state.http, core_url, &identity, &config.agent.tag).await {
+    let http = match build_http_client() {
+        Ok(client) => client,
+        Err(err) => {
+            tracing::warn!(error = %err, core_url = %core_url, "failed to initialize HTTP client for heartbeat");
+            return;
+        }
+    };
+
+    match send_heartbeat_or_update(&http, core_url, &identity, &config.agent.tag).await {
         Ok(HeartbeatOutcome::Alive) => {
             tracing::debug!(core_url = %core_url, "heartbeat acknowledged by Core");
         }
@@ -297,9 +307,16 @@ async fn wait_for_shutdown() {
 mod tests {
     use std::env;
     use std::fs;
+    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::register::tests::spawn_mock_core_server;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use tokio::net::TcpListener;
+
+    use crate::register::decode_fixed;
+    use crate::register::tests::{
+        encrypt_for_client, read_http_request, spawn_mock_core_server, write_http_response,
+    };
 
     use super::*;
 
@@ -329,6 +346,87 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
+    async fn spawn_mock_heartbeat_server(
+        reject_first_with_mismatch: bool,
+    ) -> (
+        String,
+        Arc<StdMutex<Vec<(String, serde_json::Value)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(StdMutex::new(Vec::new()));
+        let reqs_ref = Arc::clone(&requests);
+
+        let expected_calls = if reject_first_with_mismatch { 2 } else { 1 };
+        let handle = tokio::spawn(async move {
+            for idx in 0..expected_calls {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (method, path, headers, body) = read_http_request(&mut stream).await;
+
+                let agent_id = headers.get("x-agent-id").unwrap().clone();
+                let ed_pub_raw = decode_fixed::<32>(&agent_id, "X-Agent-Id").unwrap();
+                let client_x_pub_raw = decode_fixed::<32>(
+                    headers.get("x-ephemeral-pubkey").unwrap(),
+                    "X-Ephemeral-Pubkey",
+                )
+                .unwrap();
+                let sig_raw =
+                    decode_fixed::<64>(headers.get("x-signature").unwrap(), "X-Signature").unwrap();
+                let verifying = VerifyingKey::from_bytes(&ed_pub_raw).unwrap();
+                verifying
+                    .verify(&body, &Signature::from_bytes(&sig_raw))
+                    .unwrap();
+
+                let json_body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                reqs_ref
+                    .lock()
+                    .unwrap()
+                    .push((format!("{method} {path}"), json_body));
+
+                if reject_first_with_mismatch && idx == 0 {
+                    assert_eq!(method, "POST");
+                    assert_eq!(path, "/api/v1/agent/heartbeat");
+                    let err_body = serde_json::json!({
+                        "code": "FINGERPRINT_MISMATCH",
+                        "data": null,
+                    })
+                    .to_string();
+                    let (server_pub_b64, nonce_b64, encrypted) =
+                        encrypt_for_client(client_x_pub_raw, err_body.as_bytes(), [5u8; 12]);
+                    write_http_response(
+                        &mut stream,
+                        409,
+                        "application/octet-stream",
+                        &[("X-Server-Pubkey", server_pub_b64), ("X-Nonce", nonce_b64)],
+                        &encrypted,
+                    )
+                    .await;
+                } else {
+                    let ok_body = serde_json::json!({
+                        "code": "OK",
+                        "data": {
+                            "agentId": agent_id,
+                        }
+                    })
+                    .to_string();
+                    let (server_pub_b64, nonce_b64, encrypted) =
+                        encrypt_for_client(client_x_pub_raw, ok_body.as_bytes(), [6u8; 12]);
+                    write_http_response(
+                        &mut stream,
+                        200,
+                        "application/octet-stream",
+                        &[("X-Server-Pubkey", server_pub_b64), ("X-Nonce", nonce_b64)],
+                        &encrypted,
+                    )
+                    .await;
+                }
+            }
+        });
+
+        (format!("http://{addr}"), requests, handle)
+    }
+
     #[tokio::test]
     async fn register_command_saves_config_creates_keys_and_registers_with_core() {
         let base = temp_dir("ipc-reg");
@@ -343,7 +441,7 @@ mod tests {
         ));
 
         let mut listener = IpcListener::bind(&addr).await.unwrap();
-        let state = Arc::new(DaemonState::new(home.clone()).unwrap());
+        let state = Arc::new(DaemonState::new(home.clone()));
 
         let server = tokio::spawn(async move {
             for _ in 0..2 {
@@ -406,6 +504,52 @@ mod tests {
         assert!(!updated_config.contains("one-time-token-2"));
 
         server.await.unwrap();
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reads_authoritative_files_on_every_tick() {
+        let base = temp_dir("hb-authoritative");
+        let home = base.join("home");
+        let state = DaemonState::new(home.clone());
+
+        let (url1, reqs1, handle1) = spawn_mock_heartbeat_server(false).await;
+        DeviceIdentity::init_or_load(&home).unwrap();
+        AgentConfig::save_core_url(&home, &url1).unwrap();
+
+        run_heartbeat_once(&state).await;
+        handle1.await.unwrap();
+
+        {
+            let recorded1 = reqs1.lock().unwrap();
+            assert_eq!(recorded1.len(), 1);
+            assert_eq!(recorded1[0].0, "POST /api/v1/agent/heartbeat");
+            assert!(recorded1[0].1["fingerprint"].is_string());
+        }
+
+        // 不重启 DaemonState，直接修改磁盘上的 config.toml，下一次心跳应立即读取新地址与新标签。
+        let (url2, reqs2, handle2) = spawn_mock_heartbeat_server(true).await;
+        fs::write(
+            home.join("config.toml"),
+            format!("[core]\nurl = \" {url2}/ \"\n\n[agent]\ntag = [\"  canary  \"]\n"),
+        )
+        .unwrap();
+
+        run_heartbeat_once(&state).await;
+        handle2.await.unwrap();
+
+        {
+            let recorded2 = reqs2.lock().unwrap();
+            assert_eq!(recorded2.len(), 2);
+            assert_eq!(recorded2[0].0, "POST /api/v1/agent/heartbeat");
+            assert_eq!(recorded2[1].0, "PUT /api/v1/agent/metadata");
+            assert_eq!(recorded2[1].1["tag"], "canary");
+        }
+
+        // 删除 config.toml 后，下一次心跳不得依赖旧内存缓存继续发送请求。
+        fs::remove_file(home.join("config.toml")).unwrap();
+        run_heartbeat_once(&state).await;
+
         let _ = fs::remove_dir_all(&base);
     }
 }

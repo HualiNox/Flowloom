@@ -121,12 +121,18 @@ impl AgentConfig {
         home.join(CONFIG_FILE_NAME)
     }
 
-    /// 读取 `{home}/config.toml`；若文件尚不存在则返回默认空配置。
+    /// 读取 `{home}/config.toml` 并校验、规范化其中配置字段；若文件尚不存在则返回默认空配置。
     pub fn load_or_default(home: &Path) -> Result<Self, ConfigError> {
         let path = Self::file_path(home);
         match fs::read_to_string(&path) {
             Ok(content) => {
-                toml::from_str(&content).map_err(|source| ConfigError::ParseConfig { path, source })
+                let mut config: Self = toml::from_str(&content)
+                    .map_err(|source| ConfigError::ParseConfig { path, source })?;
+                if let Some(raw_url) = config.core.url.as_deref() {
+                    config.core.url = Some(normalize_core_url(raw_url)?);
+                }
+                config.agent.tag = normalize_tags(&config.agent.tag)?;
+                Ok(config)
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(ConfigError::Io(err)),
@@ -216,6 +222,33 @@ mod tests {
             Some("edge-mac,prod")
         );
         assert_eq!(format_tags_for_core(&[]).unwrap(), None);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn load_or_default_normalizes_and_validates_file_contents() {
+        let home = temp_home("load-normalize");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            "[core]\nurl = \" https://core.example.com/ \"\n\n[agent]\ntag = [\"  edge  \", \"gpu\"]\n",
+        )
+        .unwrap();
+
+        let loaded = AgentConfig::load_or_default(&home).unwrap();
+        assert_eq!(loaded.core.url.as_deref(), Some("https://core.example.com"));
+        assert_eq!(loaded.agent.tag, vec!["edge", "gpu"]);
+
+        fs::write(
+            home.join("config.toml"),
+            "[core]\nurl = \"ftp://core.example.com\"\n\n[agent]\ntag = []\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            AgentConfig::load_or_default(&home),
+            Err(ConfigError::InvalidCoreUrl { .. })
+        ));
 
         let _ = fs::remove_dir_all(&home);
     }

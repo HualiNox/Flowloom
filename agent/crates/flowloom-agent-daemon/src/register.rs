@@ -452,7 +452,7 @@ fn optional_header(resp: &reqwest::Response, name: &'static str) -> Option<Strin
         .filter(|text| !text.is_empty())
 }
 
-fn decode_fixed<const N: usize>(
+pub(crate) fn decode_fixed<const N: usize>(
     encoded: &str,
     header: &'static str,
 ) -> Result<[u8; N], RegistrationError> {
@@ -568,7 +568,7 @@ pub(crate) mod tests {
         pub handle: tokio::task::JoinHandle<()>,
     }
 
-    fn encrypt_for_client(
+    pub(crate) fn encrypt_for_client(
         client_x_pub_raw: [u8; 32],
         plaintext: &[u8],
         gcm_nonce: [u8; 12],
@@ -732,7 +732,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn read_http_request(
+    pub(crate) async fn read_http_request(
         stream: &mut tokio::net::TcpStream,
     ) -> (String, String, HashMap<String, String>, Vec<u8>) {
         let mut buf = Vec::new();
@@ -775,7 +775,7 @@ pub(crate) mod tests {
         (method, path, headers, body)
     }
 
-    async fn write_http_response(
+    pub(crate) async fn write_http_response(
         stream: &mut tokio::net::TcpStream,
         status: u16,
         content_type: &str,
