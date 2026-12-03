@@ -14,10 +14,12 @@ use sha2::Sha256;
 use x25519_dalek::PublicKey as X25519PublicKey;
 use zeroize::Zeroizing;
 
+use crate::config::format_tags_for_core;
 use crate::error::RegistrationError;
 use crate::identity::DeviceIdentity;
 
 const MAX_TOKEN_LENGTH: usize = 128;
+const MAX_HOSTNAME_LENGTH: usize = 255;
 const REQUEST_NONCE_BYTES: usize = 16;
 const GCM_NONCE_BYTES: usize = 12;
 const HKDF_INFO_PREFIX: &str = "flowloom-s2c-v1:";
@@ -37,8 +39,39 @@ struct CoreRegisterBody<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CoreConfirmBody<'a> {
     challenge: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hostname: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<&'a str>,
+    agent_version: &'a str,
+    os: &'a str,
+    arch: &'a str,
+}
+
+/// 注册确认阶段采集并上报给 Core 的设备不变量与元数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeviceMetadata {
+    hostname: Option<String>,
+    tag: Option<String>,
+    agent_version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+}
+
+impl DeviceMetadata {
+    fn collect(tags: &[String]) -> Result<Self, RegistrationError> {
+        let joined_tag = format_tags_for_core(tags)?;
+        Ok(Self {
+            hostname: current_hostname(),
+            tag: joined_tag,
+            agent_version: env!("CARGO_PKG_VERSION"),
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,8 +119,10 @@ pub async fn register_with_core(
     core_url: &str,
     token: &str,
     identity: &DeviceIdentity,
+    tags: &[String],
 ) -> Result<String, RegistrationError> {
     validate_token(token)?;
+    let metadata = DeviceMetadata::collect(tags)?;
 
     let register_endpoint = "/api/v1/agent/register";
     let confirm_endpoint = "/api/v1/agent/register/confirm";
@@ -156,6 +191,11 @@ pub async fn register_with_core(
     // 严格按原始 JSON 字节流签名后直接作为 HTTP body 发送，避免二次序列化改动字节。
     let raw_confirm_body = serde_json::to_vec(&CoreConfirmBody {
         challenge: &plaintext_challenge,
+        hostname: metadata.hostname.as_deref(),
+        tag: metadata.tag.as_deref(),
+        agent_version: metadata.agent_version,
+        os: metadata.os,
+        arch: metadata.arch,
     })?;
     let signature = identity.ed25519_signing_key().sign(&raw_confirm_body);
     let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
@@ -269,6 +309,56 @@ fn decrypt_challenge(
     String::from_utf8(plaintext).map_err(|_| RegistrationError::InvalidChallengeUtf8)
 }
 
+fn current_hostname() -> Option<String> {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn gethostname(name: *mut std::ffi::c_char, len: usize) -> std::ffi::c_int;
+        }
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` 是长度为 256 的可写缓冲区，指针在调用期间有效。
+        let rc = unsafe { gethostname(buf.as_mut_ptr().cast::<std::ffi::c_char>(), buf.len()) };
+        if rc == 0 {
+            let text = match std::ffi::CStr::from_bytes_until_nul(&buf) {
+                Ok(cstr) => cstr.to_string_lossy().into_owned(),
+                Err(_) => String::from_utf8_lossy(&buf).into_owned(),
+            };
+            if let Some(hostname) = sanitize_metadata_text(&text, MAX_HOSTNAME_LENGTH) {
+                return Some(hostname);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    if let Ok(name) = std::env::var("COMPUTERNAME")
+        && let Some(hostname) = sanitize_metadata_text(&name, MAX_HOSTNAME_LENGTH)
+    {
+        return Some(hostname);
+    }
+
+    if let Ok(name) = std::env::var("HOSTNAME")
+        && let Some(hostname) = sanitize_metadata_text(&name, MAX_HOSTNAME_LENGTH)
+    {
+        return Some(hostname);
+    }
+
+    None
+}
+
+fn sanitize_metadata_text(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 fn required_header(
     resp: &reqwest::Response,
     name: &'static str,
@@ -357,6 +447,7 @@ pub(crate) mod tests {
         pub base_url: String,
         pub received_token: Arc<Mutex<Option<String>>>,
         pub confirmed_agent_id: Arc<Mutex<Option<String>>>,
+        pub confirmed_metadata: Arc<Mutex<Option<serde_json::Value>>>,
         pub handle: tokio::task::JoinHandle<()>,
     }
 
@@ -367,9 +458,11 @@ pub(crate) mod tests {
         let expected_token = expected_token.to_string();
         let received_token = Arc::new(Mutex::new(None));
         let confirmed_agent_id = Arc::new(Mutex::new(None));
+        let confirmed_metadata = Arc::new(Mutex::new(None));
 
         let rec_tok = Arc::clone(&received_token);
         let conf_id = Arc::clone(&confirmed_agent_id);
+        let conf_meta = Arc::clone(&confirmed_metadata);
 
         let handle = tokio::spawn(async move {
             let mut pending: HashMap<String, (String, [u8; 32])> = HashMap::new();
@@ -466,6 +559,7 @@ pub(crate) mod tests {
                     assert_eq!(req_json["challenge"], expected_challenge);
 
                     *conf_id.lock().unwrap() = Some(agent_id.clone());
+                    *conf_meta.lock().unwrap() = Some(req_json);
 
                     let resp_body = serde_json::json!({
                         "code": "OK",
@@ -485,6 +579,7 @@ pub(crate) mod tests {
             base_url: format!("http://{addr}"),
             received_token,
             confirmed_agent_id,
+            confirmed_metadata,
             handle,
         }
     }
@@ -603,7 +698,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn registers_with_mock_core_server() {
+    async fn registers_with_mock_core_server_and_reports_metadata() {
         let home = temp_home("flow");
         let identity = DeviceIdentity::init_or_load(&home).unwrap().identity;
         let expected_agent_id = identity.ed25519_public_key_b64();
@@ -611,7 +706,8 @@ pub(crate) mod tests {
         let mock = spawn_mock_core_server("tok_abc_123").await;
         let http = reqwest::Client::new();
 
-        let agent_id = register_with_core(&http, &mock.base_url, "tok_abc_123", &identity)
+        let tags = vec!["  office-mac  ".to_string(), "prod".to_string()];
+        let agent_id = register_with_core(&http, &mock.base_url, "tok_abc_123", &identity, &tags)
             .await
             .unwrap();
         assert_eq!(agent_id, expected_agent_id);
@@ -623,6 +719,12 @@ pub(crate) mod tests {
             mock.confirmed_agent_id.lock().unwrap().as_deref(),
             Some(expected_agent_id.as_str())
         );
+
+        let meta = mock.confirmed_metadata.lock().unwrap().clone().unwrap();
+        assert_eq!(meta["tag"], "office-mac,prod");
+        assert_eq!(meta["agentVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(meta["os"], std::env::consts::OS);
+        assert_eq!(meta["arch"], std::env::consts::ARCH);
 
         mock.handle.await.unwrap();
         let _ = fs::remove_dir_all(&home);

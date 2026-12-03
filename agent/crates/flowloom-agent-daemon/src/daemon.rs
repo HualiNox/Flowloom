@@ -152,24 +152,31 @@ async fn execute_register(
     validate_token(token)?;
     let core_url = normalize_core_url(raw_url)?;
 
-    // 在持有锁期间先持久化 Core URL 到 {home}/config.toml，再初始化/加载本地密钥对，随后释放锁再执行网络请求。
-    let outcome = {
+    // 在持有锁期间先持久化 Core URL 到 {home}/config.toml 并初始化/加载本地密钥对，随后释放锁再执行网络请求。
+    let (outcome, configured_tags) = {
         let _guard = state.identity_lock.lock().await;
         let home = state.home.clone();
         let url_to_save = core_url.clone();
 
         tokio::task::spawn_blocking(move || -> Result<_, RegistrationError> {
-            let (_, config_path) = AgentConfig::save_core_url(&home, &url_to_save)?;
+            let (config, config_path) = AgentConfig::save_core_url(&home, &url_to_save)?;
             tracing::info!(path = %config_path.display(), core_url = %url_to_save, "saved Core URL to config.toml");
 
             let outcome = DeviceIdentity::init_or_load(&home)?;
-            Ok(outcome)
+            Ok((outcome, config.agent.tag))
         })
         .await
         .map_err(|err| RegistrationError::TaskJoin(err.to_string()))??
     };
 
-    let agent_id = register_with_core(&state.http, &core_url, token, &outcome.identity).await?;
+    let agent_id = register_with_core(
+        &state.http,
+        &core_url,
+        token,
+        &outcome.identity,
+        &configured_tags,
+    )
+    .await?;
     tracing::info!(
         agent_id = %agent_id,
         core_url = %core_url,
@@ -272,8 +279,6 @@ mod tests {
             }
         });
 
-        assert!(!home.join("keys").exists());
-
         assert!(!home.join("config.toml").exists());
         assert!(!home.join("keys").exists());
 
@@ -298,6 +303,7 @@ mod tests {
 
         let config_text = fs::read_to_string(home.join("config.toml")).unwrap();
         assert!(config_text.contains(&format!("url = \"{core_url_1}\"")));
+        assert!(config_text.contains("tag = []"));
         assert!(!config_text.contains("one-time-token-1"));
         assert!(home.join("keys/ed25519.key").is_file());
         assert!(home.join("keys/x25519.key").is_file());
@@ -322,6 +328,7 @@ mod tests {
 
         let updated_config = fs::read_to_string(home.join("config.toml")).unwrap();
         assert!(updated_config.contains(&format!("url = \"{}\"", mock2.base_url)));
+        assert!(updated_config.contains("tag = []"));
         assert!(!updated_config.contains("one-time-token-2"));
 
         server.await.unwrap();
