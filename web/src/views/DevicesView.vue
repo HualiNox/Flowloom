@@ -2,7 +2,7 @@
 /**
  * 设备节点与终端接入路由视图。
  * 对接 Flowloom Core `/api/v1/agent` 增删查与临时注册凭证轮询接口，
- * 支持查看/移除已注册设备节点（以主机名作为展示名称，展示平台、版本与在线状态并定时静默轮询刷新），
+ * 支持查看/移除已注册设备节点（以主机名作为展示名称，展示操作系统 Logo、平台、版本与在线状态并定时静默轮询刷新），
  * 并优先使用内存缓存实现零闪屏切回与后台静默刷新。
  */
 
@@ -35,6 +35,7 @@ import {
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
+import AgentOsIcon from '@/components/agent/AgentOsIcon.vue';
 import AgentRegistrationCard from '@/components/agent/AgentRegistrationCard.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
@@ -533,7 +534,7 @@ onUnmounted(() => {
         <li v-for="agent in agents" :key="agent.id" class="devices-list__item">
           <div class="devices-list__identity">
             <span class="devices-list__icon" aria-hidden="true">
-              <Laptop :size="16" />
+              <AgentOsIcon :os="agent.os" :size="17" />
             </span>
             <div class="devices-list__meta">
               <div class="devices-list__title-row">

@@ -10,9 +10,21 @@ export const AGENT_ONLINE_THRESHOLD_MS = 30_000;
 const OS_DISPLAY_NAMES: Record<string, string> = {
   macos: 'macOS',
   darwin: 'macOS',
+  ios: 'iOS',
   linux: 'Linux',
   windows: 'Windows',
   freebsd: 'FreeBSD',
+  openbsd: 'OpenBSD',
+  netbsd: 'NetBSD',
+  ubuntu: 'Ubuntu',
+  debian: 'Debian',
+  fedora: 'Fedora',
+  centos: 'CentOS',
+  redhat: 'Red Hat',
+  rhel: 'RHEL',
+  opensuse: 'openSUSE',
+  suse: 'SUSE',
+  android: 'Android',
 };
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;

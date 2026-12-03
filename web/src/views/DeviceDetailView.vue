@@ -2,7 +2,7 @@
 /**
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
- * 展示设备基本信息（主机名、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
+ * 展示设备基本信息（主机名、操作系统 Logo、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
  * 并结合内存缓存与定时静默轮询实现零闪屏切入与实时同步。
  */
 
@@ -26,6 +26,7 @@ import type {AgentItem} from '@/api/agent/types';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
+import AgentOsIcon from '@/components/agent/AgentOsIcon.vue';
 import AgentSnapshotCard from '@/components/agent/AgentSnapshotCard.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
@@ -450,11 +451,20 @@ onUnmounted(() => {
     </Teleport>
 
     <header class="device-detail-view__header">
-      <div class="device-detail-view__heading">
-        <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
-        <p class="device-detail-view__subtitle">
-          {{ t('deviceDetail.subtitle') }}
-        </p>
+      <div class="device-detail-view__identity">
+        <span
+          v-if="agent"
+          class="device-detail-view__os-icon"
+          aria-hidden="true"
+        >
+          <AgentOsIcon :os="agent.os" :size="19" />
+        </span>
+        <div class="device-detail-view__heading">
+          <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
+          <p class="device-detail-view__subtitle">
+            {{ t('deviceDetail.subtitle') }}
+          </p>
+        </div>
       </div>
 
       <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
@@ -567,8 +577,9 @@ onUnmounted(() => {
               <span class="device-identity__label">
                 {{ t('deviceDetail.platformLabel') }}
               </span>
-              <span class="device-identity__meta-text">
-                {{ platformText }}
+              <span class="device-identity__platform">
+                <AgentOsIcon :os="agent.os" :size="14" />
+                <span>{{ platformText }}</span>
               </span>
             </div>
 
@@ -702,10 +713,31 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
+.device-detail-view__identity {
+  display: flex;
+  align-items: center;
+  gap: var(--fl-space-3);
+  min-width: 0;
+}
+
+.device-detail-view__os-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--fl-radius-md);
+  border: 1px solid var(--fl-border-subtle);
+  background-color: var(--fl-bg-surface);
+  color: var(--fl-fg-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .device-detail-view__heading {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .device-detail-view__title {
@@ -840,6 +872,14 @@ onUnmounted(() => {
 }
 
 .device-identity__meta-text {
+  font-size: 13px;
+  color: var(--fl-fg-primary);
+}
+
+.device-identity__platform {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-size: 13px;
   color: var(--fl-fg-primary);
 }
