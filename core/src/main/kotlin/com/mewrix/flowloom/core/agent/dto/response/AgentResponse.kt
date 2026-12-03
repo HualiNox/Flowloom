@@ -15,6 +15,7 @@ import java.time.Instant
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
  * @property lastHeartbeatAt 最近一次成功上报心跳的时间
+ * @property snapshot 最近一次心跳携带的系统运行态快照
  */
 data class AgentResponse(
     val id: String,
@@ -26,5 +27,6 @@ data class AgentResponse(
     val fingerprint: String? = null,
     val createdAt: Instant? = null,
     val updatedAt: Instant? = null,
-    val lastHeartbeatAt: Instant? = null
+    val lastHeartbeatAt: Instant? = null,
+    val snapshot: AgentSnapshotResponse? = null
 )

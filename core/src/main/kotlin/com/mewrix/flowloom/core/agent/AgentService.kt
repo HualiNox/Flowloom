@@ -3,6 +3,7 @@ package com.mewrix.flowloom.core.agent
 import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
 import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
 import com.mewrix.flowloom.core.agent.dto.request.AgentHeartbeatRequest
+import com.mewrix.flowloom.core.agent.dto.request.AgentSnapshotRequest
 import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.UpdateAgentMetadataRequest
@@ -12,12 +13,15 @@ import com.mewrix.flowloom.core.agent.dto.response.AgentListResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentSnapshotResponse
 import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.agent.entity.Agent
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
+import com.mewrix.flowloom.core.agent.entity.AgentSnapshot
 import com.mewrix.flowloom.core.agent.mapper.AgentMapper
 import com.mewrix.flowloom.core.agent.mapper.AgentRegistrationMapper
+import com.mewrix.flowloom.core.agent.mapper.AgentSnapshotMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
@@ -42,6 +46,7 @@ import kotlin.math.abs
  *
  * @param agentMapper 已注册 Agent 表 Mapper
  * @param agentRegistrationMapper 注册 token 表 Mapper
+ * @param agentSnapshotMapper Agent 系统状态快照表 Mapper
  * @param instanceService 实例信息服务，用于读取当前实例对外访问 URL
  * @param agentProperties Agent 相关配置项
  * @param agentChallengeCrypto Agent 握手密钥协商、挑战加密与 Ed25519 验签组件
@@ -50,6 +55,7 @@ import kotlin.math.abs
 class AgentService(
     private val agentMapper: AgentMapper,
     private val agentRegistrationMapper: AgentRegistrationMapper,
+    private val agentSnapshotMapper: AgentSnapshotMapper,
     private val instanceService: InstanceService,
     private val agentProperties: AgentProperties,
     private val agentChallengeCrypto: AgentChallengeCrypto
@@ -248,12 +254,12 @@ class AgentService(
     }
 
     /**
-     * 处理已注册 Agent 上报的心跳请求：比对请求携带的设备指纹；
+     * 处理已注册 Agent 上报的心跳请求：校验系统状态快照与设备指纹；
      * 若指纹与服务端记录不一致，返回 [AgentErrorCode.FINGERPRINT_MISMATCH] 要求 Agent 更新设备信息；
-     * 一致则刷新 `last_heartbeat_at` 并返回心跳响应。
+     * 一致则刷新 `last_heartbeat_at` 并覆盖更新 `agent_snapshot` 快照表。
      *
      * @param agentId 经鉴权过滤器校验并规范化后的 Agent 唯一标识
-     * @param request 解析后的心跳请求体，包含设备当前计算的 `fingerprint`
+     * @param request 解析后的心跳请求体，包含设备当前计算的 `fingerprint` 与系统状态 `snapshot`
      * @return 成功返回 [AgentHeartbeatResponse]；指纹不一致返回 [AgentErrorCode.FINGERPRINT_MISMATCH]，其他校验失败返回对应业务错误码
      */
     @Transactional
@@ -264,6 +270,9 @@ class AgentService(
         val now = Instant.now()
         val normalizedFingerprint = normalizeFingerprint(request.fingerprint)
             ?: return Result.error(CommonErrorCode.BAD_REQUEST)
+        if (!isValidSnapshot(request.snapshot)) {
+            return Result.error(CommonErrorCode.BAD_REQUEST)
+        }
 
         val agent = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
@@ -280,6 +289,23 @@ class AgentService(
         if (agentMapper.updateLastHeartbeatAt(agentId, now) == 0) {
             return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
         }
+
+        agentSnapshotMapper.upsert(
+            AgentSnapshot(
+                agentId = agentId,
+                cpuUsagePercent = request.snapshot.cpuUsagePercent,
+                memoryTotalBytes = request.snapshot.memoryTotalBytes,
+                memoryUsedBytes = request.snapshot.memoryUsedBytes,
+                diskTotalBytes = request.snapshot.diskTotalBytes,
+                diskUsedBytes = request.snapshot.diskUsedBytes,
+                processCount = request.snapshot.processCount,
+                networkRxBytes = request.snapshot.networkRxBytes,
+                networkTxBytes = request.snapshot.networkTxBytes,
+                networkRxRateBps = request.snapshot.networkRxRateBps,
+                networkTxRateBps = request.snapshot.networkTxRateBps,
+                updatedAt = now
+            )
+        )
 
         return Result.success(AgentHeartbeatResponse(agentId = agentId, lastHeartbeatAt = now))
     }
@@ -331,7 +357,8 @@ class AgentService(
             return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
         }
 
-        return Result.success(updatedAgent.toResponse())
+        val snapshot = agentSnapshotMapper.findByAgentId(agentId)
+        return Result.success(updatedAgent.toResponse(snapshot))
     }
 
     /**
@@ -374,17 +401,19 @@ class AgentService(
     }
 
     /**
-     * 查询所有已注册的 Agent 列表，按注册时间倒序排列。
+     * 查询所有已注册的 Agent 列表，按注册时间倒序排列并附带最新系统状态快照。
      *
      * @return 包含已注册 Agent 列表的 [AgentListResponse]
      */
-    fun listAgents(): AgentListResponse =
-        AgentListResponse(
-            agents = agentMapper.findAll().map { it.toResponse() }
+    fun listAgents(): AgentListResponse {
+        val snapshotsByAgentId = agentSnapshotMapper.findAll().associateBy { it.agentId }
+        return AgentListResponse(
+            agents = agentMapper.findAll().map { it.toResponse(snapshotsByAgentId[it.id]) }
         )
+    }
 
     /**
-     * 按唯一标识查询单个已注册 Agent 详情。
+     * 按唯一标识查询单个已注册 Agent 详情（包含最新系统状态快照）。
      *
      * @param agentId Agent 唯一标识（Base64URL 编码的 32 字节 Ed25519 公钥）
      * @return 成功返回 [AgentResponse]；格式非法或不存在返回对应业务错误码
@@ -397,7 +426,8 @@ class AgentService(
         val agent = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
 
-        return Result.success(agent.toResponse())
+        val snapshot = agentSnapshotMapper.findByAgentId(agentId)
+        return Result.success(agent.toResponse(snapshot))
     }
 
     /**
@@ -502,6 +532,19 @@ class AgentService(
         return accepted
     }
 
+    private fun isValidSnapshot(snapshot: AgentSnapshotRequest): Boolean =
+        snapshot.cpuUsagePercent.isFinite() &&
+                snapshot.cpuUsagePercent in 0.0..100.0 &&
+                snapshot.memoryTotalBytes >= 0 &&
+                snapshot.memoryUsedBytes >= 0 &&
+                snapshot.diskTotalBytes >= 0 &&
+                snapshot.diskUsedBytes >= 0 &&
+                snapshot.processCount >= 0 &&
+                snapshot.networkRxBytes >= 0 &&
+                snapshot.networkTxBytes >= 0 &&
+                snapshot.networkRxRateBps >= 0 &&
+                snapshot.networkTxRateBps >= 0
+
     private fun isValidMetadataFields(
         hostname: String?,
         tag: String?,
@@ -542,7 +585,7 @@ class AgentService(
         return trimmed
     }
 
-    private fun Agent.toResponse(): AgentResponse =
+    private fun Agent.toResponse(snapshot: AgentSnapshot? = null): AgentResponse =
         AgentResponse(
             id = id,
             hostname = hostname,
@@ -553,7 +596,23 @@ class AgentService(
             fingerprint = fingerprint,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            lastHeartbeatAt = lastHeartbeatAt
+            lastHeartbeatAt = lastHeartbeatAt,
+            snapshot = snapshot?.toResponse()
+        )
+
+    private fun AgentSnapshot.toResponse(): AgentSnapshotResponse =
+        AgentSnapshotResponse(
+            cpuUsagePercent = cpuUsagePercent,
+            memoryTotalBytes = memoryTotalBytes,
+            memoryUsedBytes = memoryUsedBytes,
+            diskTotalBytes = diskTotalBytes,
+            diskUsedBytes = diskUsedBytes,
+            processCount = processCount,
+            networkRxBytes = networkRxBytes,
+            networkTxBytes = networkTxBytes,
+            networkRxRateBps = networkRxRateBps,
+            networkTxRateBps = networkTxRateBps,
+            updatedAt = updatedAt
         )
 
     /**
