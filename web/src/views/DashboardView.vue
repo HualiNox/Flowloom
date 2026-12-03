@@ -84,14 +84,9 @@ async function handleRefreshStatus(): Promise<void> {
     </Teleport>
 
     <header class="dashboard-view__header">
-      <div class="dashboard-view__heading">
-        <h1 class="dashboard-view__title">
-          {{ t('dashboard.overview.title') }}
-        </h1>
-        <p class="dashboard-view__subtitle">
-          {{ t('dashboard.overview.subtitle') }}
-        </p>
-      </div>
+      <h1 class="dashboard-view__title">
+        {{ t('dashboard.overview.title') }}
+      </h1>
 
       <FlBadge v-if="bootstrapStatus" variant="outline">
         <span class="dashboard-view__badge-dot" aria-hidden="true" />
@@ -174,16 +169,10 @@ async function handleRefreshStatus(): Promise<void> {
 
 .dashboard-view__header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-4);
   flex-wrap: wrap;
-}
-
-.dashboard-view__heading {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .dashboard-view__title {
@@ -191,11 +180,6 @@ async function handleRefreshStatus(): Promise<void> {
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--fl-fg-primary);
-}
-
-.dashboard-view__subtitle {
-  font-size: 13.5px;
-  color: var(--fl-fg-secondary);
 }
 
 .dashboard-view__badge-dot {

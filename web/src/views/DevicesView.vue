@@ -476,7 +476,6 @@ onUnmounted(() => {
 
     <header class="devices-view__header">
       <h1 class="devices-view__title">{{ t('devices.title') }}</h1>
-      <p class="devices-view__subtitle">{{ t('devices.subtitle') }}</p>
     </header>
 
     <Transition name="fl-fade-slide">
@@ -518,12 +517,7 @@ onUnmounted(() => {
     <FlCard v-if="agents.length > 0" padding="lg" :elevated="false">
       <template #header>
         <div class="devices-list__header">
-          <div class="devices-list__heading">
-            <h2 class="devices-list__title">{{ t('devices.list.title') }}</h2>
-            <p class="devices-list__subtitle">
-              {{ t('devices.list.subtitle') }}
-            </p>
-          </div>
+          <h2 class="devices-list__title">{{ t('devices.list.title') }}</h2>
           <FlBadge variant="outline">
             {{ t('devices.list.countLabel', {count: agents.length}) }}
           </FlBadge>
@@ -716,11 +710,6 @@ onUnmounted(() => {
   color: var(--fl-fg-primary);
 }
 
-.devices-view__subtitle {
-  font-size: 13.5px;
-  color: var(--fl-fg-secondary);
-}
-
 .devices-list-error {
   display: flex;
   align-items: center;
@@ -731,15 +720,9 @@ onUnmounted(() => {
 
 .devices-list__header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-4);
-}
-
-.devices-list__heading {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .devices-list__title {
@@ -747,11 +730,6 @@ onUnmounted(() => {
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--fl-fg-primary);
-}
-
-.devices-list__subtitle {
-  font-size: 13px;
-  color: var(--fl-fg-secondary);
 }
 
 .devices-list {

@@ -60,7 +60,6 @@ export const ZH_CN_MESSAGES = {
     },
     overview: {
       title: '控制台概览',
-      subtitle: '个人多设备自动化管理控制台',
       refreshError: '刷新状态失败，请检查服务是否正常运行。',
     },
     empty: {
@@ -78,7 +77,6 @@ export const ZH_CN_MESSAGES = {
   },
   devices: {
     title: '设备',
-    subtitle: '查看并管理已连接的设备，或生成配对命令添加新设备',
     refreshAction: '刷新',
     addAction: '添加设备',
     creating: '正在生成...',
@@ -93,7 +91,6 @@ export const ZH_CN_MESSAGES = {
     },
     list: {
       title: '已连接设备',
-      subtitle: '当前实例中已配对的设备列表',
       countLabel: '{count} 台',
       loading: '正在加载设备列表...',
       loadError: '加载设备列表失败，请稍后重试。',
@@ -149,7 +146,6 @@ export const ZH_CN_MESSAGES = {
   },
   deviceDetail: {
     title: '设备详情',
-    subtitle: '查看设备基本信息、运行状态并管理连接状态',
     backToDevices: '返回列表',
     refresh: '刷新',
     loading: '正在加载设备信息...',
@@ -183,7 +179,6 @@ export const ZH_CN_MESSAGES = {
     cancelDelete: '取消',
     snapshot: {
       title: '运行状态',
-      updatedPrefix: '采样于 {time}',
       empty: '暂无运行状态数据，等待设备上报。',
       cpuLabel: 'CPU 占用',
       memoryLabel: '内存',

@@ -68,7 +68,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     },
     overview: {
       title: 'Dashboard Overview',
-      subtitle: 'Personal multi-device automation console',
       refreshError:
         'Failed to refresh status. Check that the service is running.',
     },
@@ -88,8 +87,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
   },
   devices: {
     title: 'Devices',
-    subtitle:
-      'View and manage connected devices, or generate a pairing command to add a new one',
     refreshAction: 'Refresh',
     addAction: 'Add Device',
     creating: 'Generating...',
@@ -108,7 +105,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     },
     list: {
       title: 'Connected Devices',
-      subtitle: 'Devices paired with this instance',
       countLabel: '{count} total',
       loading: 'Loading devices...',
       loadError: 'Failed to load devices. Please try again.',
@@ -166,7 +162,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
   },
   deviceDetail: {
     title: 'Device Details',
-    subtitle: 'View device metadata, system status, and connection state',
     backToDevices: 'Back to Devices',
     refresh: 'Refresh',
     loading: 'Loading device details...',
@@ -201,7 +196,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     cancelDelete: 'Cancel',
     snapshot: {
       title: 'System Status',
-      updatedPrefix: 'Sampled {time}',
       empty: 'No system status reported yet. Waiting for device telemetry.',
       cpuLabel: 'CPU Usage',
       memoryLabel: 'Memory',

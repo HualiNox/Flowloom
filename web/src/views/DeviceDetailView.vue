@@ -459,12 +459,7 @@ onUnmounted(() => {
         >
           <AgentOsIcon :os="agent.os" :size="19" />
         </span>
-        <div class="device-detail-view__heading">
-          <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
-          <p class="device-detail-view__subtitle">
-            {{ t('deviceDetail.subtitle') }}
-          </p>
-        </div>
+        <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
       </div>
 
       <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
@@ -577,9 +572,8 @@ onUnmounted(() => {
               <span class="device-identity__label">
                 {{ t('deviceDetail.platformLabel') }}
               </span>
-              <span class="device-identity__platform">
-                <AgentOsIcon :os="agent.os" :size="14" />
-                <span>{{ platformText }}</span>
+              <span class="device-identity__meta-text">
+                {{ platformText }}
               </span>
             </div>
 
@@ -670,7 +664,7 @@ onUnmounted(() => {
         </div>
       </FlCard>
 
-      <AgentSnapshotCard :snapshot="agent.snapshot" :now-ms="nowMs" />
+      <AgentSnapshotCard :snapshot="agent.snapshot" />
 
       <section class="device-detail-empty">
         <div class="device-detail-empty__emblem" aria-hidden="true">
@@ -707,7 +701,7 @@ onUnmounted(() => {
 
 .device-detail-view__header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-4);
   flex-wrap: wrap;
@@ -733,23 +727,11 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.device-detail-view__heading {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
 .device-detail-view__title {
   font-size: 22px;
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--fl-fg-primary);
-}
-
-.device-detail-view__subtitle {
-  font-size: 13.5px;
-  color: var(--fl-fg-secondary);
 }
 
 .device-detail-view__badge-dot {
@@ -872,14 +854,6 @@ onUnmounted(() => {
 }
 
 .device-identity__meta-text {
-  font-size: 13px;
-  color: var(--fl-fg-primary);
-}
-
-.device-identity__platform {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   font-size: 13px;
   color: var(--fl-fg-primary);
 }
