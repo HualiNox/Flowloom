@@ -15,6 +15,8 @@ const OS_DISPLAY_NAMES: Record<string, string> = {
   freebsd: 'FreeBSD',
 };
 
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
+
 export interface FuzzyRelativeTimeLabels {
   readonly noActivity: string;
   readonly unknownTime: string;
@@ -142,4 +144,61 @@ export function formatAgentVersion(
     return null;
   }
   return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
+}
+
+/** 将字节数格式化为易读容量字符串（采用 1024 进制，如 `16.0 GB`）。 */
+export function formatByteSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
+    return '0 B';
+  }
+  const safeBytes = Math.max(0, bytes);
+  if (safeBytes < 1024) {
+    return `${Math.round(safeBytes)} B`;
+  }
+
+  let value = safeBytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+
+  const formatted = value >= 100 ? value.toFixed(0) : value.toFixed(1);
+  return `${formatted} ${BYTE_UNITS[unitIndex]}`;
+}
+
+/** 将每秒字节数格式化为网络速率字符串（如 `1.4 MB/s`）。 */
+export function formatByteRate(
+  bytesPerSecond: number | null | undefined,
+): string {
+  return `${formatByteSize(bytesPerSecond)}/s`;
+}
+
+/** 计算已用占总量的百分比（限制在 0~100 之间）。 */
+export function calculateUsagePercent(
+  used: number | null | undefined,
+  total: number | null | undefined,
+): number {
+  if (
+    used === null ||
+    used === undefined ||
+    total === null ||
+    total === undefined ||
+    !Number.isFinite(used) ||
+    !Number.isFinite(total) ||
+    total <= 0
+  ) {
+    return 0;
+  }
+  const ratio = (Math.max(0, used) / total) * 100;
+  return Math.min(100, Math.max(0, ratio));
+}
+
+/** 格式化百分比数值（如 `24.5%`）。 */
+export function formatPercent(percent: number | null | undefined): string {
+  if (percent === null || percent === undefined || !Number.isFinite(percent)) {
+    return '0.0%';
+  }
+  const clamped = Math.min(100, Math.max(0, percent));
+  return `${clamped.toFixed(1)}%`;
 }

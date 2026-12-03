@@ -2,14 +2,14 @@
 /**
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
- * 展示设备主机名、在线状态、平台与版本、标签、最近活跃与时间记录并支持定时静默轮询刷新与安全移除设备。
+ * 展示设备基本信息（主机名、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
+ * 并支持定时静默轮询刷新与安全移除设备。
  */
 
 import {
   ArrowLeft,
   Check,
   Copy,
-  Cpu,
   Laptop,
   LoaderCircle,
   RefreshCw,
@@ -26,6 +26,7 @@ import type {AgentItem} from '@/api/agent/types';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
+import AgentSnapshotCard from '@/components/agent/AgentSnapshotCard.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
@@ -642,8 +643,21 @@ onUnmounted(() => {
                 </FlButton>
               </div>
             </div>
+
+            <div v-if="agent.fingerprint" class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.fingerprintLabel') }}
+              </span>
+              <div class="device-identity__value-box">
+                <code class="device-identity__value">{{
+                  agent.fingerprint
+                }}</code>
+              </div>
+            </div>
           </div>
         </FlCard>
+
+        <AgentSnapshotCard :snapshot="agent.snapshot" :now-ms="nowMs" />
 
         <section class="device-detail-empty">
           <div class="device-detail-empty__emblem" aria-hidden="true">
@@ -657,10 +671,6 @@ onUnmounted(() => {
           </p>
 
           <div class="device-detail-empty__modules">
-            <span class="device-detail-empty__chip">
-              <Cpu :size="13" aria-hidden="true" />
-              <span>{{ t('deviceDetail.empty.modules.telemetry') }}</span>
-            </span>
             <span class="device-detail-empty__chip">
               <Terminal :size="13" aria-hidden="true" />
               <span>{{ t('deviceDetail.empty.modules.terminal') }}</span>
@@ -812,6 +822,15 @@ onUnmounted(() => {
   background-color: var(--fl-bg-subtle);
 }
 
+.device-identity__value-box {
+  display: flex;
+  align-items: center;
+  padding: 8px var(--fl-space-3);
+  border-radius: var(--fl-radius-md);
+  border: 1px solid var(--fl-border-subtle);
+  background-color: var(--fl-bg-subtle);
+}
+
 .device-identity__value {
   font-size: 12.5px;
   color: var(--fl-fg-primary);
@@ -825,8 +844,8 @@ onUnmounted(() => {
 }
 
 .device-detail-empty {
-  min-height: 320px;
-  padding: var(--fl-space-10) var(--fl-space-6);
+  min-height: 280px;
+  padding: var(--fl-space-8) var(--fl-space-6);
   border-radius: var(--fl-radius-lg);
   border: 1px dashed var(--fl-border-default);
   background-color: var(--fl-bg-surface);
