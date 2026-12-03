@@ -13,21 +13,22 @@ import org.apache.ibatis.annotations.Select
 @Mapper
 interface AgentMapper {
     /**
-     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册，则使用最新上报的设备字段覆盖更新并保留首次注册时间。
+     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册，则使用最新上报的设备字段与指纹覆盖更新并保留首次注册时间则使用最新上报的设备字段与指纹覆盖更新并保留首次注册时间。
      *
      * @param agent Agent 实体
      * @return 受影响的行数
      */
     @Insert(
         """
-        INSERT INTO agent (id, hostname, tag, agent_version, os, arch, created_at, updated_at)
-        VALUES (#{id}, #{hostname}, #{tag}, #{agentVersion}, #{os}, #{arch}, #{createdAt}, #{updatedAt})
+        INSERT INTO agent (id, hostname, tag, agent_version, os, arch, fingerprint, created_at, updated_at)
+        VALUES (#{id}, #{hostname}, #{tag}, #{agentVersion}, #{os}, #{arch}, #{fingerprint}, #{createdAt}, #{updatedAt})
         ON CONFLICT (id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             tag = EXCLUDED.tag,
             agent_version = EXCLUDED.agent_version,
             os = EXCLUDED.os,
             arch = EXCLUDED.arch,
+            fingerprint = EXCLUDED.fingerprint,
             updated_at = EXCLUDED.updated_at
         """
     )
@@ -46,6 +47,7 @@ interface AgentMapper {
                agent_version AS agentVersion,
                os,
                arch,
+               fingerprint,
                created_at AS createdAt,
                updated_at AS updatedAt
         FROM agent
@@ -68,6 +70,7 @@ interface AgentMapper {
                agent_version AS agentVersion,
                os,
                arch,
+               fingerprint,
                created_at AS createdAt,
                updated_at AS updatedAt
         FROM agent

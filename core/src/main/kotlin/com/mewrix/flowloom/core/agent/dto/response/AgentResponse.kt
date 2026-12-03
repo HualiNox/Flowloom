@@ -11,6 +11,7 @@ import java.time.Instant
  * @property agentVersion Agent 软件版本号
  * @property os 操作系统标识
  * @property arch CPU 架构标识
+ * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
  */
@@ -21,6 +22,7 @@ data class AgentResponse(
     val agentVersion: String? = null,
     val os: String? = null,
     val arch: String? = null,
+    val fingerprint: String? = null,
     val createdAt: Instant? = null,
     val updatedAt: Instant? = null
 )

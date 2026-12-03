@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
@@ -174,7 +175,7 @@ class AgentService(
     /**
      * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名、
      * 解密后的明文挑战串以及设备元数据字段，核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id`
-     * 供前端轮询消费），同时持久化或覆盖更新 Agent 身份及设备不变量字段。
+     * 供前端轮询消费），同时计算设备组合指纹并持久化或覆盖更新 Agent 记录。
      *
      * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
@@ -225,6 +226,19 @@ class AgentService(
             return Result.error(CommonErrorCode.BAD_REQUEST)
         }
 
+        val hostname = normalizeOptionalMetadata(request.hostname)
+        val tag = normalizeOptionalMetadata(request.tag)
+        val agentVersion = normalizeOptionalMetadata(request.agentVersion)
+        val os = normalizeOptionalMetadata(request.os)
+        val arch = normalizeOptionalMetadata(request.arch)
+        val fingerprint = computeDeviceFingerprint(
+            hostname = hostname,
+            tag = tag,
+            agentVersion = agentVersion,
+            os = os,
+            arch = arch
+        )
+
         val updated = agentRegistrationMapper.markAsUsedAndClearChallenge(
             tokenHash = pending.tokenHash,
             agentId = agentId,
@@ -238,11 +252,12 @@ class AgentService(
         agentMapper.upsert(
             Agent(
                 id = agentId,
-                hostname = normalizeOptionalMetadata(request.hostname),
-                tag = normalizeOptionalMetadata(request.tag),
-                agentVersion = normalizeOptionalMetadata(request.agentVersion),
-                os = normalizeOptionalMetadata(request.os),
-                arch = normalizeOptionalMetadata(request.arch),
+                hostname = hostname,
+                tag = tag,
+                agentVersion = agentVersion,
+                os = os,
+                arch = arch,
+                fingerprint = fingerprint,
                 createdAt = now,
                 updatedAt = now
             )
@@ -349,6 +364,44 @@ class AgentService(
         }
     }
 
+    /**
+     * 基于设备组合信息（`hostname`、`tag`、`agentVersion`、`os`、`arch`）计算规范化 SHA-256 指纹。
+     * 字段按固定顺序编码：`fieldName || 0x00 || (0x00 | 0x01 || u32be(len) || utf8(value))`。
+     */
+    fun computeDeviceFingerprint(
+        hostname: String?,
+        tag: String?,
+        agentVersion: String?,
+        os: String?,
+        arch: String?
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val fields = listOf(
+            "hostname" to hostname,
+            "tag" to tag,
+            "agentVersion" to agentVersion,
+            "os" to os,
+            "arch" to arch
+        )
+        for ((name, value) in fields) {
+            digest.update(name.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+            if (value == null) {
+                digest.update(0)
+            } else {
+                val valueBytes = value.toByteArray(Charsets.UTF_8)
+                digest.update(1)
+                digest.update(
+                    ByteBuffer.allocate(Int.SIZE_BYTES)
+                        .putInt(valueBytes.size)
+                        .array()
+                )
+                digest.update(valueBytes)
+            }
+        }
+        return EncodingSupport.encodeHex(digest.digest())
+    }
+
     private fun parseValidTimestamp(timestampHeader: String?, now: Instant): Instant? {
         val epochSeconds = timestampHeader?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull() ?: return null
         val skewSeconds = agentProperties.registerTimestampSkew.seconds
@@ -408,6 +461,7 @@ class AgentService(
             agentVersion = agentVersion,
             os = os,
             arch = arch,
+            fingerprint = fingerprint,
             createdAt = createdAt,
             updatedAt = updatedAt
         )

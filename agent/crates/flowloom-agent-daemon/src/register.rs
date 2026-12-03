@@ -10,7 +10,7 @@ use rand::RngCore;
 use rand::rngs::OsRng;
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use x25519_dalek::PublicKey as X25519PublicKey;
 use zeroize::Zeroizing;
 
@@ -53,16 +53,16 @@ struct CoreConfirmBody<'a> {
 
 /// 注册确认阶段采集并上报给 Core 的设备不变量与元数据。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DeviceMetadata {
-    hostname: Option<String>,
-    tag: Option<String>,
-    agent_version: &'static str,
-    os: &'static str,
-    arch: &'static str,
+pub(crate) struct DeviceMetadata {
+    pub(crate) hostname: Option<String>,
+    pub(crate) tag: Option<String>,
+    pub(crate) agent_version: &'static str,
+    pub(crate) os: &'static str,
+    pub(crate) arch: &'static str,
 }
 
 impl DeviceMetadata {
-    fn collect(tags: &[String]) -> Result<Self, RegistrationError> {
+    pub(crate) fn collect(tags: &[String]) -> Result<Self, RegistrationError> {
         let joined_tag = format_tags_for_core(tags)?;
         Ok(Self {
             hostname: current_hostname(),
@@ -71,6 +71,42 @@ impl DeviceMetadata {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
         })
+    }
+
+    /// 基于设备组合信息（`hostname`、`tag`、`agentVersion`、`os`、`arch`）计算规范化 SHA-256 设备指纹，供后续心跳比对使用。
+    #[allow(dead_code)]
+    pub(crate) fn fingerprint(&self) -> String {
+        let mut hasher = Sha256::new();
+        let fields: [(&str, Option<&str>); 5] = [
+            ("hostname", self.hostname.as_deref()),
+            ("tag", self.tag.as_deref()),
+            ("agentVersion", Some(self.agent_version)),
+            ("os", Some(self.os)),
+            ("arch", Some(self.arch)),
+        ];
+        for (name, value) in fields {
+            hasher.update(name.as_bytes());
+            hasher.update([0u8]);
+            match value {
+                None => {
+                    hasher.update([0u8]);
+                }
+                Some(text) => {
+                    let bytes = text.as_bytes();
+                    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+                    hasher.update([1u8]);
+                    hasher.update(len.to_be_bytes());
+                    hasher.update(bytes);
+                }
+            }
+        }
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
     }
 }
 

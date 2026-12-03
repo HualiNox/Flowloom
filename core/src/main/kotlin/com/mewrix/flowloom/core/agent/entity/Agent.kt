@@ -11,6 +11,7 @@ import java.time.Instant
  * @property agentVersion Agent 软件版本号
  * @property os 操作系统标识（如 `linux`、`macos`、`windows`）
  * @property arch CPU 架构标识（如 `x86_64`、`aarch64`）
+ * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
  */
@@ -21,6 +22,7 @@ data class Agent(
     var agentVersion: String? = null,
     var os: String? = null,
     var arch: String? = null,
+    var fingerprint: String? = null,
     var createdAt: Instant? = null,
     var updatedAt: Instant? = null
 )
