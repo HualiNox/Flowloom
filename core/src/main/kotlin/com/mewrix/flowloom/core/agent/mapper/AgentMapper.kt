@@ -13,19 +13,25 @@ import org.apache.ibatis.annotations.Select
 @Mapper
 interface AgentMapper {
     /**
-     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册则幂等忽略。
+     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册，则使用最新上报的设备字段覆盖更新并保留首次注册时间。
      *
      * @param agent Agent 实体
      * @return 受影响的行数
      */
     @Insert(
         """
-        INSERT INTO agent (id, created_at)
-        VALUES (#{id}, #{createdAt})
-        ON CONFLICT (id) DO NOTHING
+        INSERT INTO agent (id, hostname, tag, agent_version, os, arch, created_at, updated_at)
+        VALUES (#{id}, #{hostname}, #{tag}, #{agentVersion}, #{os}, #{arch}, #{createdAt}, #{updatedAt})
+        ON CONFLICT (id) DO UPDATE SET
+            hostname = EXCLUDED.hostname,
+            tag = EXCLUDED.tag,
+            agent_version = EXCLUDED.agent_version,
+            os = EXCLUDED.os,
+            arch = EXCLUDED.arch,
+            updated_at = EXCLUDED.updated_at
         """
     )
-    fun insertIfAbsent(agent: Agent): Int
+    fun upsert(agent: Agent): Int
 
     /**
      * 查询所有已注册的 Agent 记录，按注册时间倒序排列。
@@ -34,7 +40,14 @@ interface AgentMapper {
      */
     @Select(
         """
-        SELECT id, created_at AS createdAt
+        SELECT id,
+               hostname,
+               tag,
+               agent_version AS agentVersion,
+               os,
+               arch,
+               created_at AS createdAt,
+               updated_at AS updatedAt
         FROM agent
         ORDER BY created_at DESC, id ASC
         """
@@ -49,7 +62,14 @@ interface AgentMapper {
      */
     @Select(
         """
-        SELECT id, created_at AS createdAt
+        SELECT id,
+               hostname,
+               tag,
+               agent_version AS agentVersion,
+               os,
+               arch,
+               created_at AS createdAt,
+               updated_at AS updatedAt
         FROM agent
         WHERE id = #{id}
         """

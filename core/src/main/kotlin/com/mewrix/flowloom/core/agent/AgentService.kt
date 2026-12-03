@@ -19,6 +19,7 @@ import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
+import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -56,6 +57,11 @@ class AgentService(
         private const val MAX_AGENT_ID_LENGTH = 64
         private const val MIN_REQUEST_NONCE_BYTES = 8
         private const val MAX_REQUEST_NONCE_BYTES = 64
+        private const val MAX_HOSTNAME_LENGTH = 255
+        private const val MAX_TAG_LENGTH = 128
+        private const val MAX_AGENT_VERSION_LENGTH = 64
+        private const val MAX_OS_LENGTH = 64
+        private const val MAX_ARCH_LENGTH = 64
     }
 
     private val log = LoggerFactory.getLogger(AgentService::class.java)
@@ -166,14 +172,15 @@ class AgentService(
     }
 
     /**
-     * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名与解密后的明文挑战串，
-     * 核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id` 供前端轮询消费）并持久化 Agent 身份。
+     * 校验 `/register/confirm` 提交的请求时间戳、Agent 身份公钥（`X-Agent-Id`）、原始请求体 Ed25519 签名、
+     * 解密后的明文挑战串以及设备元数据字段，核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id`
+     * 供前端轮询消费），同时持久化或覆盖更新 Agent 身份及设备不变量字段。
      *
      * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
      * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
      * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
      * @param rawBody 客户端提交的原始 HTTP 请求体字节流，用于 Ed25519 验签
-     * @param request 解析后的请求体，包含解密后的 `challenge`
+     * @param request 解析后的请求体，包含解密后的 `challenge` 及设备元数据字段
      * @return 成功返回包含 `agentId` 的 [ConfirmAgentResponse]；校验失败返回对应业务错误码
      */
     @Transactional
@@ -214,6 +221,10 @@ class AgentService(
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
+        if (!isValidConfirmMetadata(request)) {
+            return Result.error(CommonErrorCode.BAD_REQUEST)
+        }
+
         val updated = agentRegistrationMapper.markAsUsedAndClearChallenge(
             tokenHash = pending.tokenHash,
             agentId = agentId,
@@ -224,7 +235,18 @@ class AgentService(
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
-        agentMapper.insertIfAbsent(Agent(id = agentId, createdAt = now))
+        agentMapper.upsert(
+            Agent(
+                id = agentId,
+                hostname = normalizeOptionalMetadata(request.hostname),
+                tag = normalizeOptionalMetadata(request.tag),
+                agentVersion = normalizeOptionalMetadata(request.agentVersion),
+                os = normalizeOptionalMetadata(request.os),
+                arch = normalizeOptionalMetadata(request.arch),
+                createdAt = now,
+                updatedAt = now
+            )
+        )
         return Result.success(ConfirmAgentResponse(agentId = agentId))
     }
 
@@ -274,7 +296,7 @@ class AgentService(
      */
     fun listAgents(): AgentListResponse =
         AgentListResponse(
-            agents = agentMapper.findAll().map { AgentResponse(id = it.id, createdAt = it.createdAt) }
+            agents = agentMapper.findAll().map { it.toResponse() }
         )
 
     /**
@@ -291,7 +313,7 @@ class AgentService(
         val agent = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
 
-        return Result.success(AgentResponse(id = agent.id, createdAt = agent.createdAt))
+        return Result.success(agent.toResponse())
     }
 
     /**
@@ -357,6 +379,38 @@ class AgentService(
         }
         return accepted
     }
+
+    private fun isValidConfirmMetadata(request: ConfirmAgentRequest): Boolean =
+        isValidOptionalMetadata(request.hostname, MAX_HOSTNAME_LENGTH) &&
+                isValidOptionalMetadata(request.tag, MAX_TAG_LENGTH) &&
+                isValidOptionalMetadata(request.agentVersion, MAX_AGENT_VERSION_LENGTH) &&
+                isValidOptionalMetadata(request.os, MAX_OS_LENGTH) &&
+                isValidOptionalMetadata(request.arch, MAX_ARCH_LENGTH)
+
+    private fun isValidOptionalMetadata(value: String?, maxLength: Int): Boolean {
+        if (value == null) {
+            return true
+        }
+        if (value.any { it.isISOControl() }) {
+            return false
+        }
+        return value.trim().length <= maxLength
+    }
+
+    private fun normalizeOptionalMetadata(value: String?): String? =
+        value?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun Agent.toResponse(): AgentResponse =
+        AgentResponse(
+            id = id,
+            hostname = hostname,
+            tag = tag,
+            agentVersion = agentVersion,
+            os = os,
+            arch = arch,
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
 
     /**
      * 校验 token 基本格式，避免明显非法参数触发无效数据库查询。
