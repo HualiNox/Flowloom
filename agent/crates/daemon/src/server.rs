@@ -17,6 +17,7 @@ use crate::api::{
 };
 use crate::cli::{Args, CliError};
 use crate::config::{AgentConfig, ConfigError, normalize_core_url};
+use crate::device::SystemMonitor;
 use crate::identity::{DeviceIdentity, IdentityError};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -40,6 +41,8 @@ struct DaemonState {
     home: PathBuf,
     /// 串行化配置与密钥文件的读写，保证注册与心跳读取到一致的磁盘快照。
     identity_lock: Mutex<()>,
+    /// 复用的系统资源监控器，按心跳周期采集 CPU、内存、存储、进程数与网络流量快照。
+    system_monitor: std::sync::Arc<std::sync::Mutex<SystemMonitor>>,
     /// 注册完成后触发一次即时心跳。
     heartbeat_notify: Notify,
 }
@@ -49,6 +52,7 @@ impl DaemonState {
         Self {
             home,
             identity_lock: Mutex::new(()),
+            system_monitor: std::sync::Arc::new(std::sync::Mutex::new(SystemMonitor::new())),
             heartbeat_notify: Notify::new(),
         }
     }
@@ -284,17 +288,26 @@ async fn run_heartbeat_once(state: &DaemonState) {
     let loaded = {
         let _guard = state.identity_lock.lock().await;
         let home = state.home.clone();
+        let monitor = std::sync::Arc::clone(&state.system_monitor);
         tokio::task::spawn_blocking(move || -> Result<_, DaemonError> {
             let config = AgentConfig::load_or_default(&home)?;
             let identity = DeviceIdentity::load_existing(&home)?;
-            Ok((config, identity))
+            let snapshot = if identity.is_some() && config.core.url.is_some() {
+                let mut guard = monitor
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                Some(guard.collect())
+            } else {
+                None
+            };
+            Ok((config, identity, snapshot))
         })
         .await
     };
 
-    let (config, identity) = match loaded {
-        Ok(Ok((config, Some(identity)))) => (config, identity),
-        Ok(Ok((_, None))) => return,
+    let (config, identity, snapshot) = match loaded {
+        Ok(Ok((config, Some(identity), Some(snapshot)))) => (config, identity, snapshot),
+        Ok(Ok((_, None, _)) | Ok((_, _, None))) => return,
         Ok(Err(err)) => {
             tracing::warn!(error = %err, "failed to load registration state for heartbeat");
             return;
@@ -317,7 +330,7 @@ async fn run_heartbeat_once(state: &DaemonState) {
         }
     };
 
-    match send_heartbeat_or_update(&http, core_url, &identity, &config.agent.tag).await {
+    match send_heartbeat_or_update(&http, core_url, &identity, &config.agent.tag, &snapshot).await {
         Ok(HeartbeatOutcome::Alive) => {
             tracing::debug!(core_url = %core_url, "heartbeat acknowledged by Core");
         }

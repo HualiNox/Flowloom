@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::client::send_signed_json;
 use crate::api::error::{ApiError, code};
 use crate::api::metadata::update_metadata;
-use crate::device::DeviceMetadata;
+use crate::device::{DeviceMetadata, SystemSnapshot};
 use crate::identity::DeviceIdentity;
 
 const HEARTBEAT_ENDPOINT: &str = "/api/v1/agent/heartbeat";
@@ -12,6 +12,7 @@ const HEARTBEAT_ENDPOINT: &str = "/api/v1/agent/heartbeat";
 #[derive(Serialize)]
 struct CoreHeartbeatBody<'a> {
     fingerprint: &'a str,
+    snapshot: &'a SystemSnapshot,
 }
 
 #[derive(Deserialize)]
@@ -29,17 +30,18 @@ pub enum HeartbeatOutcome {
     MetadataUpdated,
 }
 
-/// 发送一次设备心跳；若 Core 返回 `FINGERPRINT_MISMATCH`，自动向 Core 上报最新设备信息。
+/// 发送一次设备心跳（附带系统状态快照）；若 Core 返回 `FINGERPRINT_MISMATCH`，自动向 Core 上报最新设备信息。
 pub async fn send_heartbeat_or_update(
     http: &reqwest::Client,
     core_url: &str,
     identity: &DeviceIdentity,
     tags: &[String],
+    snapshot: &SystemSnapshot,
 ) -> Result<HeartbeatOutcome, ApiError> {
     let metadata = DeviceMetadata::collect(tags)?;
     let fingerprint = metadata.fingerprint();
 
-    match send_heartbeat(http, core_url, identity, &fingerprint).await {
+    match send_heartbeat(http, core_url, identity, &fingerprint, snapshot).await {
         Ok(()) => Ok(HeartbeatOutcome::Alive),
         Err(ref err) if err.is_core_code(code::FINGERPRINT_MISMATCH) => {
             tracing::info!(
@@ -59,8 +61,12 @@ async fn send_heartbeat(
     core_url: &str,
     identity: &DeviceIdentity,
     fingerprint: &str,
+    snapshot: &SystemSnapshot,
 ) -> Result<(), ApiError> {
-    let body = CoreHeartbeatBody { fingerprint };
+    let body = CoreHeartbeatBody {
+        fingerprint,
+        snapshot,
+    };
     let data: CoreHeartbeatData = send_signed_json(
         http,
         Method::POST,
