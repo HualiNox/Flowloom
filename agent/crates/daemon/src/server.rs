@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream};
+use agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream, TagOperation};
 use anyhow::Context;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -136,6 +136,9 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
                 Ok(IpcRequest::Register { url, token }) => {
                     handle_register(&state, &url, &token).await
                 }
+                Ok(IpcRequest::UpdateTags { op, tags }) => {
+                    handle_update_tags(&state, op, tags).await
+                }
                 Err(err) => IpcResponse::Error {
                     error: format!("invalid IPC command: {err}"),
                 },
@@ -161,6 +164,54 @@ async fn handle_register(state: &DaemonState, raw_url: &str, token: &str) -> Ipc
             }
         }
     }
+}
+
+async fn handle_update_tags(
+    state: &DaemonState,
+    op: TagOperation,
+    tags: Vec<String>,
+) -> IpcResponse {
+    match execute_update_tags(state, op, tags).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to update agent tags");
+            IpcResponse::Error {
+                error: err.to_string(),
+            }
+        }
+    }
+}
+
+async fn execute_update_tags(
+    state: &DaemonState,
+    op: TagOperation,
+    tags: Vec<String>,
+) -> Result<IpcResponse, DaemonError> {
+    let outcome = {
+        let _guard = state.identity_lock.lock().await;
+        let home = state.home.clone();
+        tokio::task::spawn_blocking(move || -> Result<_, DaemonError> {
+            let outcome = AgentConfig::update_tags(&home, op, &tags)?;
+            tracing::info!(
+                path = %outcome.path.display(),
+                tags = ?outcome.config.agent.tag,
+                changed = ?outcome.changed,
+                "updated agent tags in config.toml"
+            );
+            Ok(outcome)
+        })
+        .await
+        .map_err(|err| DaemonError::TaskJoin(err.to_string()))??
+    };
+
+    // 标签实际发生变更后立即触发一次心跳，使已注册设备尽快将新标签同步给 Core。
+    if op == TagOperation::Replace || !outcome.changed.is_empty() {
+        state.heartbeat_notify.notify_one();
+    }
+    Ok(IpcResponse::TagsUpdated {
+        tags: outcome.config.agent.tag,
+        changed: outcome.changed,
+    })
 }
 
 async fn execute_register(

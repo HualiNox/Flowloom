@@ -1,10 +1,11 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agent_core::TagOperation;
 use serde::{Deserialize, Serialize};
-use url::Url;
-
 use thiserror::Error;
+use url::Url;
 
 /// 持久化配置文件（`config.toml`）读写与校验错误。
 #[derive(Debug, Error)]
@@ -16,6 +17,10 @@ pub enum ConfigError {
     /// 设备标签不合法。
     #[error("invalid device tag: {0}")]
     InvalidTag(&'static str),
+
+    /// 尝试删除不存在的设备标签。
+    #[error("{}", format_missing_tags(.0))]
+    TagsNotFound(Vec<String>),
 
     /// 解析已有 `config.toml` 失败。
     #[error("failed to parse config file {}: {source}", path.display())]
@@ -32,6 +37,13 @@ pub enum ConfigError {
     /// 底层配置文件读写错误。
     #[error("config I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+fn format_missing_tags(tags: &[String]) -> String {
+    match tags {
+        [single] => format!("tag not found: {single}"),
+        many => format!("tags not found: {}", many.join(", ")),
+    }
 }
 
 const CONFIG_FILE_NAME: &str = "config.toml";
@@ -61,6 +73,17 @@ pub struct CoreConfig {
 pub struct AgentMetadataConfig {
     /// 设备标签列表（不可缺失，可为空数组 `[]`）。
     pub tag: Vec<String>,
+}
+
+/// 更新设备标签后的返回结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagUpdateOutcome {
+    /// 更新后的完整配置。
+    pub config: AgentConfig,
+    /// 持久化配置文件路径。
+    pub path: PathBuf,
+    /// 本次实际生效的标签（`Add` 为新增标签，`Remove` 为移除标签，`Replace` 为最终标签）。
+    pub changed: Vec<String>,
 }
 
 /// 校验并规范化设备标签列表（每项去除首尾空白、禁止空串/逗号/控制字符，拼接后总长不超过 128 字符）。
@@ -102,6 +125,36 @@ pub fn format_tags_for_core(raw_tags: &[String]) -> Result<Option<String>, Confi
     } else {
         Ok(Some(normalized.join(",")))
     }
+}
+
+fn expand_comma_tags(raw_tags: &[String]) -> Result<Vec<String>, ConfigError> {
+    let mut expanded = Vec::with_capacity(raw_tags.len());
+    for raw in raw_tags {
+        if raw.chars().any(char::is_control) {
+            return Err(ConfigError::InvalidTag(
+                "tag items must not contain control characters",
+            ));
+        }
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                return Err(ConfigError::InvalidTag("tag items must not be empty"));
+            }
+            expanded.push(trimmed.to_string());
+        }
+    }
+    Ok(expanded)
+}
+
+fn dedup_preserve_order(tags: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(tags.len());
+    let mut out = Vec::with_capacity(tags.len());
+    for tag in tags {
+        if seen.insert(tag.clone()) {
+            out.push(tag);
+        }
+    }
+    out
 }
 
 /// 校验并规范化 Core 基础 URL（仅允许 `http` / `https`，去除末尾 `/`）。
@@ -170,14 +223,87 @@ impl AgentConfig {
     /// 将规范化后的 Core URL 持久化写入 `{home}/config.toml`（始终保留 `[agent].tag` 列表，不保存一次性注册 Token）。
     pub fn save_core_url(home: &Path, raw_url: &str) -> Result<(Self, PathBuf), ConfigError> {
         let normalized_url = normalize_core_url(raw_url)?;
-        fs::create_dir_all(home)?;
 
         let mut config = Self::load_or_default(home)?;
         config.core.url = Some(normalized_url);
         config.agent.tag = normalize_tags(&config.agent.tag)?;
 
+        let path = Self::save_file(home, &config)?;
+        Ok((config, path))
+    }
+
+    /// 按指定操作（追加、删除或整体替换）修改 `{home}/config.toml` 中的 `[agent].tag` 并原子落盘。
+    pub fn update_tags(
+        home: &Path,
+        op: TagOperation,
+        raw_tags: &[String],
+    ) -> Result<TagUpdateOutcome, ConfigError> {
+        let input = dedup_preserve_order(expand_comma_tags(raw_tags)?);
+        let mut config = Self::load_or_default(home)?;
+
+        let changed = match op {
+            TagOperation::Add => {
+                if input.is_empty() {
+                    return Err(ConfigError::InvalidTag(
+                        "tag list must not be empty for add",
+                    ));
+                }
+                let mut merged = dedup_preserve_order(config.agent.tag);
+                let mut added = Vec::new();
+                for tag in input {
+                    if !merged.contains(&tag) {
+                        added.push(tag.clone());
+                        merged.push(tag);
+                    }
+                }
+                config.agent.tag = normalize_tags(&merged)?;
+                if added.is_empty() {
+                    return Ok(TagUpdateOutcome {
+                        config,
+                        path: Self::file_path(home),
+                        changed: added,
+                    });
+                }
+                added
+            }
+            TagOperation::Remove => {
+                if input.is_empty() {
+                    return Err(ConfigError::InvalidTag(
+                        "tag list must not be empty for remove",
+                    ));
+                }
+                let missing: Vec<String> = input
+                    .iter()
+                    .filter(|target| !config.agent.tag.iter().any(|existing| existing == *target))
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(ConfigError::TagsNotFound(missing));
+                }
+                config
+                    .agent
+                    .tag
+                    .retain(|existing| !input.iter().any(|target| target == existing));
+                input
+            }
+            TagOperation::Replace => {
+                config.agent.tag = normalize_tags(&input)?;
+                config.agent.tag.clone()
+            }
+        };
+
+        let path = Self::save_file(home, &config)?;
+        Ok(TagUpdateOutcome {
+            config,
+            path,
+            changed,
+        })
+    }
+
+    fn save_file(home: &Path, config: &Self) -> Result<PathBuf, ConfigError> {
+        fs::create_dir_all(home)?;
         let path = Self::file_path(home);
-        let serialized = toml::to_string_pretty(&config)?;
+        let serialized = toml::to_string_pretty(config)?;
 
         // 先写入同目录临时文件再原子重命名，避免写入中断留下损坏的 config.toml。
         let tmp_path = home.join(format!(".config.toml.tmp.{}", std::process::id()));
@@ -187,7 +313,7 @@ impl AgentConfig {
             return Err(ConfigError::Io(err));
         }
 
-        Ok((config, path))
+        Ok(path)
     }
 }
 
@@ -250,6 +376,96 @@ mod tests {
             Some("edge-mac,prod")
         );
         assert_eq!(format_tags_for_core(&[]).unwrap(), None);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn update_tags_supports_add_remove_and_replace() {
+        let home = temp_home("update-tags");
+        AgentConfig::save_core_url(&home, "https://flowloom.example.com").unwrap();
+
+        // 追加（含去重与空白修剪）
+        let added = AgentConfig::update_tags(
+            &home,
+            TagOperation::Add,
+            &["  edge ".to_string(), "gpu".to_string(), "edge".to_string()],
+        )
+        .unwrap();
+        assert_eq!(added.config.agent.tag, vec!["edge", "gpu"]);
+        assert_eq!(added.changed, vec!["edge", "gpu"]);
+
+        let added_more = AgentConfig::update_tags(
+            &home,
+            TagOperation::Add,
+            &["gpu".to_string(), "prod".to_string()],
+        )
+        .unwrap();
+        assert_eq!(added_more.config.agent.tag, vec!["edge", "gpu", "prod"]);
+        assert_eq!(added_more.changed, vec!["prod"]);
+
+        // 重复追加已有标签不会重复写入
+        let unchanged =
+            AgentConfig::update_tags(&home, TagOperation::Add, &["gpu".to_string()]).unwrap();
+        assert_eq!(unchanged.config.agent.tag, vec!["edge", "gpu", "prod"]);
+        assert!(unchanged.changed.is_empty());
+
+        // 删除已存在标签
+        let removed =
+            AgentConfig::update_tags(&home, TagOperation::Remove, &["gpu".to_string()]).unwrap();
+        assert_eq!(removed.config.agent.tag, vec!["edge", "prod"]);
+        assert_eq!(removed.changed, vec!["gpu"]);
+
+        // 整体替换（支持逗号分隔、去重与清空）
+        let replaced = AgentConfig::update_tags(
+            &home,
+            TagOperation::Replace,
+            &["canary, arm64".to_string(), "canary".to_string()],
+        )
+        .unwrap();
+        assert_eq!(replaced.config.agent.tag, vec!["canary", "arm64"]);
+        assert_eq!(replaced.changed, vec!["canary", "arm64"]);
+        assert_eq!(
+            replaced.config.core.url.as_deref(),
+            Some("https://flowloom.example.com")
+        );
+
+        let cleared = AgentConfig::update_tags(&home, TagOperation::Replace, &[]).unwrap();
+        assert!(cleared.config.agent.tag.is_empty());
+        assert!(cleared.changed.is_empty());
+
+        let reloaded = AgentConfig::load_or_default(&home).unwrap();
+        assert_eq!(reloaded, cleared.config);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn rejects_removing_nonexistent_tags_atomically() {
+        let home = temp_home("missing-remove");
+        // 未初始化 config.toml 时删除应报错且不生成文件
+        let empty_err =
+            AgentConfig::update_tags(&home, TagOperation::Remove, &["ghost".to_string()])
+                .unwrap_err();
+        assert_eq!(empty_err.to_string(), "tag not found: ghost");
+        assert!(!AgentConfig::file_path(&home).exists());
+
+        AgentConfig::update_tags(&home, TagOperation::Add, &["edge, prod".to_string()]).unwrap();
+
+        // 混合存在与不存在标签时整批拒绝，原有标签不受影响
+        let batch_err = AgentConfig::update_tags(
+            &home,
+            TagOperation::Remove,
+            &["edge, missing-a, missing-b".to_string()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            batch_err.to_string(),
+            "tags not found: missing-a, missing-b"
+        );
+
+        let reloaded = AgentConfig::load_or_default(&home).unwrap();
+        assert_eq!(reloaded.agent.tag, vec!["edge", "prod"]);
 
         let _ = fs::remove_dir_all(&home);
     }

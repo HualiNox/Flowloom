@@ -28,7 +28,13 @@ pub async fn execute(addr: &IpcAddr, url: String, token: String) -> Result<(), R
             core_url,
             created_keys,
         } => {
-            println!("registered agent {agent_id} at {core_url} (created_keys={created_keys})");
+            if created_keys {
+                println!(
+                    "Registered agent {agent_id} with {core_url} (generated new device keypair)"
+                );
+            } else {
+                println!("Registered agent {agent_id} with {core_url}");
+            }
             Ok(())
         }
         IpcResponse::Error { error } => Err(RegisterError::Failed(error)),

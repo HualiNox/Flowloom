@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use agent_core::IpcAddr;
 
-pub use args::{Args, ArgsError, Command};
+pub use args::{Args, ArgsError, Command, TagAction};
 pub use commands::{CliError, dispatch as execute_with_addr};
 pub use ipc::IpcClientError;
 

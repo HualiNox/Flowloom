@@ -1,6 +1,7 @@
 //! CLI 子命令分发与执行模块。
 
 pub mod register;
+pub mod tag;
 
 use agent_core::IpcAddr;
 use thiserror::Error;
@@ -22,6 +23,10 @@ pub enum CliError {
     /// `register` 子命令执行错误。
     #[error(transparent)]
     Register(#[from] register::RegisterError),
+
+    /// `tag` 子命令执行错误。
+    #[error(transparent)]
+    Tag(#[from] tag::TagError),
 }
 
 /// 按解析后的子命令分发执行。
@@ -30,5 +35,6 @@ pub async fn dispatch(args: Args, addr: &IpcAddr) -> Result<(), CliError> {
         Command::Register { url, token } => register::execute(addr, url, token)
             .await
             .map_err(CliError::from),
+        Command::Tag { action } => tag::execute(addr, action).await.map_err(CliError::from),
     }
 }

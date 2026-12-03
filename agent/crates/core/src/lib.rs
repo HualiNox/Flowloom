@@ -6,4 +6,4 @@ pub mod protocol;
 
 pub use error::IpcError;
 pub use ipc::{IpcAddr, IpcListener, IpcStream};
-pub use protocol::{IpcRequest, IpcResponse};
+pub use protocol::{IpcRequest, IpcResponse, TagOperation};

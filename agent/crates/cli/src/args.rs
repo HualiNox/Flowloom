@@ -67,33 +67,70 @@ pub struct Args {
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
-    #[command(about = "Register this agent with Flowloom Core via flowloomd")]
+    #[command(about = "Register this agent with Flowloom Core")]
     Register {
-        #[arg(
-            long,
-            value_name = "URL",
-            help = "Flowloom Core base URL (persisted to <home>/config.toml)"
-        )]
+        #[arg(long, value_name = "URL", help = "Flowloom Core server URL")]
         url: String,
 
-        #[arg(
-            long,
-            value_name = "TOKEN",
-            help = "One-time registration token created in Flowloom Core"
-        )]
+        #[arg(long, value_name = "TOKEN", help = "One-time registration token")]
         token: String,
+    },
+
+    #[command(about = "Manage agent tags", arg_required_else_help = true)]
+    Tag {
+        #[command(subcommand)]
+        action: TagAction,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum TagAction {
+    #[command(about = "Add one or more tags")]
+    Add {
+        #[arg(
+            value_name = "TAG",
+            required = true,
+            num_args = 1..,
+            help = "Tags to add (space or comma-separated)"
+        )]
+        tags: Vec<String>,
+    },
+
+    #[command(visible_alias = "rm", about = "Remove one or more tags")]
+    Remove {
+        #[arg(
+            value_name = "TAG",
+            required = true,
+            num_args = 1..,
+            help = "Tags to remove (space or comma-separated)"
+        )]
+        tags: Vec<String>,
+    },
+
+    #[command(visible_alias = "replace", about = "Replace all tags")]
+    Set {
+        #[arg(
+            value_name = "TAG",
+            num_args = 1..,
+            required_unless_present = "clear",
+            help = "Tags to set (space or comma-separated)"
+        )]
+        tags: Vec<String>,
+
+        #[arg(long, conflicts_with = "tags", help = "Remove all existing tags")]
+        clear: bool,
     },
 }
 
 impl Args {
-    /// 解析 CLI 命令行参数，并在解析后校验非空约束。
+    /// 解析 CLI 命令行参数，并在解析后校验非空与格式约束、拆分 `,` 分隔的标签列表。
     pub fn parse<I, T>(args: I) -> Result<Self, ArgsError>
     where
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
     {
-        let parsed = <Self as Parser>::try_parse_from(args).map_err(ArgsError::from)?;
-        match &parsed.command {
+        let mut parsed = <Self as Parser>::try_parse_from(args).map_err(ArgsError::from)?;
+        match &mut parsed.command {
             Command::Register { url, token } => {
                 if url.trim().is_empty() {
                     return Err(ArgsError::EmptyArgument("--url"));
@@ -102,9 +139,38 @@ impl Args {
                     return Err(ArgsError::EmptyArgument("--token"));
                 }
             }
+            Command::Tag { action } => match action {
+                TagAction::Add { tags } | TagAction::Remove { tags } => {
+                    *tags = parse_tag_args(tags)?;
+                }
+                TagAction::Set { tags, clear } => {
+                    if !*clear {
+                        *tags = parse_tag_args(tags)?;
+                    }
+                }
+            },
         }
         Ok(parsed)
     }
+}
+
+fn parse_tag_args(raw_args: &[String]) -> Result<Vec<String>, ArgsError> {
+    let mut parsed = Vec::new();
+    for raw in raw_args {
+        if raw.chars().any(char::is_control) {
+            return Err(ArgsError::InvalidArgument(
+                "tag items must not contain control characters".to_string(),
+            ));
+        }
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                return Err(ArgsError::EmptyArgument("TAG"));
+            }
+            parsed.push(trimmed.to_string());
+        }
+    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -132,6 +198,91 @@ mod tests {
                 }
             }
         );
+    }
+
+    #[test]
+    fn parses_tag_add_remove_and_set_commands() {
+        let added = Args::parse(["flowloom", "tag", "add", "edge, gpu", "prod"]).unwrap();
+        assert_eq!(
+            added,
+            Args {
+                command: Command::Tag {
+                    action: TagAction::Add {
+                        tags: vec!["edge".to_string(), "gpu".to_string(), "prod".to_string()],
+                    }
+                }
+            }
+        );
+
+        let removed = Args::parse(["flowloom", "tag", "rm", "gpu,edge"]).unwrap();
+        assert_eq!(
+            removed,
+            Args {
+                command: Command::Tag {
+                    action: TagAction::Remove {
+                        tags: vec!["gpu".to_string(), "edge".to_string()],
+                    }
+                }
+            }
+        );
+
+        let replaced = Args::parse(["flowloom", "tag", "replace", "canary,arm64"]).unwrap();
+        assert_eq!(
+            replaced,
+            Args {
+                command: Command::Tag {
+                    action: TagAction::Set {
+                        tags: vec!["canary".to_string(), "arm64".to_string()],
+                        clear: false,
+                    }
+                }
+            }
+        );
+
+        let cleared = Args::parse(["flowloom", "tag", "set", "--clear"]).unwrap();
+        assert_eq!(
+            cleared,
+            Args {
+                command: Command::Tag {
+                    action: TagAction::Set {
+                        tags: Vec::new(),
+                        clear: true,
+                    }
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_tag_arguments() {
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "add"]),
+            Err(ArgsError::MissingArgument(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "set"]),
+            Err(ArgsError::MissingArgument(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "add", "   "]),
+            Err(ArgsError::EmptyArgument("TAG"))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "add", "a,,b"]),
+            Err(ArgsError::EmptyArgument("TAG"))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "set", "a,"]),
+            Err(ArgsError::EmptyArgument("TAG"))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "set", ","]),
+            Err(ArgsError::EmptyArgument("TAG"))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "set", "--clear", "edge"]),
+            Err(ArgsError::InvalidArgument(_))
+        ));
     }
 
     #[test]
@@ -185,6 +336,10 @@ mod tests {
         ));
         assert!(matches!(
             Args::parse(["flowloom", "register", "--help"]),
+            Err(ArgsError::HelpOrVersion(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "tag", "--help"]),
             Err(ArgsError::HelpOrVersion(_))
         ));
     }
