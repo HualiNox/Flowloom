@@ -2,7 +2,7 @@
 /**
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
- * 展示设备身份标识、注册时间并支持安全移除设备，同时为后续能力模块预留结构化画布。
+ * 展示设备主机名、在线状态、平台与版本、标签、心跳与时间记录并支持定时静默轮询刷新与安全移除设备。
  */
 
 import {
@@ -17,7 +17,7 @@ import {
   Trash2,
   Workflow,
 } from '@lucide/vue';
-import {computed, onUnmounted, ref, watch} from 'vue';
+import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
 import {deleteAgent, getAgent} from '@/api/agent/agentApi';
@@ -33,6 +33,17 @@ import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
 import {ROUTE_NAMES} from '@/router/routes';
+import {
+  formatAgentPlatform,
+  formatAgentVersion,
+  formatRelativeHeartbeat,
+  isAgentOnline,
+  parseAgentTags,
+  resolveAgentDisplayName,
+} from '@/utils/agentDisplay';
+
+const DEVICE_POLL_INTERVAL_MS = 10000;
+const CLOCK_TICK_INTERVAL_MS = 1000;
 
 const {t, locale} = useI18n();
 const route = useRoute();
@@ -48,11 +59,15 @@ const confirmDelete = ref<boolean>(false);
 const deleting = ref<boolean>(false);
 const loggingOut = ref<boolean>(false);
 const copied = ref<boolean>(false);
+const nowMs = ref<number>(Date.now());
 
 const agent = ref<AgentItem | null>(null);
 
 let fetchAbortController: AbortController | null = null;
+let devicePollTimer: ReturnType<typeof setInterval> | null = null;
+let clockTickTimer: ReturnType<typeof setInterval> | null = null;
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+let pollingDetail = false;
 
 const agentId = computed<string>(() => {
   const raw = route.params.agentId;
@@ -62,8 +77,37 @@ const agentId = computed<string>(() => {
   return Array.isArray(raw) ? (raw[0] ?? '') : '';
 });
 
-const formattedCreatedAt = computed<string>(() => {
-  const value = agent.value?.createdAt;
+const displayTitle = computed<string>(() =>
+  agent.value
+    ? resolveAgentDisplayName(agent.value, t('deviceDetail.title'))
+    : t('deviceDetail.title'),
+);
+
+const hostnameText = computed<string>(() =>
+  agent.value
+    ? resolveAgentDisplayName(agent.value, t('deviceDetail.unnamedDevice'))
+    : t('deviceDetail.unnamedDevice'),
+);
+
+const isOnline = computed<boolean>(() =>
+  isAgentOnline(agent.value?.lastHeartbeatAt, nowMs.value),
+);
+
+const tags = computed<string[]>(() => parseAgentTags(agent.value?.tag));
+
+const platformText = computed<string>(
+  () =>
+    formatAgentPlatform(agent.value?.os, agent.value?.arch) ??
+    t('deviceDetail.unknownValue'),
+);
+
+const versionText = computed<string>(
+  () =>
+    formatAgentVersion(agent.value?.agentVersion) ??
+    t('deviceDetail.unknownValue'),
+);
+
+function formatDateTime(value: string | null | undefined): string {
   if (!value) {
     return t('deviceDetail.unknownTime');
   }
@@ -75,7 +119,43 @@ const formattedCreatedAt = computed<string>(() => {
     dateStyle: 'medium',
     timeStyle: 'medium',
   }).format(date);
+}
+
+const formattedLastHeartbeat = computed<string>(() =>
+  formatRelativeHeartbeat(
+    agent.value?.lastHeartbeatAt,
+    locale.value,
+    nowMs.value,
+    {
+      noHeartbeat: t('deviceDetail.noHeartbeat'),
+      unknownTime: t('deviceDetail.unknownTime'),
+      justNow: t('deviceDetail.justNow'),
+    },
+  ),
+);
+
+const formattedLastHeartbeatExact = computed<string | undefined>(() => {
+  const value = agent.value?.lastHeartbeatAt;
+  if (!value) {
+    return undefined;
+  }
+  return formatDateTime(value);
 });
+
+const formattedCreatedAt = computed<string>(() =>
+  formatDateTime(agent.value?.createdAt),
+);
+
+const formattedUpdatedAt = computed<string>(() =>
+  formatDateTime(agent.value?.updatedAt),
+);
+
+function stopDevicePolling(): void {
+  if (devicePollTimer !== null) {
+    clearInterval(devicePollTimer);
+    devicePollTimer = null;
+  }
+}
 
 function abortFetch(): void {
   if (fetchAbortController) {
@@ -109,6 +189,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
     return false;
   }
   if (error.status === 401 || error.code === AUTH_ERROR_CODE.UNAUTHORIZED) {
+    stopDevicePolling();
     abortFetch();
     clearLocalSession();
     await router.replace({name: ROUTE_NAMES.LOGIN});
@@ -118,6 +199,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
     error.status === 403 &&
     error.code === BOOTSTRAP_ERROR_CODE.INSTANCE_NOT_INITIALIZED
   ) {
+    stopDevicePolling();
     abortFetch();
     try {
       await refreshStatus();
@@ -132,8 +214,8 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 从 Core 获取指定 Agent 设备详情。 */
-async function fetchAgentDetail(): Promise<void> {
+/** 从 Core 获取指定 Agent 设备详情；静默轮询时不闪烁加载态也不重置删除确认状态。 */
+async function loadAgentDetail(silent: boolean): Promise<void> {
   const id = agentId.value;
   if (!id) {
     agent.value = null;
@@ -141,19 +223,37 @@ async function fetchAgentDetail(): Promise<void> {
     return;
   }
 
-  abortFetch();
-  fetchAbortController = new AbortController();
-  loading.value = true;
-  notFound.value = false;
-  loadError.value = null;
-  deleteError.value = null;
-  confirmDelete.value = false;
+  if (silent) {
+    if (
+      document.visibilityState === 'hidden' ||
+      loading.value ||
+      pollingDetail ||
+      deleting.value ||
+      notFound.value
+    ) {
+      return;
+    }
+    pollingDetail = true;
+  } else {
+    abortFetch();
+    loading.value = true;
+    notFound.value = false;
+    loadError.value = null;
+    deleteError.value = null;
+    confirmDelete.value = false;
+  }
+
+  const controller = new AbortController();
+  fetchAbortController = controller;
 
   try {
-    const detail = await getAgent(id, fetchAbortController.signal);
+    const detail = await getAgent(id, controller.signal);
     if (agentId.value !== id) {
       return;
     }
+    nowMs.value = Date.now();
+    loadError.value = null;
+    notFound.value = false;
     agent.value = detail;
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
@@ -162,20 +262,50 @@ async function fetchAgentDetail(): Promise<void> {
     if (await handleAuthOrBootstrapRedirect(error)) {
       return;
     }
-    agent.value = null;
     if (
       error instanceof ApiRequestError &&
       (error.status === 404 ||
         error.code === AGENT_ERROR_CODE.AGENT_NOT_FOUND ||
         error.code === AGENT_ERROR_CODE.INVALID_AGENT_ID)
     ) {
+      agent.value = null;
+      loadError.value = null;
       notFound.value = true;
       return;
     }
+    if (!silent) {
+      agent.value = null;
+    }
     loadError.value = resolveErrorMessage(error, 'deviceDetail.loadError');
   } finally {
-    loading.value = false;
-    fetchAbortController = null;
+    if (silent) {
+      pollingDetail = false;
+    } else {
+      loading.value = false;
+    }
+    if (fetchAbortController === controller) {
+      fetchAbortController = null;
+    }
+  }
+}
+
+function fetchAgentDetail(): void {
+  void loadAgentDetail(false);
+}
+
+function startDevicePolling(): void {
+  stopDevicePolling();
+  devicePollTimer = setInterval(() => {
+    void loadAgentDetail(true);
+  }, DEVICE_POLL_INTERVAL_MS);
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState === 'visible') {
+    void loadAgentDetail(true);
+    startDevicePolling();
+  } else {
+    stopDevicePolling();
   }
 }
 
@@ -240,6 +370,7 @@ async function handleLogout(): Promise<void> {
   }
 
   loggingOut.value = true;
+  stopDevicePolling();
   abortFetch();
 
   try {
@@ -253,13 +384,27 @@ async function handleLogout(): Promise<void> {
 watch(
   agentId,
   () => {
-    void fetchAgentDetail();
+    fetchAgentDetail();
+    startDevicePolling();
   },
   {immediate: true},
 );
 
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  clockTickTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, CLOCK_TICK_INTERVAL_MS);
+});
+
 onUnmounted(() => {
+  stopDevicePolling();
   abortFetch();
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  if (clockTickTimer !== null) {
+    clearInterval(clockTickTimer);
+    clockTickTimer = null;
+  }
   if (copyResetTimer !== null) {
     clearTimeout(copyResetTimer);
     copyResetTimer = null;
@@ -269,7 +414,7 @@ onUnmounted(() => {
 
 <template>
   <ConsoleLayout
-    :title="t('deviceDetail.title')"
+    :title="displayTitle"
     active-nav="devices"
     :instance-id="bootstrapStatus?.instanceId"
     :instance-url="bootstrapStatus?.instanceUrl"
@@ -302,17 +447,27 @@ onUnmounted(() => {
     <div class="device-detail-view">
       <header class="device-detail-view__header">
         <div class="device-detail-view__heading">
-          <h1 class="device-detail-view__title">
-            {{ t('deviceDetail.title') }}
-          </h1>
+          <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
           <p class="device-detail-view__subtitle">
             {{ t('deviceDetail.subtitle') }}
           </p>
         </div>
 
-        <FlBadge v-if="agent" variant="solid">
-          <span class="device-detail-view__badge-dot" aria-hidden="true" />
-          <span>{{ t('deviceDetail.registeredBadge') }}</span>
+        <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
+          <span
+            :class="[
+              'device-detail-view__badge-dot',
+              {'device-detail-view__badge-dot--online': isOnline},
+            ]"
+            aria-hidden="true"
+          />
+          <span>
+            {{
+              isOnline
+                ? t('deviceDetail.onlineBadge')
+                : t('deviceDetail.offlineBadge')
+            }}
+          </span>
         </FlBadge>
       </header>
 
@@ -394,6 +549,79 @@ onUnmounted(() => {
               </div>
             </div>
 
+            <div class="device-identity__grid">
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.hostnameLabel') }}
+                </span>
+                <span class="device-identity__meta-text">
+                  {{ hostnameText }}
+                </span>
+              </div>
+
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.platformLabel') }}
+                </span>
+                <span class="device-identity__meta-text">
+                  {{ platformText }}
+                </span>
+              </div>
+
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.versionLabel') }}
+                </span>
+                <span class="device-identity__meta-text">
+                  {{ versionText }}
+                </span>
+              </div>
+
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.lastHeartbeatLabel') }}
+                </span>
+                <span
+                  class="device-identity__meta-text"
+                  :title="formattedLastHeartbeatExact"
+                >
+                  {{ formattedLastHeartbeat }}
+                </span>
+              </div>
+
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.createdAtLabel') }}
+                </span>
+                <span class="device-identity__meta-text">
+                  {{ formattedCreatedAt }}
+                </span>
+              </div>
+
+              <div class="device-identity__field">
+                <span class="device-identity__label">
+                  {{ t('deviceDetail.updatedAtLabel') }}
+                </span>
+                <span class="device-identity__meta-text">
+                  {{ formattedUpdatedAt }}
+                </span>
+              </div>
+            </div>
+
+            <div class="device-identity__field">
+              <span class="device-identity__label">
+                {{ t('deviceDetail.tagsLabel') }}
+              </span>
+              <div v-if="tags.length > 0" class="device-identity__tags">
+                <FlBadge v-for="tag in tags" :key="tag" variant="outline">
+                  {{ tag }}
+                </FlBadge>
+              </div>
+              <span v-else class="device-identity__meta-text">
+                {{ t('deviceDetail.noTags') }}
+              </span>
+            </div>
+
             <div class="device-identity__field">
               <span class="device-identity__label">
                 {{ t('deviceDetail.agentIdLabel') }}
@@ -412,15 +640,6 @@ onUnmounted(() => {
                   </span>
                 </FlButton>
               </div>
-            </div>
-
-            <div class="device-identity__field">
-              <span class="device-identity__label">
-                {{ t('deviceDetail.createdAtLabel') }}
-              </span>
-              <span class="device-identity__meta-text">
-                {{ formattedCreatedAt }}
-              </span>
             </div>
           </div>
         </FlCard>
@@ -490,10 +709,26 @@ onUnmounted(() => {
 }
 
 .device-detail-view__badge-dot {
-  width: 6px;
-  height: 6px;
+  position: relative;
+  width: 7px;
+  height: 7px;
   border-radius: var(--fl-radius-full);
   background-color: currentColor;
+  opacity: 0.65;
+}
+
+.device-detail-view__badge-dot--online {
+  background-color: #22c55e;
+  opacity: 1;
+}
+
+.device-detail-view__badge-dot--online::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: #22c55e;
+  animation: device-detail-online-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
 .device-detail-loading {
@@ -539,6 +774,12 @@ onUnmounted(() => {
   gap: var(--fl-space-2);
 }
 
+.device-identity__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--fl-space-4);
+}
+
 .device-identity__field {
   display: flex;
   flex-direction: column;
@@ -550,6 +791,13 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 500;
   color: var(--fl-fg-secondary);
+}
+
+.device-identity__tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
 }
 
 .device-identity__value-row {
@@ -640,6 +888,18 @@ onUnmounted(() => {
   background-color: var(--fl-bg-subtle);
   font-size: 12px;
   color: var(--fl-fg-muted);
+}
+
+@keyframes device-detail-online-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  75%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
 }
 
 @keyframes device-detail-spin {

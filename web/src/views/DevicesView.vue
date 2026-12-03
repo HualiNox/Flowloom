@@ -2,7 +2,8 @@
 /**
  * 设备节点与终端接入路由视图。
  * 对接 Flowloom Core `/api/v1/agent` 增删查与临时注册凭证轮询接口，
- * 生成一次性注册凭证并自动轮询状态，在凭证被使用后携带返回的 `agentId` 自动跳转至设备详情页支持查看/移除已注册设备节点，以及生成一次性注册凭证并在完成后自动跳转至设备详情页。
+ * 支持查看/移除已注册设备节点（以主机名作为展示名称，展示平台、版本与在线状态并定时静默轮询刷新），
+ * 以及生成一次性注册凭证并在完成后自动跳转至设备详情页。
  */
 
 import {
@@ -42,10 +43,19 @@ import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
 import {ROUTE_NAMES} from '@/router/routes';
+import {
+  formatAgentPlatform,
+  formatAgentVersion,
+  isAgentOnline,
+  parseAgentTags,
+  resolveAgentDisplayName,
+} from '@/utils/agentDisplay';
 
 const STATUS_POLL_INTERVAL_MS = 3000;
+const DEVICES_POLL_INTERVAL_MS = 10000;
+const ONLINE_CLOCK_INTERVAL_MS = 15000;
 
-const {t, locale} = useI18n();
+const {t} = useI18n();
 const router = useRouter();
 const {bootstrapStatus, refreshStatus, signOut, clearLocalSession} =
   useAuthSession();
@@ -57,6 +67,7 @@ const deletingId = ref<string | null>(null);
 const confirmDeleteId = ref<string | null>(null);
 const copiedAgentId = ref<string | null>(null);
 const loggingOut = ref<boolean>(false);
+const nowMs = ref<number>(Date.now());
 
 const createError = ref<string | null>(null);
 const statusError = ref<string | null>(null);
@@ -70,9 +81,12 @@ const registrationStatus = ref<AgentRegistrationStatus>(
 );
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+let devicesPollTimer: ReturnType<typeof setInterval> | null = null;
+let onlineClockTimer: ReturnType<typeof setInterval> | null = null;
 let statusAbortController: AbortController | null = null;
 let listAbortController: AbortController | null = null;
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+let pollingAgents = false;
 
 function stopPolling(): void {
   if (pollTimer !== null) {
@@ -82,6 +96,13 @@ function stopPolling(): void {
   if (statusAbortController) {
     statusAbortController.abort();
     statusAbortController = null;
+  }
+}
+
+function stopDevicesPolling(): void {
+  if (devicesPollTimer !== null) {
+    clearInterval(devicesPollTimer);
+    devicesPollTimer = null;
   }
 }
 
@@ -114,18 +135,12 @@ function resolveAgentErrorMessage(error: unknown, fallbackKey: string): string {
   return t(fallbackKey);
 }
 
-function formatCreatedAt(value: string | null): string {
-  if (!value) {
-    return t('devices.list.unknownTime');
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return t('devices.list.unknownTime');
-  }
-  return new Intl.DateTimeFormat(locale.value, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
+function displayName(agent: AgentItem): string {
+  return resolveAgentDisplayName(agent, t('devices.list.unnamedDevice'));
+}
+
+function checkOnline(agent: AgentItem): boolean {
+  return isAgentOnline(agent.lastHeartbeatAt, nowMs.value);
 }
 
 /** 处理 401 会话失效或 403 实例未初始化跳转。 */
@@ -135,6 +150,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   }
   if (error.status === 401 || error.code === AUTH_ERROR_CODE.UNAUTHORIZED) {
     stopPolling();
+    stopDevicesPolling();
     abortListFetch();
     clearLocalSession();
     await router.replace({name: ROUTE_NAMES.LOGIN});
@@ -145,6 +161,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
     error.code === BOOTSTRAP_ERROR_CODE.INSTANCE_NOT_INITIALIZED
   ) {
     stopPolling();
+    stopDevicesPolling();
     abortListFetch();
     try {
       await refreshStatus();
@@ -159,15 +176,31 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 加载当前实例下的已注册 Agent 设备列表。 */
-async function fetchAgents(): Promise<void> {
-  abortListFetch();
-  listAbortController = new AbortController();
-  loadingAgents.value = true;
-  listError.value = null;
+/** 加载当前实例下的已注册 Agent 设备列表；静默轮询时不显示加载态也不打断当前交互。 */
+async function loadAgents(silent: boolean): Promise<void> {
+  if (silent) {
+    if (
+      document.visibilityState === 'hidden' ||
+      loadingAgents.value ||
+      pollingAgents ||
+      deletingId.value
+    ) {
+      return;
+    }
+    pollingAgents = true;
+  } else {
+    abortListFetch();
+    loadingAgents.value = true;
+    listError.value = null;
+  }
+
+  const controller = new AbortController();
+  listAbortController = controller;
 
   try {
-    const response = await listAgents(listAbortController.signal);
+    const response = await listAgents(controller.signal);
+    nowMs.value = Date.now();
+    listError.value = null;
     agents.value = [...response.agents];
     if (
       confirmDeleteId.value &&
@@ -184,8 +217,34 @@ async function fetchAgents(): Promise<void> {
     }
     listError.value = resolveAgentErrorMessage(error, 'devices.list.loadError');
   } finally {
-    loadingAgents.value = false;
-    listAbortController = null;
+    if (silent) {
+      pollingAgents = false;
+    } else {
+      loadingAgents.value = false;
+    }
+    if (listAbortController === controller) {
+      listAbortController = null;
+    }
+  }
+}
+
+function fetchAgents(): void {
+  void loadAgents(false);
+}
+
+function startDevicesPolling(): void {
+  stopDevicesPolling();
+  devicesPollTimer = setInterval(() => {
+    void loadAgents(true);
+  }, DEVICES_POLL_INTERVAL_MS);
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState === 'visible') {
+    void loadAgents(true);
+    startDevicesPolling();
+  } else {
+    stopDevicesPolling();
   }
 }
 
@@ -360,6 +419,7 @@ async function handleLogout(): Promise<void> {
 
   loggingOut.value = true;
   stopPolling();
+  stopDevicesPolling();
   abortListFetch();
 
   try {
@@ -371,12 +431,23 @@ async function handleLogout(): Promise<void> {
 }
 
 onMounted(() => {
-  void fetchAgents();
+  fetchAgents();
+  startDevicesPolling();
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  onlineClockTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, ONLINE_CLOCK_INTERVAL_MS);
 });
 
 onUnmounted(() => {
   stopPolling();
+  stopDevicesPolling();
   abortListFetch();
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  if (onlineClockTimer !== null) {
+    clearInterval(onlineClockTimer);
+    onlineClockTimer = null;
+  }
   if (copyResetTimer !== null) {
     clearTimeout(copyResetTimer);
     copyResetTimer = null;
@@ -487,18 +558,63 @@ onUnmounted(() => {
                 <Laptop :size="16" />
               </span>
               <div class="devices-list__meta">
-                <button
-                  type="button"
-                  class="devices-list__id-btn"
-                  :title="agent.id"
-                  @click="handleOpenDetail(agent.id)"
-                >
-                  <code>{{ agent.id }}</code>
-                </button>
-                <span class="devices-list__timestamp">
-                  {{ t('devices.list.createdAtLabel') }} ·
-                  {{ formatCreatedAt(agent.createdAt) }}
-                </span>
+                <div class="devices-list__title-row">
+                  <button
+                    type="button"
+                    class="devices-list__name-btn"
+                    :title="displayName(agent)"
+                    @click="handleOpenDetail(agent.id)"
+                  >
+                    {{ displayName(agent) }}
+                  </button>
+                  <FlBadge
+                    v-for="tag in parseAgentTags(agent.tag)"
+                    :key="tag"
+                    variant="muted"
+                    class="devices-list__tag"
+                  >
+                    {{ tag }}
+                  </FlBadge>
+                </div>
+
+                <div class="devices-list__submeta">
+                  <span
+                    :class="[
+                      'devices-list__status',
+                      {'devices-list__status--online': checkOnline(agent)},
+                    ]"
+                  >
+                    <span
+                      :class="[
+                        'devices-list__status-dot',
+                        {
+                          'devices-list__status-dot--online':
+                            checkOnline(agent),
+                        },
+                      ]"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {{
+                        checkOnline(agent)
+                          ? t('devices.list.online')
+                          : t('devices.list.offline')
+                      }}
+                    </span>
+                  </span>
+                  <span
+                    v-if="formatAgentPlatform(agent.os, agent.arch)"
+                    class="devices-list__meta-item"
+                  >
+                    {{ formatAgentPlatform(agent.os, agent.arch) }}
+                  </span>
+                  <span
+                    v-if="formatAgentVersion(agent.agentVersion)"
+                    class="devices-list__meta-item"
+                  >
+                    {{ formatAgentVersion(agent.agentVersion) }}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -712,37 +828,94 @@ onUnmounted(() => {
 .devices-list__meta {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.devices-list__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px var(--fl-space-2);
   min-width: 0;
 }
 
-.devices-list__id-btn {
+.devices-list__name-btn {
   padding: 0;
   border: none;
   background: transparent;
   text-align: left;
   cursor: pointer;
   color: var(--fl-fg-primary);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
 }
 
-.devices-list__id-btn:hover {
+.devices-list__name-btn:hover {
   text-decoration: underline;
 }
 
-.devices-list__id-btn code {
-  font-size: 12.5px;
-  color: inherit;
+.devices-list__tag {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
 }
 
-.devices-list__timestamp {
+.devices-list__submeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px var(--fl-space-3);
+  min-width: 0;
+}
+
+.devices-list__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--fl-fg-muted);
+  white-space: nowrap;
+}
+
+.devices-list__status--online {
+  color: var(--fl-fg-secondary);
+}
+
+.devices-list__status-dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--fl-radius-full);
+  background-color: var(--fl-fg-muted);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.devices-list__status-dot--online {
+  background-color: #22c55e;
+  opacity: 1;
+}
+
+.devices-list__status-dot--online::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: #22c55e;
+  animation: devices-online-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.devices-list__meta-item {
+  font-size: 12px;
+  color: var(--fl-fg-muted);
+  white-space: nowrap;
 }
 
 .devices-list__actions {
@@ -812,6 +985,18 @@ onUnmounted(() => {
 
 .devices-empty__cta {
   margin-top: var(--fl-space-6);
+}
+
+@keyframes devices-online-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  75%,
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
 }
 
 @keyframes devices-spin {

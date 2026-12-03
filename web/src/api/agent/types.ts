@@ -29,7 +29,15 @@ export interface AgentRegistrationStatusResponse {
 /** 已注册 Agent 设备概要与详情数据，对应 AgentResponse。 */
 export interface AgentItem {
   readonly id: string;
+  readonly hostname: string | null;
+  readonly tag: string | null;
+  readonly agentVersion: string | null;
+  readonly os: string | null;
+  readonly arch: string | null;
+  readonly fingerprint: string | null;
   readonly createdAt: string | null;
+  readonly updatedAt: string | null;
+  readonly lastHeartbeatAt: string | null;
 }
 
 /** GET /api/v1/agent 查询已注册 Agent 列表响应体，对应 AgentListResponse。 */
