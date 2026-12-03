@@ -4,8 +4,8 @@
 
 import type {AgentItem} from '@/api/agent/types';
 
-/** 判定设备在线的心跳有效期（90 秒，对应 Daemon 30 秒心跳间隔的 3 倍容错窗口）。 */
-export const AGENT_ONLINE_THRESHOLD_MS = 90_000;
+/** 判定设备在线的心跳有效期（30 秒，对应 Daemon 10 秒心跳间隔的 3 倍容错窗口）。 */
+export const AGENT_ONLINE_THRESHOLD_MS = 30_000;
 
 const OS_DISPLAY_NAMES: Record<string, string> = {
   macos: 'macOS',
@@ -15,10 +15,11 @@ const OS_DISPLAY_NAMES: Record<string, string> = {
   freebsd: 'FreeBSD',
 };
 
-export interface RelativeHeartbeatLabels {
-  readonly noHeartbeat: string;
+export interface FuzzyRelativeTimeLabels {
+  readonly noActivity: string;
   readonly unknownTime: string;
-  readonly justNow: string;
+  readonly fewSecondsAgo: string;
+  readonly fewMinutesAgo: string;
 }
 
 /** 解析设备展示名称：优先使用主机名（hostname），缺失时返回回退文案。 */
@@ -30,7 +31,7 @@ export function resolveAgentDisplayName(
   return hostname && hostname.length > 0 ? hostname : fallback;
 }
 
-/** 根据最近心跳时间判定设备当前是否在线。 */
+/** 根据最近活跃时间判定设备当前是否在线。 */
 export function isAgentOnline(
   lastHeartbeatAt: string | null | undefined,
   nowMs: number = Date.now(),
@@ -45,24 +46,29 @@ export function isAgentOnline(
   return nowMs - heartbeatMs <= AGENT_ONLINE_THRESHOLD_MS;
 }
 
-/** 将最近心跳时间格式化为相对时间（如 `5秒前` / `5 seconds ago`）。 */
-export function formatRelativeHeartbeat(
-  lastHeartbeatAt: string | null | undefined,
+/** 将时间戳格式化为低频跳动的模糊相对时间（如 `几秒前`、`几分钟前`、`2小时前`）。 */
+export function formatFuzzyRelativeTime(
+  timestamp: string | null | undefined,
   locale: string,
   nowMs: number,
-  labels: RelativeHeartbeatLabels,
+  labels: FuzzyRelativeTimeLabels,
 ): string {
-  if (!lastHeartbeatAt) {
-    return labels.noHeartbeat;
+  if (!timestamp) {
+    return labels.noActivity;
   }
-  const heartbeatMs = Date.parse(lastHeartbeatAt);
-  if (Number.isNaN(heartbeatMs)) {
+  const targetMs = Date.parse(timestamp);
+  if (Number.isNaN(targetMs)) {
     return labels.unknownTime;
   }
 
-  const diffSeconds = Math.floor((nowMs - heartbeatMs) / 1000);
-  if (diffSeconds < 1) {
-    return labels.justNow;
+  const diffSeconds = Math.max(0, Math.floor((nowMs - targetMs) / 1000));
+  if (diffSeconds < 60) {
+    return labels.fewSecondsAgo;
+  }
+
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 5) {
+    return labels.fewMinutesAgo;
   }
 
   const rtf = new Intl.RelativeTimeFormat(locale, {
@@ -70,11 +76,6 @@ export function formatRelativeHeartbeat(
     style: locale.toLowerCase().startsWith('zh') ? 'short' : 'long',
   });
 
-  if (diffSeconds < 60) {
-    return rtf.format(-diffSeconds, 'second');
-  }
-
-  const diffMinutes = Math.floor(diffSeconds / 60);
   if (diffMinutes < 60) {
     return rtf.format(-diffMinutes, 'minute');
   }

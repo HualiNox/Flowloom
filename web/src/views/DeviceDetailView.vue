@@ -2,7 +2,7 @@
 /**
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
- * 展示设备主机名、在线状态、平台与版本、标签、心跳与时间记录并支持定时静默轮询刷新与安全移除设备。
+ * 展示设备主机名、在线状态、平台与版本、标签、最近活跃与时间记录并支持定时静默轮询刷新与安全移除设备。
  */
 
 import {
@@ -36,14 +36,14 @@ import {ROUTE_NAMES} from '@/router/routes';
 import {
   formatAgentPlatform,
   formatAgentVersion,
-  formatRelativeHeartbeat,
+  formatFuzzyRelativeTime,
   isAgentOnline,
   parseAgentTags,
   resolveAgentDisplayName,
 } from '@/utils/agentDisplay';
 
 const DEVICE_POLL_INTERVAL_MS = 10000;
-const CLOCK_TICK_INTERVAL_MS = 1000;
+const CLOCK_TICK_INTERVAL_MS = 15000;
 
 const {t, locale} = useI18n();
 const route = useRoute();
@@ -121,20 +121,21 @@ function formatDateTime(value: string | null | undefined): string {
   }).format(date);
 }
 
-const formattedLastHeartbeat = computed<string>(() =>
-  formatRelativeHeartbeat(
+const formattedLastActive = computed<string>(() =>
+  formatFuzzyRelativeTime(
     agent.value?.lastHeartbeatAt,
     locale.value,
     nowMs.value,
     {
-      noHeartbeat: t('deviceDetail.noHeartbeat'),
+      noActivity: t('deviceDetail.noActivity'),
       unknownTime: t('deviceDetail.unknownTime'),
-      justNow: t('deviceDetail.justNow'),
+      fewSecondsAgo: t('deviceDetail.fewSecondsAgo'),
+      fewMinutesAgo: t('deviceDetail.fewMinutesAgo'),
     },
   ),
 );
 
-const formattedLastHeartbeatExact = computed<string | undefined>(() => {
+const formattedLastActiveExact = computed<string | undefined>(() => {
   const value = agent.value?.lastHeartbeatAt;
   if (!value) {
     return undefined;
@@ -579,13 +580,13 @@ onUnmounted(() => {
 
               <div class="device-identity__field">
                 <span class="device-identity__label">
-                  {{ t('deviceDetail.lastHeartbeatLabel') }}
+                  {{ t('deviceDetail.lastActiveLabel') }}
                 </span>
                 <span
                   class="device-identity__meta-text"
-                  :title="formattedLastHeartbeatExact"
+                  :title="formattedLastActiveExact"
                 >
-                  {{ formattedLastHeartbeat }}
+                  {{ formattedLastActive }}
                 </span>
               </div>
 
