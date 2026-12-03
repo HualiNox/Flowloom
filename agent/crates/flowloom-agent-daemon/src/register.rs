@@ -25,11 +25,11 @@ const GCM_NONCE_BYTES: usize = 12;
 const HKDF_INFO_PREFIX: &str = "flowloom-s2c-v1:";
 
 const HEADER_EPHEMERAL_PUBKEY: &str = "X-Ephemeral-Pubkey";
-const HEADER_TIMESTAMP: &str = "X-Timestamp";
+pub(crate) const HEADER_TIMESTAMP: &str = "X-Timestamp";
 const HEADER_NONCE: &str = "X-Nonce";
 const HEADER_SERVER_PUBKEY: &str = "X-Server-Pubkey";
-const HEADER_AGENT_ID: &str = "X-Agent-Id";
-const HEADER_SIGNATURE: &str = "X-Signature";
+pub(crate) const HEADER_AGENT_ID: &str = "X-Agent-Id";
+pub(crate) const HEADER_SIGNATURE: &str = "X-Signature";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +74,6 @@ impl DeviceMetadata {
     }
 
     /// 基于设备组合信息（`hostname`、`tag`、`agentVersion`、`os`、`arch`）计算规范化 SHA-256 设备指纹，供后续心跳比对使用。
-    #[allow(dead_code)]
     pub(crate) fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
         let fields: [(&str, Option<&str>); 5] = [
@@ -111,9 +110,9 @@ impl DeviceMetadata {
 }
 
 #[derive(Deserialize)]
-struct CoreApiResponse<T> {
-    code: String,
-    data: Option<T>,
+pub(crate) struct CoreApiResponse<T> {
+    pub(crate) code: String,
+    pub(crate) data: Option<T>,
 }
 
 #[derive(Deserialize)]
@@ -433,7 +432,7 @@ fn decode_fixed<const N: usize>(
     Ok(out)
 }
 
-async fn map_rejected(endpoint: &'static str, resp: reqwest::Response) -> RegistrationError {
+pub(crate) async fn map_rejected(endpoint: &'static str, resp: reqwest::Response) -> RegistrationError {
     let http_status = resp.status().as_u16();
     let code = resp
         .json::<CoreApiResponse<serde_json::Value>>()
@@ -447,7 +446,7 @@ async fn map_rejected(endpoint: &'static str, resp: reqwest::Response) -> Regist
     }
 }
 
-fn unix_timestamp_secs() -> u64 {
+pub(crate) fn unix_timestamp_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

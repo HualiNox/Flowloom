@@ -14,6 +14,7 @@ import java.time.Instant
  * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
+ * @property lastHeartbeatAt 最近一次成功上报心跳的时间
  */
 data class Agent(
     var id: String = "",
@@ -24,5 +25,6 @@ data class Agent(
     var arch: String? = null,
     var fingerprint: String? = null,
     var createdAt: Instant? = null,
-    var updatedAt: Instant? = null
+    var updatedAt: Instant? = null,
+    var lastHeartbeatAt: Instant? = null
 )

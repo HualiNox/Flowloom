@@ -14,6 +14,7 @@ import java.time.Instant
  * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
+ * @property lastHeartbeatAt 最近一次成功上报心跳的时间
  */
 data class AgentResponse(
     val id: String,
@@ -24,5 +25,6 @@ data class AgentResponse(
     val arch: String? = null,
     val fingerprint: String? = null,
     val createdAt: Instant? = null,
-    val updatedAt: Instant? = null
+    val updatedAt: Instant? = null,
+    val lastHeartbeatAt: Instant? = null
 )

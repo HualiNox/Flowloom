@@ -4,6 +4,7 @@ mod cli;
 mod config;
 mod daemon;
 mod error;
+mod heartbeat;
 mod identity;
 mod register;
 

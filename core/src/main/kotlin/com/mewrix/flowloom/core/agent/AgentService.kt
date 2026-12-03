@@ -2,9 +2,12 @@ package com.mewrix.flowloom.core.agent
 
 import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
 import com.mewrix.flowloom.core.agent.dto.RegisterAgentPayload
+import com.mewrix.flowloom.core.agent.dto.request.AgentHeartbeatRequest
 import com.mewrix.flowloom.core.agent.dto.request.ConfirmAgentRequest
 import com.mewrix.flowloom.core.agent.dto.request.RegisterAgentRequest
+import com.mewrix.flowloom.core.agent.dto.request.UpdateAgentMetadataRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
+import com.mewrix.flowloom.core.agent.dto.response.AgentHeartbeatResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentListResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatus
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
@@ -63,6 +66,7 @@ class AgentService(
         private const val MAX_AGENT_VERSION_LENGTH = 64
         private const val MAX_OS_LENGTH = 64
         private const val MAX_ARCH_LENGTH = 64
+        private const val FINGERPRINT_HEX_LENGTH = 64
     }
 
     private val log = LoggerFactory.getLogger(AgentService::class.java)
@@ -222,7 +226,7 @@ class AgentService(
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
-        if (!isValidConfirmMetadata(request)) {
+        if (!isValidMetadataFields(request.hostname, request.tag, request.agentVersion, request.os, request.arch)) {
             return Result.error(CommonErrorCode.BAD_REQUEST)
         }
 
@@ -263,6 +267,117 @@ class AgentService(
             )
         )
         return Result.success(ConfirmAgentResponse(agentId = agentId))
+    }
+
+    /**
+     * 处理已注册 Agent 上报的心跳请求：校验时间戳、`X-Agent-Id` 与整体验签，并比对请求携带的设备指纹；
+     * 若指纹与服务端记录不一致，返回 [AgentErrorCode.FINGERPRINT_MISMATCH] 要求 Agent 更新设备信息；
+     * 一致则刷新 `last_heartbeat_at` 并返回心跳响应。
+     *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
+     * @param rawBody 客户端提交的原始 HTTP 请求体字节流
+     * @param request 解析后的心跳请求体，包含设备当前计算的 `fingerprint`
+     * @return 成功返回 [AgentHeartbeatResponse]；指纹不一致返回 [AgentErrorCode.FINGERPRINT_MISMATCH]，其他校验失败返回对应业务错误码
+     */
+    @Transactional
+    fun heartbeat(
+        agentIdHeader: String?,
+        timestampHeader: String?,
+        signatureHeader: String?,
+        rawBody: ByteArray,
+        request: AgentHeartbeatRequest
+    ): Result<AgentHeartbeatResponse> {
+        val now = Instant.now()
+        val verified = verifySignedAgentRequest(agentIdHeader, timestampHeader, signatureHeader, rawBody, now)
+        if (verified.errorCode != CommonErrorCode.OK) {
+            return Result.error(verified.errorCode, *verified.args)
+        }
+
+        val normalizedFingerprint = normalizeFingerprint(request.fingerprint)
+            ?: return Result.error(CommonErrorCode.BAD_REQUEST)
+
+        val agentId = checkNotNull(verified.data)
+        val agent = agentMapper.findById(agentId)
+            ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+
+        val storedFingerprint = agent.fingerprint?.trim()?.lowercase()
+        val matched = storedFingerprint != null && MessageDigest.isEqual(
+            storedFingerprint.toByteArray(Charsets.UTF_8),
+            normalizedFingerprint.toByteArray(Charsets.UTF_8)
+        )
+        if (!matched) {
+            return Result.error(AgentErrorCode.FINGERPRINT_MISMATCH)
+        }
+
+        if (agentMapper.updateLastHeartbeatAt(agentId, now) == 0) {
+            return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+        }
+
+        return Result.success(AgentHeartbeatResponse(agentId = agentId, lastHeartbeatAt = now))
+    }
+
+    /**
+     * 更新已注册 Agent 的设备元数据并重新计算设备指纹（通常在心跳返回 [AgentErrorCode.FINGERPRINT_MISMATCH] 后由 Agent 调用）。
+     *
+     * @param agentIdHeader 请求头 `X-Agent-Id`（Base64URL 编码的 32 字节 Ed25519 公钥）
+     * @param timestampHeader 请求头 `X-Timestamp`（Unix 秒级时间戳）
+     * @param signatureHeader 请求头 `X-Signature`（Base64URL 编码的 64 字节 Ed25519 签名）
+     * @param rawBody 客户端提交的原始 HTTP 请求体字节流
+     * @param request 包含最新设备不变量与元数据的请求体
+     * @return 更新成功返回最新 [AgentResponse]；校验失败或设备不存在返回对应业务错误码
+     */
+    @Transactional
+    fun updateMetadata(
+        agentIdHeader: String?,
+        timestampHeader: String?,
+        signatureHeader: String?,
+        rawBody: ByteArray,
+        request: UpdateAgentMetadataRequest
+    ): Result<AgentResponse> {
+        val now = Instant.now()
+        val verified = verifySignedAgentRequest(agentIdHeader, timestampHeader, signatureHeader, rawBody, now)
+        if (verified.errorCode != CommonErrorCode.OK) {
+            return Result.error(verified.errorCode, *verified.args)
+        }
+
+        if (!isValidMetadataFields(request.hostname, request.tag, request.agentVersion, request.os, request.arch)) {
+            return Result.error(CommonErrorCode.BAD_REQUEST)
+        }
+
+        val agentId = checkNotNull(verified.data)
+        val existing = agentMapper.findById(agentId)
+            ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+
+        val hostname = normalizeOptionalMetadata(request.hostname)
+        val tag = normalizeOptionalMetadata(request.tag)
+        val agentVersion = normalizeOptionalMetadata(request.agentVersion)
+        val os = normalizeOptionalMetadata(request.os)
+        val arch = normalizeOptionalMetadata(request.arch)
+        val fingerprint = computeDeviceFingerprint(
+            hostname = hostname,
+            tag = tag,
+            agentVersion = agentVersion,
+            os = os,
+            arch = arch
+        )
+
+        val updatedAgent = existing.copy(
+            hostname = hostname,
+            tag = tag,
+            agentVersion = agentVersion,
+            os = os,
+            arch = arch,
+            fingerprint = fingerprint,
+            updatedAt = now,
+            lastHeartbeatAt = now
+        )
+        if (agentMapper.updateMetadata(updatedAgent) == 0) {
+            return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+        }
+
+        return Result.success(updatedAgent.toResponse())
     }
 
     /**
@@ -402,6 +517,29 @@ class AgentService(
         return EncodingSupport.encodeHex(digest.digest())
     }
 
+    private fun verifySignedAgentRequest(
+        agentIdHeader: String?,
+        timestampHeader: String?,
+        signatureHeader: String?,
+        rawBody: ByteArray,
+        now: Instant
+    ): Result<String> {
+        parseValidTimestamp(timestampHeader, now)
+            ?: return Result.error(AgentErrorCode.INVALID_REQUEST_TIMESTAMP)
+
+        val signature = agentChallengeCrypto.parseEd25519Signature(signatureHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_SIGNATURE)
+
+        val ed25519PublicKey = agentChallengeCrypto.parseEd25519PublicKey(agentIdHeader)
+            ?: return Result.error(AgentErrorCode.INVALID_PUBLIC_KEY)
+
+        if (!agentChallengeCrypto.verifyEd25519Signature(ed25519PublicKey, rawBody, signature)) {
+            return Result.error(AgentErrorCode.INVALID_SIGNATURE)
+        }
+
+        return Result.success(EncodingSupport.encodeBase64Url(ed25519PublicKey))
+    }
+
     private fun parseValidTimestamp(timestampHeader: String?, now: Instant): Instant? {
         val epochSeconds = timestampHeader?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull() ?: return null
         val skewSeconds = agentProperties.registerTimestampSkew.seconds
@@ -433,12 +571,18 @@ class AgentService(
         return accepted
     }
 
-    private fun isValidConfirmMetadata(request: ConfirmAgentRequest): Boolean =
-        isValidOptionalMetadata(request.hostname, MAX_HOSTNAME_LENGTH) &&
-                isValidOptionalMetadata(request.tag, MAX_TAG_LENGTH) &&
-                isValidOptionalMetadata(request.agentVersion, MAX_AGENT_VERSION_LENGTH) &&
-                isValidOptionalMetadata(request.os, MAX_OS_LENGTH) &&
-                isValidOptionalMetadata(request.arch, MAX_ARCH_LENGTH)
+    private fun isValidMetadataFields(
+        hostname: String?,
+        tag: String?,
+        agentVersion: String?,
+        os: String?,
+        arch: String?
+    ): Boolean =
+        isValidOptionalMetadata(hostname, MAX_HOSTNAME_LENGTH) &&
+                isValidOptionalMetadata(tag, MAX_TAG_LENGTH) &&
+                isValidOptionalMetadata(agentVersion, MAX_AGENT_VERSION_LENGTH) &&
+                isValidOptionalMetadata(os, MAX_OS_LENGTH) &&
+                isValidOptionalMetadata(arch, MAX_ARCH_LENGTH)
 
     private fun isValidOptionalMetadata(value: String?, maxLength: Int): Boolean {
         if (value == null) {
@@ -453,6 +597,20 @@ class AgentService(
     private fun normalizeOptionalMetadata(value: String?): String? =
         value?.trim()?.takeIf { it.isNotEmpty() }
 
+    private fun normalizeFingerprint(value: String): String? {
+        if (value.any { it.isISOControl() }) {
+            return null
+        }
+        val trimmed = value.trim().lowercase()
+        if (trimmed.length != FINGERPRINT_HEX_LENGTH) {
+            return null
+        }
+        if (!trimmed.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return null
+        }
+        return trimmed
+    }
+
     private fun Agent.toResponse(): AgentResponse =
         AgentResponse(
             id = id,
@@ -463,7 +621,8 @@ class AgentService(
             arch = arch,
             fingerprint = fingerprint,
             createdAt = createdAt,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            lastHeartbeatAt = lastHeartbeatAt
         )
 
     /**

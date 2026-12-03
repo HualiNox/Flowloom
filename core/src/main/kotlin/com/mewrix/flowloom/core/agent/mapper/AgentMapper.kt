@@ -6,6 +6,8 @@ import org.apache.ibatis.annotations.Insert
 import org.apache.ibatis.annotations.Mapper
 import org.apache.ibatis.annotations.Param
 import org.apache.ibatis.annotations.Select
+import org.apache.ibatis.annotations.Update
+import java.time.Instant
 
 /**
  * `agent` 表的 MyBatis Mapper。
@@ -13,7 +15,7 @@ import org.apache.ibatis.annotations.Select
 @Mapper
 interface AgentMapper {
     /**
-     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册，则使用最新上报的设备字段与指纹覆盖更新并保留首次注册时间则使用最新上报的设备字段与指纹覆盖更新并保留首次注册时间。
+     * 持久化已通过握手校验的 Agent 记录；若该身份公钥已注册，则使用最新上报的设备字段与指纹覆盖更新并保留首次注册时间。
      *
      * @param agent Agent 实体
      * @return 受影响的行数
@@ -49,7 +51,8 @@ interface AgentMapper {
                arch,
                fingerprint,
                created_at AS createdAt,
-               updated_at AS updatedAt
+               updated_at AS updatedAt,
+               last_heartbeat_at AS lastHeartbeatAt
         FROM agent
         ORDER BY created_at DESC, id ASC
         """
@@ -72,12 +75,54 @@ interface AgentMapper {
                arch,
                fingerprint,
                created_at AS createdAt,
-               updated_at AS updatedAt
+               updated_at AS updatedAt,
+               last_heartbeat_at AS lastHeartbeatAt
         FROM agent
         WHERE id = #{id}
         """
     )
     fun findById(@Param("id") id: String): Agent?
+
+    /**
+     * 更新指定已注册 Agent 的最近一次心跳时间。
+     *
+     * @param id Agent 唯一标识
+     * @param lastHeartbeatAt 本次心跳时间
+     * @return 更新行数；返回 1 表示更新成功，返回 0 表示设备不存在
+     */
+    @Update(
+        """
+        UPDATE agent
+        SET last_heartbeat_at = #{lastHeartbeatAt}
+        WHERE id = #{id}
+        """
+    )
+    fun updateLastHeartbeatAt(
+        @Param("id") id: String,
+        @Param("lastHeartbeatAt") lastHeartbeatAt: Instant
+    ): Int
+
+    /**
+     * 更新指定已注册 Agent 的设备元数据、组合指纹及最近心跳/更新时间。
+     *
+     * @param agent 包含最新设备字段与时间戳的 Agent 实体
+     * @return 更新行数；返回 1 表示更新成功，返回 0 表示设备不存在
+     */
+    @Update(
+        """
+        UPDATE agent
+        SET hostname = #{hostname},
+            tag = #{tag},
+            agent_version = #{agentVersion},
+            os = #{os},
+            arch = #{arch},
+            fingerprint = #{fingerprint},
+            updated_at = #{updatedAt},
+            last_heartbeat_at = #{lastHeartbeatAt}
+        WHERE id = #{id}
+        """
+    )
+    fun updateMetadata(agent: Agent): Int
 
     /**
      * 按唯一标识删除已注册 Agent 记录。

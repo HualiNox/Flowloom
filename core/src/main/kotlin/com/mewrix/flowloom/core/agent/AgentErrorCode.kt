@@ -31,7 +31,10 @@ enum class AgentErrorCode(
     INVALID_AGENT_ID,
 
     /** 目标 Agent 不存在或已被删除 */
-    AGENT_NOT_FOUND;
+    AGENT_NOT_FOUND,
+
+    /** 心跳携带的设备指纹与服务端记录不一致，要求 Agent 更新设备信息 */
+    FINGERPRINT_MISMATCH;
 
     override fun getCode(): String = this.name
 

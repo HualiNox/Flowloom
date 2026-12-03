@@ -8,21 +8,25 @@ use anyhow::Context;
 use flowloom_agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::signal;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, watch};
 
 use crate::cli::Args;
 use crate::config::{AgentConfig, normalize_core_url};
 use crate::error::{CliError, RegistrationError};
+use crate::heartbeat::{HeartbeatOutcome, send_heartbeat_or_update};
 use crate::identity::DeviceIdentity;
 use crate::register::{register_with_core, validate_token};
 
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
 struct DaemonState {
     home: PathBuf,
     /// 串行化配置写入与首次密钥初始化，防止并发 `register` 请求发生写冲突。
     identity_lock: Mutex<()>,
     http: reqwest::Client,
+    /// 注册完成后触发一次即时心跳。
+    heartbeat_notify: Notify,
 }
 
 impl DaemonState {
@@ -35,6 +39,7 @@ impl DaemonState {
             home,
             identity_lock: Mutex::new(()),
             http,
+            heartbeat_notify: Notify::new(),
         })
     }
 }
@@ -69,9 +74,11 @@ async fn start() -> anyhow::Result<()> {
     serve(listener, args.home).await
 }
 
-/// 运行守护进程监听循环，直到收到退出信号。
+/// 运行守护进程监听循环与后台心跳任务，直到收到退出信号。
 pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<()> {
     let state = Arc::new(DaemonState::new(home)?);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let heartbeat_handle = tokio::spawn(run_heartbeat_loop(Arc::clone(&state), shutdown_rx));
 
     let shutdown = wait_for_shutdown();
     tokio::pin!(shutdown);
@@ -100,6 +107,8 @@ pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<(
         }
     }
 
+    let _ = shutdown_tx.send(true);
+    let _ = heartbeat_handle.await;
     Ok(())
 }
 
@@ -183,12 +192,77 @@ async fn execute_register(
         created_keys = outcome.created,
         "device registered with Core"
     );
+    state.heartbeat_notify.notify_one();
 
     Ok(IpcResponse::Registered {
         agent_id,
         core_url,
         created_keys: outcome.created,
     })
+}
+
+async fn run_heartbeat_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<bool>) {
+    let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = state.heartbeat_notify.notified() => {
+                run_heartbeat_once(&state).await;
+                ticker.reset();
+            }
+            _ = ticker.tick() => {
+                run_heartbeat_once(&state).await;
+            }
+        }
+    }
+}
+
+async fn run_heartbeat_once(state: &DaemonState) {
+    let home = state.home.clone();
+    let loaded = tokio::task::spawn_blocking(move || -> Result<_, RegistrationError> {
+        let config = AgentConfig::load_or_default(&home)?;
+        let identity = DeviceIdentity::load_existing(&home)?;
+        Ok((config, identity))
+    })
+    .await;
+
+    let (config, identity) = match loaded {
+        Ok(Ok((config, Some(identity)))) => (config, identity),
+        Ok(Ok((_, None))) => return,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "failed to load registration state for heartbeat");
+            return;
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "heartbeat state loader task failed");
+            return;
+        }
+    };
+
+    let Some(core_url) = config.core.url.as_deref() else {
+        return;
+    };
+
+    match send_heartbeat_or_update(&state.http, core_url, &identity, &config.agent.tag).await {
+        Ok(HeartbeatOutcome::Alive) => {
+            tracing::debug!(core_url = %core_url, "heartbeat acknowledged by Core");
+        }
+        Ok(HeartbeatOutcome::MetadataUpdated) => {
+            tracing::info!(
+                core_url = %core_url,
+                "device metadata updated with Core after fingerprint mismatch"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, core_url = %core_url, "heartbeat request failed");
+        }
+    }
 }
 
 fn serialize_response(resp: &IpcResponse) -> String {

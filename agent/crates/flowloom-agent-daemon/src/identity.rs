@@ -42,6 +42,19 @@ impl DeviceIdentity {
     /// - 若密钥文件均不存在，则使用操作系统安全随机数生成两对密钥并持久化到 `<home>/keys/`；
     /// - 若密钥文件均已存在，则加载并校验公私钥配对一致性后复用；
     /// - 若仅存在部分文件，则拒绝覆盖并返回 [`IdentityError::PartialKeyFiles`]。
+    /// 仅在密钥文件已全部存在时加载设备密钥对；若尚未初始化则返回 `Ok(None)`，存在半成品则报错。
+    pub fn load_existing(home: &Path) -> Result<Option<Self>, IdentityError> {
+        let keys_dir = home.join(KEYS_DIR_NAME);
+        let paths = KeyPaths::new(&keys_dir);
+
+        let present_count = paths.all().into_iter().filter(|p| p.exists()).count();
+        match present_count {
+            0 => Ok(None),
+            4 => Self::load_all(&paths).map(Some),
+            _ => Err(IdentityError::PartialKeyFiles { dir: keys_dir }),
+        }
+    }
+
     pub fn init_or_load(home: &Path) -> Result<InitOutcome, IdentityError> {
         let keys_dir = home.join(KEYS_DIR_NAME);
         let paths = KeyPaths::new(&keys_dir);
