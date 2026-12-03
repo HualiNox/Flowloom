@@ -11,7 +11,35 @@ use rand::rngs::OsRng;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::error::IdentityError;
+use thiserror::Error;
+
+/// 设备密钥初始化与加载错误。
+#[derive(Debug, Error)]
+pub enum IdentityError {
+    /// 密钥目录中仅存在部分密钥文件，拒绝自动覆盖。
+    #[error("incomplete key files in {}: refusing to overwrite partial identity", dir.display())]
+    PartialKeyFiles { dir: PathBuf },
+
+    /// 密钥文件内容不是合法的无填充 Base64URL 编码。
+    #[error("invalid Base64URL encoding in key file {}: {source}", path.display())]
+    InvalidKeyEncoding {
+        path: PathBuf,
+        #[source]
+        source: base64::DecodeError,
+    },
+
+    /// 解码后的密钥长度不等于 32 字节。
+    #[error("invalid key length in {} (expected 32 bytes, got {len})", path.display())]
+    InvalidKeyLength { path: PathBuf, len: usize },
+
+    /// 公钥与私钥推导结果不一致，或为全零无效公钥。
+    #[error("mismatched or invalid {kind} public key in {}", path.display())]
+    InvalidPublicKey { kind: &'static str, path: PathBuf },
+
+    /// 底层文件系统读写错误。
+    #[error("identity I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
 
 const KEYS_DIR_NAME: &str = "keys";
 const ED25519_PRIV_FILE: &str = "ed25519.key";
@@ -37,11 +65,6 @@ pub struct InitOutcome {
 }
 
 impl DeviceIdentity {
-    /// 在 `home` 目录下初始化或加载 Ed25519 与 X25519 密钥对：
-    ///
-    /// - 若密钥文件均不存在，则使用操作系统安全随机数生成两对密钥并持久化到 `<home>/keys/`；
-    /// - 若密钥文件均已存在，则加载并校验公私钥配对一致性后复用；
-    /// - 若仅存在部分文件，则拒绝覆盖并返回 [`IdentityError::PartialKeyFiles`]。
     /// 仅在密钥文件已全部存在时加载设备密钥对；若尚未初始化则返回 `Ok(None)`，存在半成品则报错。
     pub fn load_existing(home: &Path) -> Result<Option<Self>, IdentityError> {
         let keys_dir = home.join(KEYS_DIR_NAME);
@@ -55,6 +78,11 @@ impl DeviceIdentity {
         }
     }
 
+    /// 在 `home` 目录下初始化或加载 Ed25519 与 X25519 密钥对：
+    ///
+    /// - 若密钥文件均不存在，则使用操作系统安全随机数生成两对密钥并持久化到 `<home>/keys/`；
+    /// - 若密钥文件均已存在，则加载并校验公私钥配对一致性后复用；
+    /// - 若仅存在部分文件，则拒绝覆盖并返回 [`IdentityError::PartialKeyFiles`]。
     pub fn init_or_load(home: &Path) -> Result<InitOutcome, IdentityError> {
         let keys_dir = home.join(KEYS_DIR_NAME);
         let paths = KeyPaths::new(&keys_dir);

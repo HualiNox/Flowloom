@@ -4,7 +4,35 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::error::ConfigError;
+use thiserror::Error;
+
+/// 持久化配置文件（`config.toml`）读写与校验错误。
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// Core URL 格式不合法或不受支持。
+    #[error("invalid Core URL '{url}': {reason}")]
+    InvalidCoreUrl { url: String, reason: String },
+
+    /// 设备标签不合法。
+    #[error("invalid device tag: {0}")]
+    InvalidTag(&'static str),
+
+    /// 解析已有 `config.toml` 失败。
+    #[error("failed to parse config file {}: {source}", path.display())]
+    ParseConfig {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    /// 序列化 `config.toml` 失败。
+    #[error("failed to serialize config.toml: {0}")]
+    SerializeConfig(#[from] toml::ser::Error),
+
+    /// 底层配置文件读写错误。
+    #[error("config I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 const MAX_TAG_LENGTH: usize = 128;
