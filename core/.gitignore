@@ -45,6 +45,9 @@ out/
 **/application*.yml
 !**/application.yml
 
+### Runtime data ###
+.flowloom/
+
 ### Logs & crash dumps ###
 logs/
 *.log
