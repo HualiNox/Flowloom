@@ -2,6 +2,9 @@
   var mode = global.__flowloomDslMode || 'execute';
   var runtimeParams = global.__flowloomParams || {};
   var captureSpec = typeof global.__flowloomCaptureSpec === 'function' ? global.__flowloomCaptureSpec : null;
+  var stepBeginFn = typeof global.__flowloomStepBegin === 'function' ? global.__flowloomStepBegin : null;
+  var stepEndFn = typeof global.__flowloomStepEnd === 'function' ? global.__flowloomStepEnd : null;
+  var sleepHostFn = typeof global.__flowloomSleep === 'function' ? global.__flowloomSleep : null;
   var execMeta = global.execution || { runId: '', taskId: '', triggerSource: 'MANUAL', chainDepth: 0, event: null };
   var emitFn = typeof global.emitEvent === 'function' ? global.emitEvent : function () { return 0; };
   var triggerFn = typeof global.triggerTask === 'function' ? global.triggerTask : function () { return null; };
@@ -16,6 +19,9 @@
   try { delete global.__flowloomDslMode; } catch (e) {}
   try { delete global.__flowloomParams; } catch (e) {}
   try { delete global.__flowloomCaptureSpec; } catch (e) {}
+  try { delete global.__flowloomStepBegin; } catch (e) {}
+  try { delete global.__flowloomStepEnd; } catch (e) {}
+  try { delete global.__flowloomSleep; } catch (e) {}
 
   function isPlainObject(val) {
     return val !== null && typeof val === 'object' && !Array.isArray(val);
@@ -27,6 +33,95 @@
 
   function isNonNegativeInt(val) {
     return typeof val === 'number' && isFinite(val) && Math.floor(val) === val && val >= 0;
+  }
+
+  function normalizeRetry(rawRetry, label) {
+    if (rawRetry === undefined || rawRetry === null) {
+      return null;
+    }
+    if (typeof rawRetry === 'number') {
+      if (!isNonNegativeInt(rawRetry) || rawRetry > 10) {
+        throw new Error(label + '.retry must be an integer between 0 and 10');
+      }
+      if (rawRetry === 0) {
+        return null;
+      }
+      return Object.freeze({
+        times: rawRetry,
+        delayMs: 200,
+        backoff: 'fixed',
+        maxDelayMs: 10000
+      });
+    }
+    if (!isPlainObject(rawRetry)) {
+      throw new Error(label + '.retry must be a number or an options object');
+    }
+    if (!isNonNegativeInt(rawRetry.times) || rawRetry.times > 10) {
+      throw new Error(label + '.retry.times must be an integer between 0 and 10');
+    }
+    var delayMs = rawRetry.delayMs === undefined || rawRetry.delayMs === null ? 200 : rawRetry.delayMs;
+    if (!isNonNegativeInt(delayMs) || delayMs > 30000) {
+      throw new Error(label + '.retry.delayMs must be an integer between 0 and 30000');
+    }
+    var backoff = rawRetry.backoff === undefined || rawRetry.backoff === null ? 'fixed' : rawRetry.backoff;
+    if (backoff !== 'fixed' && backoff !== 'exponential') {
+      throw new Error(label + '.retry.backoff must be "fixed" or "exponential"');
+    }
+    var maxDelayMs = rawRetry.maxDelayMs === undefined || rawRetry.maxDelayMs === null ? 10000 : rawRetry.maxDelayMs;
+    if (!isNonNegativeInt(maxDelayMs) || maxDelayMs > 30000) {
+      throw new Error(label + '.retry.maxDelayMs must be an integer between 0 and 30000');
+    }
+    if (rawRetry.times === 0) {
+      return null;
+    }
+    return Object.freeze({
+      times: rawRetry.times,
+      delayMs: delayMs,
+      backoff: backoff,
+      maxDelayMs: maxDelayMs
+    });
+  }
+
+  function computeRetryDelay(retryCfg, attempt) {
+    if (!retryCfg || retryCfg.delayMs <= 0) {
+      return 0;
+    }
+    var delay = retryCfg.backoff === 'exponential'
+      ? retryCfg.delayMs * Math.pow(2, attempt - 1)
+      : retryCfg.delayMs;
+    if (delay > retryCfg.maxDelayMs) {
+      delay = retryCfg.maxDelayMs;
+    }
+    return Math.floor(delay);
+  }
+
+  function sleepMs(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) {
+      throw new Error('ctx.sleep(ms) requires a non-negative number');
+    }
+    var rounded = Math.floor(ms);
+    if (rounded <= 0) {
+      return;
+    }
+    if (sleepHostFn) {
+      sleepHostFn(rounded);
+    }
+  }
+
+  function safeStepBegin(index, name, attempt) {
+    if (stepBeginFn) {
+      try {
+        stepBeginFn(index, name, attempt);
+      } catch (e) {}
+    }
+  }
+
+  function safeStepEnd(index, name, status, attempts, output, errorMessage) {
+    if (stepEndFn) {
+      try {
+        stepEndFn(index, name, status, attempts, output === undefined ? null : output, errorMessage || null);
+      } catch (e) {}
+    }
   }
 
   var triggerApi = Object.freeze({
@@ -75,25 +170,33 @@
     if (typeof name !== 'string' || !name.trim()) {
       throw new Error('step(name, handler) requires a non-empty step name');
     }
+    var trimmedName = name.trim();
     if (typeof handler !== 'function') {
-      throw new Error('step("' + name.trim() + '") requires a handler function');
+      throw new Error('step("' + trimmedName + '") requires a handler function');
     }
     var opts = options === undefined ? {} : options;
     if (!isPlainObject(opts)) {
-      throw new Error('step("' + name.trim() + '") options must be an object');
+      throw new Error('step("' + trimmedName + '") options must be an object');
     }
     if (opts.when !== undefined && typeof opts.when !== 'function') {
-      throw new Error('step("' + name.trim() + '").when must be a function');
+      throw new Error('step("' + trimmedName + '").when must be a function');
     }
     if (opts.continueOnError !== undefined && typeof opts.continueOnError !== 'boolean') {
-      throw new Error('step("' + name.trim() + '").continueOnError must be a boolean');
+      throw new Error('step("' + trimmedName + '").continueOnError must be a boolean');
     }
+    if (opts.timeoutMs !== undefined && opts.timeoutMs !== null && !isPositiveInt(opts.timeoutMs)) {
+      throw new Error('step("' + trimmedName + '").timeoutMs must be a positive integer');
+    }
+    var retryCfg = normalizeRetry(opts.retry, 'step("' + trimmedName + '")');
+
     return Object.freeze({
       __flowloomStep: true,
-      name: name.trim(),
+      name: trimmedName,
       run: handler,
       when: opts.when,
-      continueOnError: Boolean(opts.continueOnError)
+      continueOnError: Boolean(opts.continueOnError),
+      retry: retryCfg,
+      timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : null
     });
   }
 
@@ -137,6 +240,22 @@
     throw new Error('Unsupported trigger.type: ' + rawTrigger.type);
   }
 
+  function invokeOnError(onErrorFn, errMsg, stepName, attempts, ctx) {
+    if (typeof onErrorFn !== 'function') {
+      return;
+    }
+    try {
+      onErrorFn({
+        message: errMsg,
+        step: stepName || null,
+        attempts: attempts || 1
+      }, ctx);
+    } catch (hookErr) {
+      var hookMsg = hookErr && hookErr.message ? String(hookErr.message) : String(hookErr);
+      consoleObj.warn('workflow.onError hook threw error:', hookMsg);
+    }
+  }
+
   var workflowDefined = false;
 
   function defineWorkflow(spec) {
@@ -175,6 +294,9 @@
     if (spec.bindings !== undefined && spec.bindings !== null && !isPlainObject(spec.bindings)) {
       throw new Error('workflow.bindings must be a plain object');
     }
+    if (spec.onError !== undefined && spec.onError !== null && typeof spec.onError !== 'function') {
+      throw new Error('workflow.onError must be a function');
+    }
 
     var hasRun = typeof spec.run === 'function';
     var hasSteps = Array.isArray(spec.steps);
@@ -203,11 +325,17 @@
           throw new Error('Step "' + st.name + '".when must be a function');
         }
         var trimmedName = st.name.trim();
+        var stepRetry = normalizeRetry(st.retry, 'Step "' + trimmedName + '"');
+        if (st.timeoutMs !== undefined && st.timeoutMs !== null && !isPositiveInt(st.timeoutMs)) {
+          throw new Error('Step "' + trimmedName + '".timeoutMs must be a positive integer');
+        }
         normalizedSteps.push({
           name: trimmedName,
           run: st.run,
           when: st.when,
-          continueOnError: Boolean(st.continueOnError)
+          continueOnError: Boolean(st.continueOnError),
+          retry: stepRetry,
+          timeoutMs: st.timeoutMs != null ? st.timeoutMs : null
         });
         stepNames.push(trimmedName);
       }
@@ -268,30 +396,94 @@
       },
       triggerTask: function (targetTaskId, bindings) {
         return triggerFn(targetTaskId, bindings);
+      },
+      sleep: function (ms) {
+        sleepMs(ms);
       }
     };
 
     if (hasRun) {
-      return spec.run(ctx);
+      safeStepBegin(0, 'run', 1);
+      try {
+        var runResult = spec.run(ctx);
+        safeStepEnd(0, 'run', 'SUCCEEDED', 1, runResult, null);
+        return runResult;
+      } catch (runErr) {
+        var runErrMsg = runErr && runErr.message ? String(runErr.message) : String(runErr);
+        safeStepEnd(0, 'run', 'FAILED', 1, null, runErrMsg);
+        invokeOnError(spec.onError, runErrMsg, 'run', 1, ctx);
+        throw runErr;
+      }
     }
 
     var current = undefined;
     for (var si = 0; si < normalizedSteps.length; si++) {
       var stepDef = normalizedSteps[si];
-      if (typeof stepDef.when === 'function' && !stepDef.when(ctx, current)) {
-        continue;
+      if (typeof stepDef.when === 'function') {
+        var shouldRun = false;
+        try {
+          shouldRun = Boolean(stepDef.when(ctx, current));
+        } catch (whenErr) {
+          var whenErrMsg = whenErr && whenErr.message ? String(whenErr.message) : String(whenErr);
+          safeStepEnd(si, stepDef.name, 'FAILED', 1, null, 'when() error: ' + whenErrMsg);
+          if (stepDef.continueOnError) {
+            consoleObj.warn('Step [' + stepDef.name + '] when() ignored error:', whenErrMsg);
+            current = { skippedError: whenErrMsg };
+            stepOutputs[stepDef.name] = current;
+            continue;
+          }
+          invokeOnError(spec.onError, whenErrMsg, stepDef.name, 1, ctx);
+          throw new Error('Step [' + stepDef.name + '] when() failed: ' + whenErrMsg);
+        }
+        if (!shouldRun) {
+          safeStepEnd(si, stepDef.name, 'SKIPPED', 0, null, null);
+          continue;
+        }
       }
-      try {
-        current = stepDef.run(ctx, current);
-        stepOutputs[stepDef.name] = current;
-      } catch (err) {
-        var errMsg = err && err.message ? String(err.message) : String(err);
+
+      var maxAttempts = 1 + (stepDef.retry ? stepDef.retry.times : 0);
+      var attempt = 0;
+      var succeeded = false;
+      var lastErrMsg = null;
+
+      while (attempt < maxAttempts) {
+        attempt++;
+        safeStepBegin(si, stepDef.name, attempt);
+        var attemptStart = Date.now();
+        try {
+          var stepOut = stepDef.run(ctx, current);
+          if (stepDef.timeoutMs && (Date.now() - attemptStart) > stepDef.timeoutMs) {
+            throw new Error('Step timed out after ' + (Date.now() - attemptStart) + 'ms (limit ' + stepDef.timeoutMs + 'ms)');
+          }
+          current = stepOut;
+          stepOutputs[stepDef.name] = current;
+          safeStepEnd(si, stepDef.name, 'SUCCEEDED', attempt, current, null);
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastErrMsg = err && err.message ? String(err.message) : String(err);
+          if (attempt < maxAttempts) {
+            var delay = computeRetryDelay(stepDef.retry, attempt);
+            consoleObj.warn(
+              'Step [' + stepDef.name + '] attempt ' + attempt + '/' + maxAttempts + ' failed: ' + lastErrMsg +
+              (delay > 0 ? '; retrying in ' + delay + 'ms' : '; retrying immediately')
+            );
+            if (delay > 0) {
+              sleepMs(delay);
+            }
+          }
+        }
+      }
+
+      if (!succeeded) {
+        safeStepEnd(si, stepDef.name, 'FAILED', attempt, null, lastErrMsg);
         if (stepDef.continueOnError) {
-          consoleObj.warn('Step [' + stepDef.name + '] ignored error:', errMsg);
-          current = { skippedError: errMsg };
+          consoleObj.warn('Step [' + stepDef.name + '] ignored error:', lastErrMsg);
+          current = { skippedError: lastErrMsg };
           stepOutputs[stepDef.name] = current;
         } else {
-          throw new Error('Step [' + stepDef.name + '] failed: ' + errMsg);
+          invokeOnError(spec.onError, lastErrMsg, stepDef.name, attempt, ctx);
+          throw new Error('Step [' + stepDef.name + '] failed: ' + lastErrMsg);
         }
       }
     }

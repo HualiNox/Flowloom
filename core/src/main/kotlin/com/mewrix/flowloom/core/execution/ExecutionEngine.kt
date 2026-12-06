@@ -4,7 +4,11 @@ import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
 import com.mewrix.flowloom.core.script.HostFunction
 import com.mewrix.flowloom.core.script.ScriptErrorCode
 import com.mewrix.flowloom.core.script.ScriptSandboxEngine
+import com.mewrix.flowloom.core.script.SandboxContext
+import com.mewrix.flowloom.core.script.SandboxTerminationError
 import com.mewrix.flowloom.core.script.ScriptSandboxException
+import org.mozilla.javascript.Context
+import tools.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.ObjectProvider
@@ -42,6 +46,7 @@ import kotlin.concurrent.withLock
 class ExecutionEngine private constructor(
     private val scriptSandboxEngine: ScriptSandboxEngine,
     private val properties: ExecutionProperties,
+    private val objectMapper: ObjectMapper,
     private val contributorSupplier: () -> List<ExecutionHostContributor>
 ) : DisposableBean {
 
@@ -49,10 +54,12 @@ class ExecutionEngine private constructor(
     constructor(
         scriptSandboxEngine: ScriptSandboxEngine,
         properties: ExecutionProperties,
+        objectMapper: ObjectMapper,
         contributorsProvider: ObjectProvider<ExecutionHostContributor>
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         properties = properties,
+        objectMapper = objectMapper,
         contributorSupplier = {
             contributorsProvider.orderedStream().toList().sortedBy { it.order }
         }
@@ -61,10 +68,12 @@ class ExecutionEngine private constructor(
     constructor(
         scriptSandboxEngine: ScriptSandboxEngine,
         properties: ExecutionProperties = ExecutionProperties(),
-        contributors: List<ExecutionHostContributor> = emptyList()
+        contributors: List<ExecutionHostContributor> = emptyList(),
+        objectMapper: ObjectMapper = ObjectMapper()
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         properties = properties,
+        objectMapper = objectMapper,
         contributorSupplier = { contributors.sortedBy { it.order } }
     )
 
@@ -700,6 +709,9 @@ class ExecutionEngine private constructor(
                 mergedBindings[WorkflowDslRuntime.BINDING_PARAMS] = paramsMap
                 mergedFunctions["emitEvent"] = buildEmitEventFunction(execContext)
                 mergedFunctions["triggerTask"] = buildTriggerTaskFunction(execContext)
+                mergedFunctions[FUNCTION_STEP_BEGIN] = buildStepBeginFunction(handle)
+                mergedFunctions[FUNCTION_STEP_END] = buildStepEndFunction(handle)
+                mergedFunctions[FUNCTION_SLEEP] = buildSleepFunction(handle)
 
                 val result = scriptSandboxEngine.execute(
                     source = definition.script,
@@ -711,6 +723,7 @@ class ExecutionEngine private constructor(
                 )
 
                 if (handle.cancelled.get()) {
+                    val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
                     finalRun = cancelledRun(
                         runId = handle.runId,
                         taskId = definition.id,
@@ -719,11 +732,13 @@ class ExecutionEngine private constructor(
                         startNanos = startNanos,
                         chainDepth = chainDepth,
                         triggerEvent = triggerEvent,
-                        logs = result.logs
+                        logs = result.logs,
+                        steps = steps
                     )
                 } else {
                     val finishedAt = Instant.now()
                     val durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
+                    val steps = handle.finalizeSteps(ExecutionStatus.SUCCEEDED, null)
                     finalRun = ExecutionRun(
                         runId = handle.runId,
                         taskId = definition.id,
@@ -735,6 +750,7 @@ class ExecutionEngine private constructor(
                         instructionsExecuted = result.instructionsExecuted,
                         output = result.value,
                         logs = result.logs,
+                        steps = steps,
                         chainDepth = chainDepth,
                         triggerEvent = triggerEvent
                     )
@@ -744,6 +760,7 @@ class ExecutionEngine private constructor(
             val finishedAt = Instant.now()
             val durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
             if (handle.cancelled.get()) {
+                val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
                 finalRun = cancelledRun(
                     runId = handle.runId,
                     taskId = definition.id,
@@ -752,7 +769,8 @@ class ExecutionEngine private constructor(
                     startNanos = startNanos,
                     chainDepth = chainDepth,
                     triggerEvent = triggerEvent,
-                    logs = ex.logs
+                    logs = ex.logs,
+                    steps = steps
                 )
             } else {
                 val status = if (ex.errorCode == ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT) {
@@ -760,6 +778,7 @@ class ExecutionEngine private constructor(
                 } else {
                     ExecutionStatus.FAILED
                 }
+                val steps = handle.finalizeSteps(status, ex.message)
                 finalRun = ExecutionRun(
                     runId = handle.runId,
                     taskId = definition.id,
@@ -769,6 +788,7 @@ class ExecutionEngine private constructor(
                     finishedAt = finishedAt,
                     durationMs = durationMs,
                     logs = ex.logs,
+                    steps = steps,
                     errorCode = ex.errorCode.getCode(),
                     errorMessage = ex.message,
                     chainDepth = chainDepth,
@@ -777,6 +797,7 @@ class ExecutionEngine private constructor(
             }
         } catch (ex: InterruptedException) {
             Thread.currentThread().interrupt()
+            val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
             finalRun = cancelledRun(
                 handle.runId,
                 definition.id,
@@ -784,10 +805,12 @@ class ExecutionEngine private constructor(
                 startedAt,
                 startNanos,
                 chainDepth,
-                triggerEvent
+                triggerEvent,
+                steps = steps
             )
         } catch (ex: Throwable) {
             if (handle.cancelled.get()) {
+                val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
                 finalRun = cancelledRun(
                     handle.runId,
                     definition.id,
@@ -795,12 +818,15 @@ class ExecutionEngine private constructor(
                     startedAt,
                     startNanos,
                     chainDepth,
-                    triggerEvent
+                    triggerEvent,
+                    steps = steps
                 )
             } else {
                 val finishedAt = Instant.now()
                 val durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
                 val errCode = if (ex is ExecutionException) ex.errorCode.getCode() else "EXECUTION_INTERNAL_ERROR"
+                val errMsg = ex.message ?: "Execution failed"
+                val steps = handle.finalizeSteps(ExecutionStatus.FAILED, errMsg)
                 finalRun = ExecutionRun(
                     runId = handle.runId,
                     taskId = definition.id,
@@ -809,8 +835,9 @@ class ExecutionEngine private constructor(
                     startedAt = startedAt,
                     finishedAt = finishedAt,
                     durationMs = durationMs,
+                    steps = steps,
                     errorCode = errCode,
-                    errorMessage = ex.message ?: "Execution failed",
+                    errorMessage = errMsg,
                     chainDepth = chainDepth,
                     triggerEvent = triggerEvent
                 )
@@ -886,7 +913,8 @@ class ExecutionEngine private constructor(
         startNanos: Long,
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
-        logs: List<com.mewrix.flowloom.core.script.ScriptLogEntry> = emptyList()
+        logs: List<com.mewrix.flowloom.core.script.ScriptLogEntry> = emptyList(),
+        steps: List<StepTrace> = emptyList()
     ): ExecutionRun {
         return ExecutionRun(
             runId = runId,
@@ -897,6 +925,7 @@ class ExecutionEngine private constructor(
             finishedAt = Instant.now(),
             durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis(),
             logs = logs,
+            steps = steps,
             errorCode = "EXECUTION_CANCELLED",
             errorMessage = "Execution was cancelled",
             chainDepth = chainDepth,
@@ -980,6 +1009,76 @@ class ExecutionEngine private constructor(
         }
     }
 
+    private fun buildStepBeginFunction(handle: ActiveRunHandle): HostFunction {
+        return HostFunction { args ->
+            val index = (args.getOrNull(0) as? Number)?.toInt() ?: return@HostFunction null
+            val name = args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() } ?: "step-"
+            val attempt = ((args.getOrNull(2) as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+            handle.onStepBegin(index, name, attempt)
+            null
+        }
+    }
+
+    private fun buildStepEndFunction(handle: ActiveRunHandle): HostFunction {
+        return HostFunction { args ->
+            val index = (args.getOrNull(0) as? Number)?.toInt() ?: return@HostFunction null
+            val name = args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() } ?: "step-"
+            val statusRaw = args.getOrNull(2)?.toString()?.uppercase() ?: StepStatus.SUCCEEDED.name
+            val status = runCatching { StepStatus.valueOf(statusRaw) }.getOrDefault(StepStatus.SUCCEEDED)
+            val attempts = ((args.getOrNull(3) as? Number)?.toInt() ?: 1).coerceAtLeast(0)
+            val outputSummary = serializeStepOutput(args.getOrNull(4))
+            val errorMessage = args.getOrNull(5)?.toString()?.take(MAX_STEP_ERROR_CHARS)
+            handle.onStepEnd(index, name, status, attempts, outputSummary, errorMessage)
+            null
+        }
+    }
+
+    private fun buildSleepFunction(handle: ActiveRunHandle): HostFunction {
+        return HostFunction { args ->
+            val requestedMs = (args.getOrNull(0) as? Number)?.toLong() ?: 0L
+            if (requestedMs <= 0L) {
+                return@HostFunction null
+            }
+            val boundedMs = requestedMs.coerceAtMost(MAX_SINGLE_SLEEP_MS)
+            val scx = Context.getCurrentContext() as? SandboxContext
+            val effectiveMs = if (scx != null && scx.deadlineNanos != Long.MAX_VALUE) {
+                val remainingMs = (scx.deadlineNanos - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) {
+                    scx.terminationErrorCode = ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT
+                    throw SandboxTerminationError(ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT)
+                }
+                minOf(boundedMs, remainingMs)
+            } else {
+                boundedMs
+            }
+
+            if (handle.cancelled.get()) {
+                throw InterruptedException("Execution was cancelled")
+            }
+            Thread.sleep(effectiveMs)
+            if (handle.cancelled.get()) {
+                throw InterruptedException("Execution was cancelled")
+            }
+            scx?.checkBudget()
+            null
+        }
+    }
+
+    private fun serializeStepOutput(value: Any?): String? {
+        if (value == null) {
+            return null
+        }
+        val text = when (value) {
+            is String -> value
+            else -> runCatching { objectMapper.writeValueAsString(value) }.getOrElse { value.toString() }
+        }
+        return if (text.length <= MAX_STEP_OUTPUT_CHARS) {
+            text
+        } else {
+            text.take(MAX_STEP_OUTPUT_CHARS) + "...(truncated)"
+        }
+    }
+
     private fun toStringKeyMap(raw: Any?, label: String): Map<String, Any?> {
         if (raw == null) {
             return emptyMap()
@@ -1008,13 +1107,107 @@ class ExecutionEngine private constructor(
         @Volatile
         var workerThread: Thread? = null
 
+        private val stepLock = ReentrantLock()
+        private val stepTraces = LinkedHashMap<Int, StepTrace>()
+
         @Volatile
         private var currentRun: ExecutionRun = initialRun
         val completion = CompletableFuture<ExecutionRun>()
 
         fun markRunning() {
-            currentRun = currentRun.copy(status = ExecutionStatus.RUNNING)
+            stepLock.withLock {
+                currentRun = currentRun.copy(
+                    status = ExecutionStatus.RUNNING,
+                    steps = snapshotStepsLocked()
+                )
+            }
         }
+
+        fun onStepBegin(index: Int, name: String, attempt: Int) {
+            stepLock.withLock {
+                val existing = stepTraces[index]
+                val trace = if (existing != null) {
+                    existing.copy(
+                        name = name,
+                        status = StepStatus.RUNNING,
+                        finishedAt = null,
+                        durationMs = null,
+                        attempts = attempt,
+                        errorMessage = null
+                    )
+                } else {
+                    StepTrace(
+                        index = index,
+                        name = name,
+                        status = StepStatus.RUNNING,
+                        startedAt = Instant.now(),
+                        attempts = attempt
+                    )
+                }
+                stepTraces[index] = trace
+                currentRun = currentRun.copy(steps = snapshotStepsLocked())
+            }
+        }
+
+        fun onStepEnd(
+            index: Int,
+            name: String,
+            status: StepStatus,
+            attempts: Int,
+            output: String?,
+            errorMessage: String?
+        ) {
+            stepLock.withLock {
+                val now = Instant.now()
+                val existing = stepTraces[index]
+                val startedAt = existing?.startedAt ?: now
+                val durationMs = if (status == StepStatus.SKIPPED) {
+                    0L
+                } else {
+                    Duration.between(startedAt, now).toMillis().coerceAtLeast(0L)
+                }
+                stepTraces[index] = StepTrace(
+                    index = index,
+                    name = name,
+                    status = status,
+                    startedAt = startedAt,
+                    finishedAt = now,
+                    durationMs = durationMs,
+                    attempts = attempts,
+                    output = output,
+                    errorMessage = errorMessage
+                )
+                currentRun = currentRun.copy(steps = snapshotStepsLocked())
+            }
+        }
+
+        fun finalizeSteps(finalStatus: ExecutionStatus, errorMessage: String?): List<StepTrace> {
+            return stepLock.withLock {
+                val now = Instant.now()
+                val danglingStatus = if (finalStatus == ExecutionStatus.CANCELLED) {
+                    StepStatus.CANCELLED
+                } else {
+                    StepStatus.FAILED
+                }
+                for ((idx, trace) in stepTraces.entries) {
+                    if (trace.status == StepStatus.RUNNING) {
+                        val durationMs = Duration.between(trace.startedAt, now).toMillis().coerceAtLeast(0L)
+                        stepTraces[idx] = trace.copy(
+                            status = danglingStatus,
+                            finishedAt = now,
+                            durationMs = durationMs,
+                            errorMessage = trace.errorMessage ?: errorMessage
+                        )
+                    }
+                }
+                val snapshot = snapshotStepsLocked()
+                currentRun = currentRun.copy(steps = snapshot)
+                snapshot
+            }
+        }
+
+        private fun snapshotStepsLocked(): List<StepTrace> =
+            stepTraces.values.sortedBy { it.index }
 
         fun snapshotRun(): ExecutionRun = currentRun
     }
@@ -1055,5 +1248,14 @@ class ExecutionEngine private constructor(
                 lastChangedAt = lastChangedAt
             )
         }
+    }
+
+    companion object {
+        private const val FUNCTION_STEP_BEGIN = "__flowloomStepBegin"
+        private const val FUNCTION_STEP_END = "__flowloomStepEnd"
+        private const val FUNCTION_SLEEP = "__flowloomSleep"
+        private const val MAX_SINGLE_SLEEP_MS = 30_000L
+        private const val MAX_STEP_OUTPUT_CHARS = 2_048
+        private const val MAX_STEP_ERROR_CHARS = 1_024
     }
 }

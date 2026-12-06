@@ -66,6 +66,42 @@ enum class ExecutionStatus(val isTerminal: Boolean) {
 }
 
 /**
+ * 工作流单个步骤的执行状态。
+ */
+enum class StepStatus {
+    RUNNING,
+    SUCCEEDED,
+    FAILED,
+    SKIPPED,
+    CANCELLED
+}
+
+/**
+ * 工作流单步执行轨迹记录。
+ *
+ * @property index 步骤在流水线中的顺序索引（从 0 开始）
+ * @property name 步骤名称
+ * @property status 步骤状态
+ * @property startedAt 步骤首次开始执行时间
+ * @property finishedAt 步骤结束时间
+ * @property durationMs 步骤总耗时（毫秒，含重试等待）
+ * @property attempts 实际尝试次数（跳过为 0，正常为 1，发生重试时 > 1）
+ * @property output 步骤输出摘要（JSON 文本，已做长度截断）
+ * @property errorMessage 步骤失败时的错误描述
+ */
+data class StepTrace(
+    val index: Int,
+    val name: String,
+    val status: StepStatus,
+    val startedAt: Instant,
+    val finishedAt: Instant? = null,
+    val durationMs: Long? = null,
+    val attempts: Int = 1,
+    val output: String? = null,
+    val errorMessage: String? = null
+)
+
+/**
  * 注册到执行引擎中的任务定义。
  *
  * @property id 任务唯一标识
@@ -118,6 +154,7 @@ data class ExecutionRun(
     val output: Any? = null,
     val outputChanged: Boolean = false,
     val logs: List<ScriptLogEntry> = emptyList(),
+    val steps: List<StepTrace> = emptyList(),
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val chainDepth: Int = 0,

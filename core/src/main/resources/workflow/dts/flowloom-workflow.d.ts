@@ -46,6 +46,20 @@ interface WorkflowContext {
     taskId: string,
     bindings?: Record<string, unknown>,
   ): string | null;
+  /** 可取消的同步休眠（受单次运行总超时预算约束） */
+  sleep(ms: number): void;
+}
+
+/** 步骤重试策略配置 */
+interface WorkflowRetryOptions {
+  /** 最大重试次数（不含首次执行，例如 2 表示最多执行 3 次） */
+  times: number;
+  /** 初始重试间隔（毫秒，默认 200） */
+  delayMs?: number;
+  /** 退避策略：fixed 固定间隔 / exponential 指数退避（默认 fixed） */
+  backoff?: 'fixed' | 'exponential';
+  /** 指数退避单次等待上限（毫秒，默认 10000） */
+  maxDelayMs?: number;
 }
 
 /** 单个流水线步骤的可选控制配置 */
@@ -54,6 +68,10 @@ interface WorkflowStepOptions<TPrev = unknown> {
   when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
   /** 若为 true，当前步骤抛错时记录 warn 日志并继续执行后续步骤 */
   continueOnError?: boolean;
+  /** 失败重试策略（可直接传重试次数或详细配置） */
+  retry?: number | WorkflowRetryOptions;
+  /** 单次尝试耗时上限（毫秒，超时后按失败处理并可触发 retry / onError） */
+  timeoutMs?: number;
 }
 
 /** 工作流步骤节点定义 */
@@ -63,6 +81,15 @@ interface WorkflowStepDefinition<TPrev = any, TOut = any> {
   readonly run: (ctx: WorkflowContext, prev: TPrev) => TOut;
   readonly when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
   readonly continueOnError?: boolean;
+  readonly retry?: WorkflowRetryOptions;
+  readonly timeoutMs?: number;
+}
+
+/** 工作流失败错误上下文（传入 onError 钩子） */
+interface WorkflowErrorContext {
+  readonly message: string;
+  readonly step: string | null;
+  readonly attempts: number;
 }
 
 /**
@@ -97,6 +124,8 @@ type WorkflowDefinitionSpec<TResult = unknown> =
       maxInstructions?: number;
       /** 默认参数绑定（合入 ctx.params） */
       bindings?: Record<string, unknown>;
+      /** 失败回调钩子（适合发送告警通知；执行完毕后本次运行仍标记为失败） */
+      onError?: (error: WorkflowErrorContext, ctx: WorkflowContext) => unknown;
       /** 顺序编排步骤列表 */
       steps: ReadonlyArray<WorkflowStepDefinition<any, any>>;
       run?: never;
@@ -111,6 +140,8 @@ type WorkflowDefinitionSpec<TResult = unknown> =
       timeoutMs?: number;
       maxInstructions?: number;
       bindings?: Record<string, unknown>;
+      /** 失败回调钩子（适合发送告警通知；执行完毕后本次运行仍标记为失败） */
+      onError?: (error: WorkflowErrorContext, ctx: WorkflowContext) => unknown;
       /** 单函数入口处理器 */
       run: (ctx: WorkflowContext) => TResult;
       steps?: never;
