@@ -32,7 +32,8 @@ class AuthFilter(
             "${HttpMethod.POST.name()} /api/v1/agent/register",
             "${HttpMethod.POST.name()} /api/v1/agent/register/confirm",
             "${HttpMethod.POST.name()} /api/v1/agent/heartbeat",
-            "${HttpMethod.PUT.name()} /api/v1/agent/metadata"
+            "${HttpMethod.PUT.name()} /api/v1/agent/metadata",
+            "${HttpMethod.GET.name()} /api/v1/agent/ws"
         )
     }
 

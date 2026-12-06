@@ -9,6 +9,8 @@ import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.math.ec.rfc8032.Ed25519
 import org.springframework.stereotype.Component
+import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -41,6 +43,123 @@ class EncryptedBytesPayload(
 )
 
 /**
+ * WebSocket 握手阶段的双向会话密钥派生结果。
+ *
+ * @property serverPubKey 服务端临时 X25519 公钥（32 字节 Base64URL）
+ * @property session 持有双向 AES-256-GCM 密钥与严格单调序号的加密会话
+ */
+class WsSessionHandshakeResult(
+    val serverPubKey: String,
+    val session: AgentWsCryptoSession
+)
+
+/**
+ * 单条 Agent WebSocket 连接的双向加密会话。
+ *
+ * 二进制帧结构：`u64be(seq) || AES-256-GCM(key, nonce = dirPrefix || u64be(seq), aad = u64be(seq), plaintext)`。
+ * 接收端强制校验 `seq > lastReceivedSeq` 以防止帧重放或乱序注入。
+ */
+class AgentWsCryptoSession(
+    private val c2sKey: ByteArray,
+    private val s2cKey: ByteArray
+) : AutoCloseable {
+    companion object {
+        private const val SEQ_BYTES = Long.SIZE_BYTES
+        private const val GCM_NONCE_BYTES = 12
+        private const val GCM_TAG_BYTES = 16
+        private const val GCM_TAG_BITS = 128
+        private val C2S_NONCE_PREFIX = "C2S1".toByteArray(Charsets.US_ASCII)
+        private val S2C_NONCE_PREFIX = "S2C1".toByteArray(Charsets.US_ASCII)
+    }
+
+    private val sendLock = Any()
+    private val recvLock = Any()
+    private var nextSendSeq: Long = 1L
+    private var lastReceivedSeq: Long = 0L
+
+    @Volatile
+    private var closed: Boolean = false
+
+    fun encryptServerFrame(plaintext: ByteArray): ByteArray {
+        synchronized(sendLock) {
+            check(!closed) { "WebSocket crypto session is closed" }
+            val seq = nextSendSeq
+            check(seq > 0L) { "WebSocket frame sequence overflow" }
+            nextSendSeq = seq + 1L
+
+            val seqBytes = ByteBuffer.allocate(SEQ_BYTES).putLong(seq).array()
+            val nonce = buildNonce(S2C_NONCE_PREFIX, seqBytes)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(s2cKey, "AES"),
+                GCMParameterSpec(GCM_TAG_BITS, nonce)
+            )
+            cipher.updateAAD(seqBytes)
+            val ciphertext = cipher.doFinal(plaintext)
+
+            return ByteArray(SEQ_BYTES + ciphertext.size).apply {
+                System.arraycopy(seqBytes, 0, this, 0, SEQ_BYTES)
+                System.arraycopy(ciphertext, 0, this, SEQ_BYTES, ciphertext.size)
+            }
+        }
+    }
+
+    fun decryptClientFrame(frameBytes: ByteArray): ByteArray? {
+        if (frameBytes.size < SEQ_BYTES + GCM_TAG_BYTES) {
+            return null
+        }
+
+        synchronized(recvLock) {
+            if (closed) {
+                return null
+            }
+
+            val seqBytes = frameBytes.copyOfRange(0, SEQ_BYTES)
+            val seq = ByteBuffer.wrap(seqBytes).long
+            if (seq <= 0L || seq <= lastReceivedSeq) {
+                return null
+            }
+
+            val nonce = buildNonce(C2S_NONCE_PREFIX, seqBytes)
+            val plaintext = try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(
+                    Cipher.DECRYPT_MODE,
+                    SecretKeySpec(c2sKey, "AES"),
+                    GCMParameterSpec(GCM_TAG_BITS, nonce)
+                )
+                cipher.updateAAD(seqBytes)
+                cipher.doFinal(frameBytes, SEQ_BYTES, frameBytes.size - SEQ_BYTES)
+            } catch (_: GeneralSecurityException) {
+                return null
+            }
+
+            lastReceivedSeq = seq
+            return plaintext
+        }
+    }
+
+    override fun close() {
+        synchronized(sendLock) {
+            synchronized(recvLock) {
+                if (!closed) {
+                    closed = true
+                    c2sKey.fill(0)
+                    s2cKey.fill(0)
+                }
+            }
+        }
+    }
+
+    private fun buildNonce(prefix: ByteArray, seqBytes: ByteArray): ByteArray =
+        ByteArray(GCM_NONCE_BYTES).apply {
+            System.arraycopy(prefix, 0, this, 0, prefix.size)
+            System.arraycopy(seqBytes, 0, this, prefix.size, seqBytes.size)
+        }
+}
+
+/**
  * Agent 握手与响应通道加解密及验签组件。
  *
  * - 校验客户端临时 X25519 公钥与长期 Ed25519 签名公钥（32 字节 Base64URL）；
@@ -58,6 +177,8 @@ class AgentChallengeCrypto {
         private const val GCM_NONCE_BYTES = 12
         private const val GCM_TAG_BITS = 128
         private val HKDF_INFO = "flowloom-s2c-v1".toByteArray(Charsets.UTF_8)
+        private val WS_C2S_HKDF_INFO = "flowloom-ws-c2s-v1".toByteArray(Charsets.UTF_8)
+        private val WS_S2C_HKDF_INFO = "flowloom-ws-s2c-v1".toByteArray(Charsets.UTF_8)
     }
 
     private val secureRandom = SecureRandom()
@@ -157,6 +278,46 @@ class AgentChallengeCrypto {
     }
 
     /**
+     * 为 Agent WebSocket 长连接派生服务端临时公钥与双向 AES-256-GCM 会话密钥。
+     *
+     * @param clientEphemeralPubKey 客户端临时 X25519 公钥（32 字节原始字节）
+     * @return 包含 `X-Server-Pubkey` 与双向加密会话的结果；共享秘密全零时返回 null
+     */
+    fun deriveWsSessionKeys(clientEphemeralPubKey: ByteArray): WsSessionHandshakeResult? {
+        val clientPubParams = try {
+            X25519PublicKeyParameters(clientEphemeralPubKey, 0)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+
+        val serverPriv = X25519PrivateKeyParameters(secureRandom)
+        val serverPubBytes = serverPriv.generatePublicKey().encoded
+        val agreement = X25519Agreement().apply { init(serverPriv) }
+        val sharedSecret = ByteArray(agreement.agreementSize)
+
+        return try {
+            agreement.calculateAgreement(clientPubParams, sharedSecret, 0)
+            if (sharedSecret.all { it == 0.toByte() }) {
+                return null
+            }
+
+            val salt = ByteArray(clientEphemeralPubKey.size + serverPubBytes.size).apply {
+                System.arraycopy(clientEphemeralPubKey, 0, this, 0, clientEphemeralPubKey.size)
+                System.arraycopy(serverPubBytes, 0, this, clientEphemeralPubKey.size, serverPubBytes.size)
+            }
+
+            val c2sKey = expandHkdfKey(sharedSecret, salt, WS_C2S_HKDF_INFO)
+            val s2cKey = expandHkdfKey(sharedSecret, salt, WS_S2C_HKDF_INFO)
+            WsSessionHandshakeResult(
+                serverPubKey = EncodingSupport.encodeBase64Url(serverPubBytes),
+                session = AgentWsCryptoSession(c2sKey = c2sKey, s2cKey = s2cKey)
+            )
+        } finally {
+            sharedSecret.fill(0)
+        }
+    }
+
+    /**
      * 生成服务端临时 X25519 密钥对，派生 AES-256-GCM 密钥并加密任意明文字节流。
      *
      * @param clientEphemeralPubKey 客户端临时 X25519 公钥（32 字节原始字节）
@@ -211,6 +372,14 @@ class AgentChallengeCrypto {
             sharedSecret.fill(0)
             aesKeyBytes.fill(0)
         }
+    }
+
+    private fun expandHkdfKey(sharedSecret: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
+        val key = ByteArray(AES_KEY_BYTES)
+        val hkdf = HKDFBytesGenerator(SHA256Digest())
+        hkdf.init(HKDFParameters(sharedSecret, salt, info))
+        hkdf.generateBytes(key, 0, key.size)
+        return key
     }
 
     private fun decodeFixedLengthBase64Url(encoded: String?, expectedBytes: Int): ByteArray? =

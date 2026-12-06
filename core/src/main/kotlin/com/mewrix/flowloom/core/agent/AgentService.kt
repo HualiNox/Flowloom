@@ -23,10 +23,12 @@ import com.mewrix.flowloom.core.agent.mapper.AgentMapper
 import com.mewrix.flowloom.core.agent.mapper.AgentRegistrationMapper
 import com.mewrix.flowloom.core.agent.mapper.AgentSnapshotMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
+import com.mewrix.flowloom.core.agent.ws.AgentWsRegistry
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.codec.EncodingSupport
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
+import com.mewrix.flowloom.core.common.http.ErrorCode
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -50,6 +52,7 @@ import kotlin.math.abs
  * @param instanceService 实例信息服务，用于读取当前实例对外访问 URL
  * @param agentProperties Agent 相关配置项
  * @param agentChallengeCrypto Agent 握手密钥协商、挑战加密与 Ed25519 验签组件
+ * @param agentWsRegistry Agent WebSocket 活跃连接注册表
  */
 @Service
 class AgentService(
@@ -58,7 +61,8 @@ class AgentService(
     private val agentSnapshotMapper: AgentSnapshotMapper,
     private val instanceService: InstanceService,
     private val agentProperties: AgentProperties,
-    private val agentChallengeCrypto: AgentChallengeCrypto
+    private val agentChallengeCrypto: AgentChallengeCrypto,
+    private val agentWsRegistry: AgentWsRegistry
 ) {
     companion object {
         private const val TOKEN_BYTES = 32
@@ -77,8 +81,30 @@ class AgentService(
     private val log = LoggerFactory.getLogger(AgentService::class.java)
     private val secureRandom = SecureRandom()
 
-    /** `/register` 请求头 `X-Nonce` 短期防重放缓存，key 为规范化 Base64URL Nonce，value 为过期时间 */
+    /** `/register` 与 `/ws` 握手请求头 `X-Nonce` 短期防重放缓存，key 为规范化 Base64URL Nonce，value 为过期时间 */
     private val seenNonces = ConcurrentHashMap<String, Instant>()
+
+    /**
+     * 校验 WebSocket 握手请求的时间戳与 `X-Nonce` 并原子消费防重放 Nonce。
+     *
+     * @param timestampHeader 请求头 `X-Timestamp`
+     * @param nonceHeader 请求头 `X-Nonce`
+     * @return 校验通过返回 null；失败返回对应的 [ErrorCode]
+     */
+    fun validateAndConsumeWsHandshakeNonce(
+        timestampHeader: String?,
+        nonceHeader: String?
+    ): ErrorCode? {
+        val now = Instant.now()
+        val requestTimestamp = parseValidTimestamp(timestampHeader, now)
+            ?: return AgentErrorCode.INVALID_REQUEST_TIMESTAMP
+        val requestNonceKey = parseRequestNonceKey(nonceHeader)
+            ?: return AgentErrorCode.INVALID_REQUEST_NONCE
+        if (!consumeRequestNonce("ws:$requestNonceKey", requestTimestamp, now)) {
+            return AgentErrorCode.INVALID_REQUEST_NONCE
+        }
+        return null
+    }
 
     /**
      * 生成一次性临时注册 token，将其 SHA-256 哈希写入 `agent_registration` 表，同时返回明文 token 与实例对外访问 URL。
@@ -358,7 +384,7 @@ class AgentService(
         }
 
         val snapshot = agentSnapshotMapper.findByAgentId(agentId)
-        return Result.success(updatedAgent.toResponse(snapshot))
+        return Result.success(updatedAgent.toResponse(snapshot, now))
     }
 
     /**
@@ -406,9 +432,10 @@ class AgentService(
      * @return 包含已注册 Agent 列表的 [AgentListResponse]
      */
     fun listAgents(): AgentListResponse {
+        val now = Instant.now()
         val snapshotsByAgentId = agentSnapshotMapper.findAll().associateBy { it.agentId }
         return AgentListResponse(
-            agents = agentMapper.findAll().map { it.toResponse(snapshotsByAgentId[it.id]) }
+            agents = agentMapper.findAll().map { it.toResponse(snapshotsByAgentId[it.id], now) }
         )
     }
 
@@ -426,12 +453,13 @@ class AgentService(
         val agent = agentMapper.findById(agentId)
             ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
 
+        val now = Instant.now()
         val snapshot = agentSnapshotMapper.findByAgentId(agentId)
-        return Result.success(agent.toResponse(snapshot))
+        return Result.success(agent.toResponse(snapshot, now))
     }
 
     /**
-     * 删除指定已注册 Agent，并清理其尚未核销的待确认挑战绑定。
+     * 删除指定已注册 Agent，并清理其尚未核销的待确认挑战绑定及活跃 WS 会话。
      *
      * @param agentId 待删除的 Agent 唯一标识
      * @return 删除成功返回空成功结果；格式非法或不存在返回对应业务错误码
@@ -447,6 +475,7 @@ class AgentService(
         }
 
         agentRegistrationMapper.clearAllPendingByAgentId(agentId)
+        agentWsRegistry.closeForDeletedAgent(agentId)
         return Result.success()
     }
 
@@ -585,8 +614,9 @@ class AgentService(
         return trimmed
     }
 
-    private fun Agent.toResponse(snapshot: AgentSnapshot? = null): AgentResponse =
-        AgentResponse(
+    private fun Agent.toResponse(snapshot: AgentSnapshot? = null, now: Instant = Instant.now()): AgentResponse {
+        val connection = agentWsRegistry.resolveConnectionState(id, lastHeartbeatAt, now)
+        return AgentResponse(
             id = id,
             hostname = hostname,
             tag = tag,
@@ -594,11 +624,14 @@ class AgentService(
             os = os,
             arch = arch,
             fingerprint = fingerprint,
+            online = connection.online,
+            transport = connection.transport,
             createdAt = createdAt,
             updatedAt = updatedAt,
             lastHeartbeatAt = lastHeartbeatAt,
             snapshot = snapshot?.toResponse()
         )
+    }
 
     private fun AgentSnapshot.toResponse(): AgentSnapshotResponse =
         AgentSnapshotResponse(

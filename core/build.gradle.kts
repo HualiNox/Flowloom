@@ -23,6 +23,7 @@ dependencies {
     // 核心框架与 Web
     implementation("org.springframework.boot:spring-boot-starter")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
+    implementation("org.springframework.boot:spring-boot-starter-websocket")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
 
     // 数据库与结构迁移
