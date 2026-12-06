@@ -44,10 +44,10 @@ docker compose up -d
 # 查看启动日志（日志会提示初始密码文件路径，不直接输出明文）
 docker compose logs -f core
 
-# 快速读取首次启动生成的随机管理员初始密码（默认用户名：admin）
-docker compose exec core cat /data/secrets/initialAdminPassword
+# 快速读取首次启动生成的随机管理员初始密码（默认用户名：admin，追加换行避免与命令行提示符混在一行）
+docker compose exec core sh -c 'cat /data/secrets/initialAdminPassword && echo'
 # 或直接通过容器名读取
-docker exec flowloom-core cat /data/secrets/initialAdminPassword
+docker exec flowloom-core sh -c 'cat /data/secrets/initialAdminPassword && echo'
 ```
 
 > 首次引导确认或重置管理员账号密码后，`/data/secrets/initialAdminPassword` 会自动删除。
