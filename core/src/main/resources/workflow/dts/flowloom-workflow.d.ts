@@ -84,7 +84,7 @@ interface WorkflowStepOptions<TPrev = unknown> {
    */
   dependsOn?: readonly string[];
   /** 条件守卫：返回 false 时跳过该步骤 */
-  when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
+  when?: (ctx: WorkflowContext, prev: TPrev) => boolean | Promise<boolean>;
   /** 若为 true，当前步骤抛错时记录 warn 日志并继续执行后续步骤 */
   continueOnError?: boolean;
   /** 失败重试策略（可直接传重试次数或详细配置） */
@@ -99,7 +99,7 @@ interface WorkflowStepDefinition<TPrev = any, TOut = any> {
   readonly name: string;
   readonly run: (ctx: WorkflowContext, prev: TPrev) => TOut;
   readonly dependsOn?: readonly string[];
-  readonly when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
+  readonly when?: (ctx: WorkflowContext, prev: TPrev) => boolean | Promise<boolean>;
   readonly continueOnError?: boolean;
   readonly retry?: WorkflowRetryOptions;
   readonly timeoutMs?: number;

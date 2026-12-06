@@ -1054,7 +1054,7 @@ class ExecutionEngine private constructor(
                 plainBindings.putAll(definition.defaultBindings)
 
                 val hostTargets = LinkedHashMap<String, MutableMap<String, HostFunction>>()
-                val enabledHosts = linkedSetOf("shell")
+                val enabledHosts = linkedSetOf("shell", "fetch")
 
                 for (contributor in contributorSupplier()) {
                     val contributedBindings = contributor.contributeBindings(execContext)

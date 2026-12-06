@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use boa_engine::object::ObjectInitializer;
+use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsPromise, JsTypedArray};
 use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source,
@@ -15,6 +16,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::api::ws::WsClientFrame;
 use crate::server::WsOutboundMessage;
+use crate::workflow::fetch::{
+    FetchError, FetchRedirectMode, FetchRequestSpec, PendingFetchRegistry, PollTermination,
+    build_default_fetch_client,
+};
 use crate::workflow::shell::{
     ShellError, ShellInvocation, ShellLogSink, ShellOptions, execute_shell,
 };
@@ -53,6 +58,7 @@ pub(crate) struct WorkflowExecutionOutcome {
 struct RunShared {
     run_id: String,
     tokio_handle: Handle,
+    http_client: reqwest::Client,
     outbound_tx: mpsc::Sender<WsOutboundMessage>,
     next_frame_id: Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
@@ -70,6 +76,7 @@ struct ContextEnv {
     shared: Arc<RunShared>,
     step_scope: Arc<AtomicI32>,
     effective_cancel: Arc<AtomicBool>,
+    pending_fetches: Arc<PendingFetchRegistry>,
 }
 
 enum RuntimeMode {
@@ -330,9 +337,12 @@ pub(crate) fn run_workflow_blocking(
 
     let runtime_env = build_builtin_env(&spec.run_id, &spec.execution);
 
+    let http_client = build_default_fetch_client();
+
     let shared = Arc::new(RunShared {
         run_id: spec.run_id.clone(),
-        tokio_handle,
+        tokio_handle: tokio_handle.clone(),
+        http_client: http_client.clone(),
         outbound_tx,
         next_frame_id,
         cancel_flag: Arc::clone(&cancel_flag),
@@ -343,10 +353,19 @@ pub(crate) fn run_workflow_blocking(
         streamed_log_bytes: AtomicUsize::new(0),
     });
 
+    let main_fetches = Arc::new(PendingFetchRegistry::new(
+        tokio_handle,
+        http_client,
+        Arc::clone(&cancel_flag),
+        Arc::clone(&cancel_flag),
+        deadline,
+    ));
+
     let main_env = ContextEnv {
         shared: Arc::clone(&shared),
         step_scope: Arc::new(AtomicI32::new(-1)),
         effective_cancel: Arc::clone(&cancel_flag),
+        pending_fetches: main_fetches,
     };
 
     let mut context = build_boa_context(&spec);
@@ -370,6 +389,13 @@ pub(crate) fn run_workflow_blocking(
 
     match context.eval(Source::from_bytes(spec.script.as_bytes())) {
         Ok(js_val) => {
+            if let Err(err) = context.run_jobs() {
+                return classify_error(err, &shared, started_at);
+            }
+            let settled_val = match resolve_top_level_value(&mut context, js_val) {
+                Ok(v) => v,
+                Err(err) => return classify_error(err, &shared, started_at),
+            };
             if shared.cancel_flag.load(Ordering::Relaxed) {
                 return WorkflowExecutionOutcome {
                     status: "CANCELLED",
@@ -380,7 +406,17 @@ pub(crate) fn run_workflow_blocking(
                     error_message: Some("Execution was cancelled".to_string()),
                 };
             }
-            let output = js_value_to_json(&js_val, &mut context);
+            if Instant::now() >= shared.deadline {
+                return WorkflowExecutionOutcome {
+                    status: "TIMEOUT",
+                    output: None,
+                    logs: shared.snapshot_logs(),
+                    duration_ms: elapsed_ms(started_at),
+                    error_code: Some("SCRIPT_EXECUTION_TIMEOUT"),
+                    error_message: Some("Workflow script execution timed out on agent".to_string()),
+                };
+            }
+            let output = js_value_to_json(&settled_val, &mut context);
             WorkflowExecutionOutcome {
                 status: "SUCCEEDED",
                 output,
@@ -533,7 +569,8 @@ fn install_runtime_globals(
     // 3. 注入 console
     install_console(context, env)?;
 
-    // 4. 注入步骤上报、可取消 sleep、以及 Core 编排级联 RPC（emitEvent / triggerTask）
+    // 4. 注入微任务驱动、步骤上报、可取消 sleep、以及 Core 编排级联 RPC（emitEvent / triggerTask）
+    install_run_jobs_hook(context)?;
     install_step_hooks(context, env)?;
     install_sleep_hook(context, env)?;
     install_core_orchestration_hooks(context, env)?;
@@ -543,6 +580,13 @@ fn install_runtime_globals(
         || spec.enabled_hosts.iter().any(|h| h == "shell");
     if shell_enabled {
         install_shell_api(context, env)?;
+    }
+
+    // 6. 注入 Agent 本地异步 HTTP Fetch 宿主能力（默认启用，除非明确禁用）
+    let fetch_enabled = spec.enabled_hosts.is_empty()
+        || spec.enabled_hosts.iter().any(|h| h == "fetch" || h == "http");
+    if fetch_enabled {
+        install_fetch_hooks(context, env)?;
     }
 
     Ok(())
@@ -846,10 +890,18 @@ fn run_dag_worker_step(
     continue_on_error: bool,
     step_outputs: Value,
 ) -> DagWorkerOutcome {
+    let worker_fetches = Arc::new(PendingFetchRegistry::new(
+        shared.tokio_handle.clone(),
+        shared.http_client.clone(),
+        Arc::clone(&shared.cancel_flag),
+        Arc::clone(dag_cancel),
+        shared.deadline,
+    ));
     let worker_env = ContextEnv {
         shared: Arc::clone(shared),
         step_scope: Arc::new(AtomicI32::new(step_index)),
         effective_cancel: Arc::clone(dag_cancel),
+        pending_fetches: worker_fetches,
     };
     let result_slot = Arc::new(Mutex::new(None));
     let mut worker_ctx = build_boa_context(spec);
@@ -1106,6 +1158,343 @@ fn install_sleep_hook(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
 
     context.register_global_builtin_callable(js_string!("__flowloomSleep"), 1, sleep_fn)?;
     Ok(())
+}
+
+fn resolve_top_level_value(context: &mut Context, val: JsValue) -> JsResult<JsValue> {
+    let Some(obj) = val.as_object() else {
+        return Ok(val);
+    };
+    let then_prop = obj.get(js_string!("then"), context)?;
+    if !then_prop.is_callable() {
+        return Ok(val);
+    }
+
+    let settle_prop = context
+        .global_object()
+        .get(js_string!("__flowloomSettlePromise"), context)?;
+    if let Some(settle_fn) = settle_prop.as_callable() {
+        return settle_fn.call(&JsValue::undefined(), &[val], context);
+    }
+
+    if let Ok(promise) = JsPromise::from_object(obj) {
+        return promise.await_blocking(context);
+    }
+    Ok(val)
+}
+
+fn install_run_jobs_hook(context: &mut Context) -> JsResult<()> {
+    let run_jobs_fn = NativeFunction::from_fn_ptr(|_this, _args, ctx| {
+        ctx.run_jobs()?;
+        Ok(JsValue::undefined())
+    });
+    context.register_global_builtin_callable(js_string!("__flowloomRunJobs"), 0, run_jobs_fn)?;
+    Ok(())
+}
+
+fn install_fetch_hooks(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
+    let env_start = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
+    let fetch_start_fn = unsafe {
+        NativeFunction::from_closure(move |_this, args, ctx| {
+            env_start.check_active()?;
+            let req_val = args.get_or_undefined(0);
+            let spec = parse_fetch_request_spec(req_val, ctx)?;
+            match env_start.pending_fetches.start_fetch(spec) {
+                Ok(id) => Ok(JsValue::from(id as f64)),
+                Err(msg) => Err(JsNativeError::error().with_message(msg).into()),
+            }
+        })
+    };
+
+    let env_poll = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
+    let fetch_poll_fn = unsafe {
+        NativeFunction::from_closure(move |_this, args, ctx| {
+            env_poll.check_active()?;
+            let wait_arg = args.get_or_undefined(0);
+            let max_wait = if wait_arg.is_null_or_undefined() {
+                None
+            } else {
+                let ms = wait_arg.to_number(ctx)?;
+                if ms.is_finite() && ms >= 0.0 {
+                    Some(Duration::from_millis((ms.floor() as u64).min(30_000)))
+                } else {
+                    Some(Duration::ZERO)
+                }
+            };
+
+            let batch = match env_poll.pending_fetches.poll_ready(max_wait) {
+                Ok(items) => items,
+                Err(PollTermination::Cancelled) => {
+                    return Err(JsError::from_opaque(JsValue::from(js_string!(
+                        CANCEL_SENTINEL
+                    ))));
+                }
+                Err(PollTermination::RunTimedOut) => {
+                    return Err(JsError::from_opaque(JsValue::from(js_string!(
+                        TIMEOUT_SENTINEL
+                    ))));
+                }
+            };
+
+            let arr = JsArray::new(ctx)?;
+            for (id, outcome) in batch {
+                let entry = match outcome {
+                    Ok(resp) => {
+                        let headers_arr = JsArray::new(ctx)?;
+                        for (k, v) in resp.headers {
+                            let pair = JsArray::new(ctx)?;
+                            pair.push(JsValue::from(JsString::from(k)), ctx)?;
+                            pair.push(JsValue::from(JsString::from(v)), ctx)?;
+                            headers_arr.push(pair, ctx)?;
+                        }
+                        let ab = JsArrayBuffer::new(resp.body.len(), ctx)?;
+                        if !resp.body.is_empty() {
+                            let mut dst = ab.data_mut().ok_or_else(|| {
+                                JsNativeError::error()
+                                    .with_message("Failed to write response ArrayBuffer")
+                            })?;
+                            dst.copy_from_slice(&resp.body);
+                        }
+                        ObjectInitializer::new(ctx)
+                            .property(js_string!("id"), id as f64, Attribute::all())
+                            .property(js_string!("ok"), true, Attribute::all())
+                            .property(js_string!("status"), resp.status as i32, Attribute::all())
+                            .property(
+                                js_string!("statusText"),
+                                JsString::from(resp.status_text),
+                                Attribute::all(),
+                            )
+                            .property(js_string!("url"), JsString::from(resp.url), Attribute::all())
+                            .property(js_string!("redirected"), resp.redirected, Attribute::all())
+                            .property(js_string!("headers"), headers_arr, Attribute::all())
+                            .property(js_string!("body"), ab, Attribute::all())
+                            .build()
+                    }
+                    Err(FetchError::Cancelled) => {
+                        return Err(JsError::from_opaque(JsValue::from(js_string!(
+                            CANCEL_SENTINEL
+                        ))));
+                    }
+                    Err(FetchError::RunTimedOut) => {
+                        return Err(JsError::from_opaque(JsValue::from(js_string!(
+                            TIMEOUT_SENTINEL
+                        ))));
+                    }
+                    Err(FetchError::Aborted(msg)) => ObjectInitializer::new(ctx)
+                        .property(js_string!("id"), id as f64, Attribute::all())
+                        .property(js_string!("ok"), false, Attribute::all())
+                        .property(
+                            js_string!("errorName"),
+                            js_string!("AbortError"),
+                            Attribute::all(),
+                        )
+                        .property(js_string!("message"), JsString::from(msg), Attribute::all())
+                        .build(),
+                    Err(FetchError::RequestTimedOut(msg)) => ObjectInitializer::new(ctx)
+                        .property(js_string!("id"), id as f64, Attribute::all())
+                        .property(js_string!("ok"), false, Attribute::all())
+                        .property(
+                            js_string!("errorName"),
+                            js_string!("TimeoutError"),
+                            Attribute::all(),
+                        )
+                        .property(js_string!("message"), JsString::from(msg), Attribute::all())
+                        .build(),
+                    Err(FetchError::TypeError(msg)) => ObjectInitializer::new(ctx)
+                        .property(js_string!("id"), id as f64, Attribute::all())
+                        .property(js_string!("ok"), false, Attribute::all())
+                        .property(
+                            js_string!("errorName"),
+                            js_string!("TypeError"),
+                            Attribute::all(),
+                        )
+                        .property(js_string!("message"), JsString::from(msg), Attribute::all())
+                        .build(),
+                };
+                arr.push(entry, ctx)?;
+            }
+            Ok(arr.into())
+        })
+    };
+
+    let env_abort = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
+    let fetch_abort_fn = unsafe {
+        NativeFunction::from_closure(move |_this, args, ctx| {
+            let id_num = args.get_or_undefined(0).to_number(ctx)?;
+            if id_num.is_finite() && id_num > 0.0 {
+                env_abort.pending_fetches.abort_fetch(id_num as u64);
+            }
+            Ok(JsValue::undefined())
+        })
+    };
+
+    let buffer_to_text_fn = NativeFunction::from_fn_ptr(|_this, args, ctx| {
+        let val = args.get_or_undefined(0);
+        let bytes = extract_binary_bytes(val, ctx)?.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(JsValue::from(JsString::from(text)))
+    });
+
+    let text_to_buffer_fn = NativeFunction::from_fn_ptr(|_this, args, ctx| {
+        let val = args.get_or_undefined(0);
+        let bytes = if val.is_null_or_undefined() {
+            Vec::new()
+        } else {
+            val.to_string(ctx)?.to_std_string_escaped().into_bytes()
+        };
+        let ab = JsArrayBuffer::new(bytes.len(), ctx)?;
+        if !bytes.is_empty() {
+            let mut dst = ab.data_mut().ok_or_else(|| {
+                JsNativeError::error().with_message("Failed to allocate ArrayBuffer")
+            })?;
+            dst.copy_from_slice(&bytes);
+        }
+        Ok(ab.into())
+    });
+
+    context.register_global_builtin_callable(
+        js_string!("__flowloomFetchStart"),
+        1,
+        fetch_start_fn,
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__flowloomFetchPoll"),
+        1,
+        fetch_poll_fn,
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__flowloomFetchAbort"),
+        1,
+        fetch_abort_fn,
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__flowloomBufferToText"),
+        1,
+        buffer_to_text_fn,
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__flowloomTextToBuffer"),
+        1,
+        text_to_buffer_fn,
+    )?;
+    Ok(())
+}
+
+fn parse_fetch_request_spec(val: &JsValue, ctx: &mut Context) -> JsResult<FetchRequestSpec> {
+    let obj = val.as_object().ok_or_else(|| {
+        JsNativeError::typ().with_message("fetch internal request spec must be an object")
+    })?;
+
+    let url = obj
+        .get(js_string!("url"), ctx)?
+        .to_string(ctx)?
+        .to_std_string_escaped();
+
+    let method_val = obj.get(js_string!("method"), ctx)?;
+    let method = if method_val.is_null_or_undefined() {
+        "GET".to_string()
+    } else {
+        method_val.to_string(ctx)?.to_std_string_escaped()
+    };
+
+    let mut headers = Vec::new();
+    let headers_val = obj.get(js_string!("headers"), ctx)?;
+    if let Some(headers_obj) = headers_val.as_object() {
+        let len = headers_obj
+            .get(js_string!("length"), ctx)?
+            .to_length(ctx)? as usize;
+        for idx in 0..len {
+            let pair_val = headers_obj.get(idx, ctx)?;
+            if let Some(pair_obj) = pair_val.as_object() {
+                let k = pair_obj
+                    .get(0usize, ctx)?
+                    .to_string(ctx)?
+                    .to_std_string_escaped();
+                let v = pair_obj
+                    .get(1usize, ctx)?
+                    .to_string(ctx)?
+                    .to_std_string_escaped();
+                headers.push((k, v));
+            }
+        }
+    }
+
+    let body_val = obj.get(js_string!("body"), ctx)?;
+    let body = if body_val.is_null_or_undefined() {
+        None
+    } else if let Some(s) = body_val.as_string() {
+        Some(s.to_std_string_escaped().into_bytes())
+    } else if let Some(bytes) = extract_binary_bytes(&body_val, ctx)? {
+        Some(bytes)
+    } else {
+        Some(body_val.to_string(ctx)?.to_std_string_escaped().into_bytes())
+    };
+
+    let redirect_val = obj.get(js_string!("redirect"), ctx)?;
+    let redirect = if redirect_val.is_null_or_undefined() {
+        FetchRedirectMode::Follow
+    } else {
+        match redirect_val.to_string(ctx)?.to_std_string_escaped().as_str() {
+            "follow" => FetchRedirectMode::Follow,
+            "manual" => FetchRedirectMode::Manual,
+            "error" => FetchRedirectMode::Error,
+            other => {
+                return Err(JsNativeError::typ()
+                    .with_message(format!("Unsupported fetch redirect mode: {other}"))
+                    .into());
+            }
+        }
+    };
+
+    let timeout_val = obj.get(js_string!("timeoutMs"), ctx)?;
+    let timeout_ms = if timeout_val.is_null_or_undefined() {
+        None
+    } else {
+        let num = timeout_val.to_number(ctx)?;
+        if !num.is_finite() || num <= 0.0 {
+            return Err(JsNativeError::typ()
+                .with_message("fetch timeoutMs must be a positive number")
+                .into());
+        }
+        Some(num.floor() as u64)
+    };
+
+    let insecure = obj.get(js_string!("insecure"), ctx)?.to_boolean();
+
+    Ok(FetchRequestSpec {
+        url,
+        method,
+        headers,
+        body,
+        redirect,
+        timeout_ms,
+        insecure,
+    })
+}
+
+fn extract_binary_bytes(val: &JsValue, ctx: &mut Context) -> JsResult<Option<Vec<u8>>> {
+    let Some(obj) = val.as_object() else {
+        return Ok(None);
+    };
+    if let Ok(ab) = JsArrayBuffer::from_object(obj.clone()) {
+        return Ok(ab.data().map(|slice| slice.to_vec()));
+    }
+    if let Ok(ta) = JsTypedArray::from_object(obj) {
+        let buf_val = ta.buffer(ctx)?;
+        let byte_offset = ta.byte_offset(ctx)?;
+        let byte_length = ta.byte_length(ctx)?;
+        if let Some(buf_obj) = buf_val.as_object()
+            && let Ok(ab) = JsArrayBuffer::from_object(buf_obj)
+            && let Some(data) = ab.data()
+        {
+            let end = byte_offset.saturating_add(byte_length).min(data.len());
+            let start = byte_offset.min(end);
+            return Ok(Some(data[start..end].to_vec()));
+        }
+    }
+    Ok(None)
 }
 
 fn install_core_orchestration_hooks(
@@ -1446,7 +1835,21 @@ fn is_reserved_global(name: &str) -> bool {
             | "defineWorkflow"
             | "emitEvent"
             | "triggerTask"
+            | "fetch"
+            | "Headers"
+            | "Request"
+            | "Response"
+            | "AbortController"
+            | "AbortSignal"
+            | "URLSearchParams"
             | "__flowloomDslMode"
+            | "__flowloomRunJobs"
+            | "__flowloomFetchStart"
+            | "__flowloomFetchPoll"
+            | "__flowloomFetchAbort"
+            | "__flowloomBufferToText"
+            | "__flowloomTextToBuffer"
+            | "__flowloomSettlePromise"
             | "__flowloomParams"
             | "__flowloomEnv"
             | "__flowloomRuntimeEnv"
@@ -1489,4 +1892,280 @@ fn format_utc_now() -> String {
     let year = if m <= 2 { y + 1 } else { y };
 
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn load_real_prelude() -> String {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let prelude_path = manifest_dir
+            .join("../../../core/src/main/resources/workflow/dsl-prelude.js");
+        std::fs::read_to_string(&prelude_path)
+            .unwrap_or_else(|e| panic!("Failed to read prelude at {}: {e}", prelude_path.display()))
+    }
+
+    async fn spawn_test_http_server<F, Fut>(handler: F) -> String
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Vec<u8>> + Send,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let resp = handler(req).await;
+                    let _ = socket.write_all(&resp).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn base_spec(script: String, enabled_hosts: Vec<String>) -> WorkflowRunSpec {
+        WorkflowRunSpec {
+            run_id: "test-run-1".to_string(),
+            script,
+            prelude: load_real_prelude(),
+            timeout_ms: 10_000,
+            max_instructions: 500_000,
+            execution: json!({
+                "runId": "test-run-1",
+                "taskId": "task-1",
+                "runNumber": 1,
+                "triggerSource": "MANUAL",
+                "chainDepth": 0
+            }),
+            params: json!({}),
+            bindings: json!({}),
+            env: HashMap::new(),
+            enabled_hosts,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workflow_fetch_async_steps_and_promise_all() {
+        let base_url = spawn_test_http_server(|req| async move {
+            if req.starts_with("POST /submit ") {
+                let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let resp_json = json!({ "echo": body, "method": "POST" }).to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Result: ok\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                )
+                .into_bytes()
+            } else if req.starts_with("GET /item?") {
+                let path_line = req.lines().next().unwrap_or("");
+                let resp_json = json!({ "line": path_line }).to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                )
+                .into_bytes()
+            } else {
+                let txt = "hello-binary";
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    txt.len(),
+                    txt
+                )
+                .into_bytes()
+            }
+        })
+        .await;
+
+        let script = format!(
+            r#"
+            defineWorkflow({{
+              name: 'fetch-e2e',
+              steps: [
+                step('parallel-get', async function(ctx) {{
+                  var q = new URLSearchParams({{ tag: 'alpha beta' }});
+                  var hdrs = new Headers({{ 'X-Trace': '123' }});
+                  var results = await Promise.all([
+                    fetch('{base_url}/item?' + q.toString(), {{ headers: hdrs }}),
+                    fetch('{base_url}/plain')
+                  ]);
+                  var itemJson = await results[0].json();
+                  var cloned = results[1].clone();
+                  var plainText = await results[1].text();
+                  var byteArr = await cloned.bytes();
+                  return {{
+                    ok0: results[0].ok,
+                    line: itemJson.line,
+                    plainText: plainText,
+                    byteLen: byteArr.length
+                  }};
+                }}),
+                step('post-step', async function(ctx, prev) {{
+                  var res = await fetch('{base_url}/submit', {{
+                    method: 'POST',
+                    headers: {{ 'Content-Type': 'application/json' }},
+                    body: JSON.stringify({{ fromPrev: prev.plainText }})
+                  }});
+                  var body = await res.json();
+                  return {{
+                    prev: prev,
+                    status: res.status,
+                    headerVal: res.headers.get('X-RESULT'),
+                    echo: body.echo
+                  }};
+                }})
+              ]
+            }});
+            "#
+        );
+
+        let handle = Handle::current();
+        let (tx, _rx) = mpsc::channel(32);
+        let next_id = Arc::new(AtomicU64::new(1));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let spec = base_spec(script, vec!["shell".to_string(), "fetch".to_string()]);
+
+        let outcome = tokio::task::spawn_blocking(move || {
+            run_workflow_blocking(spec, handle, tx, next_id, cancel)
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.status, "SUCCEEDED", "err={:?}", outcome.error_message);
+        let out = outcome.output.unwrap();
+        assert_eq!(out["status"], 200);
+        assert_eq!(out["headerVal"], "ok");
+        assert_eq!(out["prev"]["ok0"], true);
+        assert_eq!(out["prev"]["plainText"], "hello-binary");
+        assert_eq!(out["prev"]["byteLen"], 12);
+        assert!(out["prev"]["line"].as_str().unwrap().contains("tag=alpha+beta"));
+        assert!(out["echo"].as_str().unwrap().contains("hello-binary"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workflow_fetch_dag_retry_and_top_level_promise() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_srv = Arc::clone(&attempts);
+        let base_url = spawn_test_http_server(move |req| {
+            let attempts_srv = Arc::clone(&attempts_srv);
+            async move {
+                if req.starts_with("GET /flaky ") {
+                    let count = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    if count == 0 {
+                        return b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy".to_vec();
+                    }
+                    return b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"recovered\":1}".to_vec();
+                }
+                let payload = r#"{"dag":"ok"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                )
+                .into_bytes()
+            }
+        })
+        .await;
+
+        let dag_script = format!(
+            r#"
+            defineWorkflow({{
+              name: 'dag-fetch',
+              steps: [
+                step('branch-a', async function() {{
+                  var r = await fetch('{base_url}/flaky');
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  return await r.json();
+                }}, {{ retry: {{ times: 1, delayMs: 10 }} }}),
+                step('branch-b', async function() {{
+                  var r = await fetch('{base_url}/other');
+                  return await r.json();
+                }}),
+                step('join', function(ctx, prev) {{
+                  return {{ a: prev['branch-a'], b: prev['branch-b'] }};
+                }}, {{ dependsOn: ['branch-a', 'branch-b'] }})
+              ]
+            }});
+            "#
+        );
+
+        let handle = Handle::current();
+        let (tx, _rx) = mpsc::channel(32);
+        let next_id = Arc::new(AtomicU64::new(1));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let spec = base_spec(dag_script, vec!["fetch".to_string()]);
+        let outcome = tokio::task::spawn_blocking(move || {
+            run_workflow_blocking(spec, handle, tx, next_id, cancel)
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome.status, "SUCCEEDED", "err={:?}", outcome.error_message);
+        let out = outcome.output.unwrap();
+        assert_eq!(out["a"]["recovered"], 1);
+        assert_eq!(out["b"]["dag"], "ok");
+
+        // Top-level bare Promise without defineWorkflow + AbortController check
+        let top_script = format!(
+            r#"
+            (async function() {{
+              var ac = new AbortController();
+              ac.abort();
+              var abortedCaught = false;
+              try {{
+                await fetch('{base_url}/other', {{ signal: ac.signal }});
+              }} catch (e) {{
+                abortedCaught = e && e.name === 'AbortError';
+              }}
+              var r = await fetch('{base_url}/other');
+              var j = await r.json();
+              return {{ abortedCaught: abortedCaught, dag: j.dag }};
+            }})();
+            "#
+        );
+        let handle2 = Handle::current();
+        let (tx2, _rx2) = mpsc::channel(32);
+        let next_id2 = Arc::new(AtomicU64::new(1));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let spec2 = base_spec(top_script, vec!["fetch".to_string()]);
+        let outcome2 = tokio::task::spawn_blocking(move || {
+            run_workflow_blocking(spec2, handle2, tx2, next_id2, cancel2)
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome2.status, "SUCCEEDED", "err={:?}", outcome2.error_message);
+        let out2 = outcome2.output.unwrap();
+        assert_eq!(out2["abortedCaught"], true);
+        assert_eq!(out2["dag"], "ok");
+
+        // Disabled when fetch is omitted from enabled_hosts
+        let disabled_script = "typeof fetch;";
+        let handle3 = Handle::current();
+        let (tx3, _rx3) = mpsc::channel(32);
+        let next_id3 = Arc::new(AtomicU64::new(1));
+        let cancel3 = Arc::new(AtomicBool::new(false));
+        let spec3 = base_spec(disabled_script.to_string(), vec!["shell".to_string()]);
+        let outcome3 = tokio::task::spawn_blocking(move || {
+            run_workflow_blocking(spec3, handle3, tx3, next_id3, cancel3)
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome3.status, "SUCCEEDED");
+        assert_eq!(outcome3.output.unwrap(), "undefined");
+    }
 }

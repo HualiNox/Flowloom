@@ -1,3 +1,4 @@
+mod fetch;
 mod runtime;
 mod shell;
 
@@ -20,7 +21,7 @@ const DEFAULT_MAX_INSTRUCTIONS: u64 = 500_000;
 
 /// Agent 侧远端工作流执行管理器：
 /// - 接收 Core 下发的 `workflow_execute` / `workflow_cancel` 控制帧；
-/// - 使用并发信号量隔离资源占用，并在独立阻塞线程池上运行纯 Rust Boa ES6 沙箱与本地 Shell 能力；
+/// - 使用并发信号量隔离资源占用，并在独立阻塞线程池上运行纯 Rust Boa ES6 沙箱与本地 Shell / Fetch 能力；
 /// - 实时流式上报步骤轨迹并在完成后回传 `workflow_result`；
 /// - 在 WebSocket 会话断开时立即置位所有运行中的取消标志以回收子进程。
 pub(crate) struct WorkflowManager {
@@ -85,7 +86,7 @@ impl WorkflowManager {
             env: frame.env.unwrap_or_default(),
             enabled_hosts: frame
                 .enabled_hosts
-                .unwrap_or_else(|| vec!["shell".to_string()]),
+                .unwrap_or_else(|| vec!["shell".to_string(), "fetch".to_string()]),
         };
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -115,7 +116,7 @@ impl WorkflowManager {
                 }
             };
 
-            // 墙钟超时看门狗：到期后若脚本尚未退出则触发取消标志以尽快中止阻塞中的 Shell 或 sleep。
+            // 墙钟超时看门狗：到期后若脚本尚未退出则触发取消标志以尽快中止阻塞中的 Shell、Fetch 或 sleep。
             let watchdog_flag = Arc::clone(&cancel_flag);
             let watchdog_done = Arc::new(AtomicBool::new(false));
             let watchdog_done_clone = Arc::clone(&watchdog_done);
