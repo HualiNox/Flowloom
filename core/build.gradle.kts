@@ -42,6 +42,9 @@ dependencies {
     implementation("tools.jackson.core:jackson-core:3.3.0")
     implementation("tools.jackson.module:jackson-module-kotlin:3.3.0")
 
+    // 脚本沙箱引擎（仅引入纯 JVM 运行时核心，不包含 CLI/XML 等扩展）
+    implementation("org.mozilla:rhino:1.9.2")
+
     // 测试框架
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
