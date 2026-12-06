@@ -6,7 +6,7 @@
 import {inject, provide, ref, type InjectionKey, type Ref} from 'vue';
 
 export type ConsoleNavKey =
-  'overview' | 'devices' | 'workflows' | 'skills' | 'settings';
+  'overview' | 'devices' | 'workflows' | 'variables' | 'settings';
 
 export interface ConsoleShellContext {
   /** 顶部工具栏右侧操作区容器引用，供子页面通过 Teleport 挂载操作按钮。 */

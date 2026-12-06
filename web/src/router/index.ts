@@ -105,6 +105,15 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        path: 'variables',
+        name: ROUTE_NAMES.VARIABLES,
+        component: () => import('@/views/VariablesView.vue'),
+        meta: {
+          activeNav: 'variables',
+          titleKey: 'dashboard.nav.variables',
+        },
+      },
+      {
         path: 'settings',
         name: ROUTE_NAMES.SETTINGS,
         component: SettingsView,

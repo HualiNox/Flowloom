@@ -11,5 +11,6 @@ export const ROUTE_NAMES = {
   WORKFLOWS: 'workflows',
   WORKFLOW_NEW: 'workflow-new',
   WORKFLOW_DETAIL: 'workflow-detail',
+  VARIABLES: 'variables',
   SETTINGS: 'settings',
 } as const;

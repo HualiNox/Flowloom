@@ -2,10 +2,19 @@
 /**
  * Buildkite 风格「新建运行（New Build）」模态弹窗：
  * 支持填写本次构建备注（message）、按「指定设备（agentId）」或「标签队列（agentTags）」路由执行、
- * 以及自定义 JSON 运行参数（bindings）；提交后以异步模式派发并由父视图直接切入实时 SSE 构建详情。
+ * 临时环境变量覆盖（env）以及自定义 JSON 运行参数（bindings）；提交后以异步模式派发并由父视图直接切入实时 SSE 构建详情。
  */
 
-import {ChevronDown, ChevronRight, Play, Server, Tag, X} from '@lucide/vue';
+import {
+  ChevronDown,
+  ChevronRight,
+  Play,
+  Plus,
+  Server,
+  Tag,
+  Trash2,
+  X,
+} from '@lucide/vue';
 import {computed, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import type {AgentItem} from '@/api/agent/types';
@@ -20,9 +29,18 @@ export interface NewBuildPayload {
   agentId?: string;
   agentTags?: string[];
   bindings?: Record<string, unknown>;
+  env?: Record<string, string>;
 }
 
 type RoutingMode = 'device' | 'tags';
+
+interface EnvOverrideRow {
+  name: string;
+  value: string;
+}
+
+const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RESERVED_ENV_NAMES = new Set(['get', 'has', 'all']);
 
 interface Props {
   open: boolean;
@@ -53,6 +71,9 @@ const routingMode = ref<RoutingMode>('device');
 const selectedAgentId = ref<string>('');
 const selectedAgentTags = ref<string[]>([]);
 const routingError = ref<string | null>(null);
+const showEnvOverrides = ref<boolean>(false);
+const envRows = ref<EnvOverrideRow[]>([]);
+const envError = ref<string | null>(null);
 const showParams = ref<boolean>(false);
 const paramsJson = ref<string>('{}');
 const jsonError = ref<string | null>(null);
@@ -80,6 +101,9 @@ watch(
         selectedAgentTags.value = [];
       }
       routingError.value = null;
+      showEnvOverrides.value = false;
+      envRows.value = [];
+      envError.value = null;
       showParams.value = false;
       paramsJson.value = '{}';
       jsonError.value = null;
@@ -126,13 +150,54 @@ function switchRoutingMode(mode: RoutingMode): void {
   routingError.value = null;
 }
 
+function toggleEnvOverrides(): void {
+  showEnvOverrides.value = !showEnvOverrides.value;
+  if (showEnvOverrides.value && envRows.value.length === 0) {
+    envRows.value.push({name: '', value: ''});
+  }
+}
+
+function addEnvRow(): void {
+  envRows.value.push({name: '', value: ''});
+  envError.value = null;
+}
+
+function removeEnvRow(idx: number): void {
+  envRows.value.splice(idx, 1);
+  envError.value = null;
+}
+
 function handleSubmit(): void {
   jsonError.value = null;
   routingError.value = null;
+  envError.value = null;
 
   if (routingMode.value === 'tags' && selectedAgentTags.value.length === 0) {
     routingError.value = t('workflows.buildkite.routing.tagsRequired');
     return;
+  }
+
+  let envOverrides: Record<string, string> | undefined;
+  if (showEnvOverrides.value && envRows.value.length > 0) {
+    const map: Record<string, string> = {};
+    for (const row of envRows.value) {
+      const trimmedName = row.name.trim();
+      if (!trimmedName && row.value === '') {
+        continue;
+      }
+      if (
+        !trimmedName ||
+        !ENV_NAME_PATTERN.test(trimmedName) ||
+        RESERVED_ENV_NAMES.has(trimmedName)
+      ) {
+        envError.value = t('workflows.buildkite.newBuild.envNameError');
+        return;
+      }
+      map[trimmedName] = row.value;
+    }
+    if (Object.keys(map).length > 0) {
+      envOverrides = map;
+    }
   }
 
   let bindings: Record<string, unknown> | undefined;
@@ -160,6 +225,7 @@ function handleSubmit(): void {
       message: message.value.trim() || undefined,
       agentTags: [...selectedAgentTags.value],
       bindings,
+      env: envOverrides,
     });
     return;
   }
@@ -168,6 +234,7 @@ function handleSubmit(): void {
     message: message.value.trim() || undefined,
     agentId: selectedAgentId.value.trim() || undefined,
     bindings,
+    env: envOverrides,
   });
 }
 
@@ -285,6 +352,77 @@ function handleBackdropClick(event: MouseEvent): void {
               </p>
             </div>
 
+            <!-- 临时环境变量覆盖 -->
+            <div class="bk-field">
+              <div class="bk-field__header-row">
+                <button
+                  type="button"
+                  class="bk-params-toggle"
+                  @click="toggleEnvOverrides"
+                >
+                  <ChevronDown
+                    v-if="showEnvOverrides"
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                  <ChevronRight v-else :size="14" aria-hidden="true" />
+                  <span>{{ t('workflows.buildkite.newBuild.envToggle') }}</span>
+                </button>
+
+                <button
+                  v-if="showEnvOverrides"
+                  type="button"
+                  class="bk-env-add-btn"
+                  :disabled="submitting"
+                  @click="addEnvRow"
+                >
+                  <Plus :size="12" aria-hidden="true" />
+                  <span>{{ t('workflows.buildkite.newBuild.envAddRow') }}</span>
+                </button>
+              </div>
+
+              <div v-if="showEnvOverrides" class="bk-params-box">
+                <div
+                  v-for="(row, idx) in envRows"
+                  :key="idx"
+                  class="bk-env-row"
+                >
+                  <input
+                    v-model="row.name"
+                    type="text"
+                    class="bk-env-input"
+                    :placeholder="
+                      t('workflows.buildkite.newBuild.envNamePlaceholder')
+                    "
+                    :disabled="submitting"
+                  />
+                  <input
+                    v-model="row.value"
+                    type="text"
+                    class="bk-env-input"
+                    :placeholder="
+                      t('workflows.buildkite.newBuild.envValuePlaceholder')
+                    "
+                    :disabled="submitting"
+                  />
+                  <button
+                    type="button"
+                    class="bk-env-del-btn"
+                    :title="t('workflows.buildkite.newBuild.envRemoveRow')"
+                    :disabled="submitting"
+                    @click="removeEnvRow(idx)"
+                  >
+                    <Trash2 :size="13" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <p v-if="envError" class="bk-field__error">{{ envError }}</p>
+                <p v-else class="bk-field__hint">
+                  {{ t('workflows.buildkite.newBuild.envHint') }}
+                </p>
+              </div>
+            </div>
+
             <div class="bk-field">
               <button
                 type="button"
@@ -354,7 +492,10 @@ function handleBackdropClick(event: MouseEvent): void {
 
 .bk-modal {
   width: 100%;
-  max-width: 500px;
+  max-width: 520px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
   border-radius: var(--fl-radius-lg);
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-surface);
@@ -407,6 +548,7 @@ function handleBackdropClick(event: MouseEvent): void {
   flex-direction: column;
   gap: 14px;
   padding: 18px 20px;
+  overflow-y: auto;
 }
 
 .bk-field {
@@ -491,6 +633,69 @@ function handleBackdropClick(event: MouseEvent): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.bk-env-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background: var(--fl-bg-subtle);
+  color: var(--fl-fg-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bk-env-add-btn:hover:not(:disabled) {
+  color: var(--fl-fg-primary);
+  border-color: var(--fl-border-strong);
+}
+
+.bk-env-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(130px, 1.3fr) 28px;
+  gap: 6px;
+  align-items: center;
+}
+
+.bk-env-input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--fl-radius-md);
+  border: 1px solid var(--fl-border-default);
+  background: var(--fl-bg-editor);
+  color: var(--fl-fg-primary);
+  font-family: var(--fl-font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.bk-env-input:focus {
+  border-color: var(--fl-accent);
+  box-shadow: var(--fl-focus-ring);
+}
+
+.bk-env-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: var(--fl-radius-sm);
+  background: transparent;
+  color: var(--fl-fg-muted);
+  cursor: pointer;
+}
+
+.bk-env-del-btn:hover:not(:disabled) {
+  background: var(--fl-bg-hover);
+  color: var(--fl-fg-error);
 }
 
 .bk-params-textarea {

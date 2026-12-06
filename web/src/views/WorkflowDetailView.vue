@@ -2,15 +2,17 @@
 /**
  * Buildkite 风格流水线工作台视图（/workflows/:workflowId 与 /workflows/new）：
  * - 持久化流水线头部（面包屑、名称/ID、启用开关、默认设备与触发器徽标、新建运行 New Build 主按钮）；
- * - 3 大清晰标签页：
+ * - 4 大清晰标签页：
  *   1. 构建记录（Builds）：构建历史列表（BuildsListPanel）与实时 SSE 单次构建详情（BuildDetailPanel）；
- *   2. 流水线脚本（Pipeline Code）：步骤大纲侧栏 + Monaco TypeScript IDE + 语法校验/保存；
- *   3. 触发与配置（Settings）：基本属性、执行设备、触发器与并发策略、危险操作区。
+ *   2. 环境变量（Variables）：工作流级普通环境变量 CRUD 与全局继承合并预览（VariablesManager）；
+ *   3. 流水线脚本（Pipeline Code）：步骤大纲侧栏 + Monaco TypeScript IDE + 语法校验/保存；
+ *   4. 触发与配置（Settings）：基本属性、执行设备、触发器与并发策略、危险操作区。
  */
 
 import {
   AlertCircle,
   ArrowLeft,
+  Braces,
   CheckCircle2,
   Clock,
   Code2,
@@ -65,6 +67,7 @@ import BuildsListPanel from '@/components/workflow/BuildsListPanel.vue';
 import NewBuildModal, {
   type NewBuildPayload,
 } from '@/components/workflow/NewBuildModal.vue';
+import VariablesManager from '@/components/workflow/VariablesManager.vue';
 import WorkflowScriptEditor from '@/components/workflow/WorkflowScriptEditor.vue';
 import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
@@ -78,7 +81,7 @@ import {
   type WorkflowTemplateKey,
 } from '@/utils/workflowTemplates';
 
-type WorkspaceTabKey = 'builds' | 'code' | 'settings';
+type WorkspaceTabKey = 'builds' | 'variables' | 'code' | 'settings';
 
 const templateOrder: readonly WorkflowTemplateKey[] = [
   'basic',
@@ -316,7 +319,7 @@ function parseTabQuery(raw: unknown): WorkspaceTabKey | null {
   if (raw === 'builds' || raw === 'overview' || raw === 'runs') {
     return 'builds';
   }
-  if (raw === 'code' || raw === 'settings') {
+  if (raw === 'variables' || raw === 'code' || raw === 'settings') {
     return raw;
   }
   return null;
@@ -779,6 +782,7 @@ async function handleSubmitNewBuild(payload: NewBuildPayload): Promise<void> {
       agentId: payload.agentId,
       agentTags: payload.agentTags,
       bindings: payload.bindings,
+      env: payload.env,
     });
     newBuildOpen.value = false;
     upsertRunInList(run);
@@ -1008,6 +1012,18 @@ onUnmounted(() => {
         <button
           type="button"
           role="tab"
+          :aria-selected="activeTab === 'variables'"
+          class="bk-tab"
+          :class="{'bk-tab--active': activeTab === 'variables'}"
+          @click="switchTab('variables')"
+        >
+          <Braces :size="14" aria-hidden="true" />
+          <span>{{ t('workflows.buildkite.tabs.variables') }}</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
           :aria-selected="activeTab === 'code'"
           class="bk-tab"
           :class="{'bk-tab--active': activeTab === 'code'}"
@@ -1110,7 +1126,15 @@ onUnmounted(() => {
         />
       </section>
 
-      <!-- Tab 2: 流水线脚本编辑器（使用 v-show 保持 Monaco 实例存活） -->
+      <!-- Tab 2: 工作流环境变量（支持全局继承预览） -->
+      <section v-if="activeTab === 'variables'" class="bk-page-pad">
+        <VariablesManager
+            scope-type="WORKFLOW"
+            :scope-id="isNewDraft ? null : loadedWorkflowId"
+          />
+      </section>
+
+      <!-- Tab 3: 流水线脚本编辑器（使用 v-show 保持 Monaco 实例存活） -->
       <section v-show="activeTab === 'code'" class="bk-code-shell">
         <aside class="bk-code-sidebar">
           <div class="bk-side-block">
@@ -1223,7 +1247,7 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- Tab 3: 触发与配置 -->
+      <!-- Tab 4: 触发与配置 -->
       <section v-if="activeTab === 'settings'" class="bk-page-pad bk-settings">
         <div class="bk-settings-card">
           <h2 class="bk-settings-card__title">

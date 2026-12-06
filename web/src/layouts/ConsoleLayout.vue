@@ -6,7 +6,7 @@
  */
 
 import {
-  Cpu,
+  Braces,
   Laptop,
   LayoutGrid,
   LogOut,
@@ -114,11 +114,11 @@ const navItems = computed(() => [
     enabled: true,
   },
   {
-    key: 'skills' as const,
-    label: t('dashboard.nav.skills'),
-    icon: Cpu,
-    routeName: null,
-    enabled: false,
+    key: 'variables' as const,
+    label: t('dashboard.nav.variables'),
+    icon: Braces,
+    routeName: ROUTE_NAMES.VARIABLES,
+    enabled: true,
   },
   {
     key: 'settings' as const,
@@ -258,9 +258,6 @@ onUnmounted(() => {
               <span class="console-layout__nav-leading">
                 <component :is="item.icon" :size="15" aria-hidden="true" />
                 <span>{{ item.label }}</span>
-              </span>
-              <span v-if="!item.enabled" class="console-layout__soon-tag">
-                {{ t('dashboard.soonTag') }}
               </span>
             </button>
           </li>
@@ -490,17 +487,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 9px;
   min-width: 0;
-}
-
-.console-layout__soon-tag {
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--fl-sidebar-fg-muted);
-  padding: 1px 6px;
-  border-radius: var(--fl-radius-full);
-  border: 1px solid var(--fl-sidebar-border);
-  background-color: var(--fl-sidebar-surface);
-  white-space: nowrap;
 }
 
 .console-layout__sidebar-footer {

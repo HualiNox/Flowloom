@@ -8,6 +8,8 @@ export type OverlapPolicy = 'SKIP' | 'ALLOW_PARALLEL';
 
 export type TriggerSource = 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
 
+export type VariableScopeType = 'GLOBAL' | 'WORKFLOW';
+
 export type ExecutionStatus =
   | 'PENDING'
   | 'RUNNING'
@@ -214,6 +216,7 @@ export interface SaveWorkflowRequest {
 
 export interface RunWorkflowRequest {
   bindings?: Record<string, unknown>;
+  env?: Record<string, string>;
   agentId?: string | null;
   agentTags?: string[];
   message?: string | null;
@@ -232,4 +235,46 @@ export interface ValidateWorkflowScriptResponse {
 export interface CancelWorkflowRunResponse {
   runId: string;
   cancelled: boolean;
+}
+
+export interface WorkflowVariableDto {
+  id: string;
+  scopeType: VariableScopeType;
+  scopeId: string;
+  name: string;
+  value: string;
+  description?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface EffectiveWorkflowVariableDto {
+  name: string;
+  value: string;
+  sourceScope: VariableScopeType;
+  overridden: boolean;
+  description?: string | null;
+}
+
+export interface WorkflowVariableListResponse {
+  items: WorkflowVariableDto[];
+}
+
+export interface EffectiveWorkflowVariablesResponse {
+  workflowId: string;
+  items: EffectiveWorkflowVariableDto[];
+}
+
+export interface UpsertWorkflowVariableRequest {
+  scopeType: VariableScopeType;
+  scopeId?: string | null;
+  name: string;
+  value: string;
+  description?: string | null;
+}
+
+export interface UpdateWorkflowVariableRequest {
+  name?: string | null;
+  value: string;
+  description?: string | null;
 }
