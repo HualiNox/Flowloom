@@ -2,7 +2,7 @@
  * Agent 设备展示字段的纯前端格式化辅助函数。
  */
 
-import type {AgentItem} from '@/api/agent/types';
+import {AGENT_TRANSPORT, type AgentItem} from '@/api/agent/types';
 
 /** 判定设备在线的心跳有效期（30 秒，对应 Daemon 10 秒心跳间隔的 3 倍容错窗口）。 */
 export const AGENT_ONLINE_THRESHOLD_MS = 30_000;
@@ -58,6 +58,26 @@ export function isAgentOnline(
     return false;
   }
   return nowMs - heartbeatMs <= AGENT_ONLINE_THRESHOLD_MS;
+}
+
+/** 结合服务端 WS 实时连接态与本地心跳时间窗口判定设备是否在线。 */
+export function isAgentItemOnline(
+  agent:
+    | Pick<AgentItem, 'online' | 'transport' | 'lastHeartbeatAt'>
+    | null
+    | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!agent) {
+    return false;
+  }
+  if (agent.transport === AGENT_TRANSPORT.WS) {
+    return Boolean(agent.online);
+  }
+  if (typeof agent.online === 'boolean' && !agent.online) {
+    return false;
+  }
+  return isAgentOnline(agent.lastHeartbeatAt, nowMs);
 }
 
 /** 将时间戳格式化为低频跳动的模糊相对时间（如 `几秒前`、`几分钟前`、`2小时前`）。 */

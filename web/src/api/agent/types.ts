@@ -13,6 +13,16 @@ export const AGENT_REGISTRATION_STATUS = {
 export type AgentRegistrationStatus =
   (typeof AGENT_REGISTRATION_STATUS)[keyof typeof AGENT_REGISTRATION_STATUS];
 
+/** Agent 当前主连接传输形态，对应 AgentTransport。 */
+export const AGENT_TRANSPORT = {
+  WS: 'WS',
+  HTTP: 'HTTP',
+  OFFLINE: 'OFFLINE',
+} as const;
+
+export type AgentTransport =
+  (typeof AGENT_TRANSPORT)[keyof typeof AGENT_TRANSPORT];
+
 /** POST /api/v1/agent/add 创建临时注册凭证响应体，对应 AddAgentRegistrationResponse。 */
 export interface AddAgentRegistrationResponse {
   readonly token: string;
@@ -50,6 +60,8 @@ export interface AgentItem {
   readonly os: string | null;
   readonly arch: string | null;
   readonly fingerprint: string | null;
+  readonly online?: boolean;
+  readonly transport?: AgentTransport;
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
   readonly lastHeartbeatAt: string | null;

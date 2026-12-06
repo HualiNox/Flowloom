@@ -26,6 +26,7 @@ import {
 import {AGENT_ERROR_CODE} from '@/api/agent/errorCodes';
 import {
   AGENT_REGISTRATION_STATUS,
+  AGENT_TRANSPORT,
   type AddAgentRegistrationResponse,
   type AgentItem,
   type AgentRegistrationStatus,
@@ -46,7 +47,7 @@ import {ROUTE_NAMES} from '@/router/routes';
 import {
   formatAgentPlatform,
   formatAgentVersion,
-  isAgentOnline,
+  isAgentItemOnline,
   parseAgentTags,
   resolveAgentDisplayName,
 } from '@/utils/agentDisplay';
@@ -139,7 +140,20 @@ function displayName(agent: AgentItem): string {
 }
 
 function checkOnline(agent: AgentItem): boolean {
-  return isAgentOnline(agent.lastHeartbeatAt, nowMs.value);
+  return isAgentItemOnline(agent, nowMs.value);
+}
+
+function formatOnlineStatusText(agent: AgentItem): string {
+  if (!checkOnline(agent)) {
+    return t('devices.list.offline');
+  }
+  if (
+    agent.transport === AGENT_TRANSPORT.WS ||
+    agent.transport === AGENT_TRANSPORT.HTTP
+  ) {
+    return `${t('devices.list.online')} · ${agent.transport}`;
+  }
+  return t('devices.list.online');
 }
 
 /** 处理 401 会话失效或 403 实例未初始化跳转。 */
@@ -181,8 +195,7 @@ async function loadAgents(silent: boolean): Promise<void> {
     if (
       document.visibilityState === 'hidden' ||
       loadingAgents.value ||
-      pollingAgents ||
-      deletingId.value
+      pollingAgents
     ) {
       return;
     }
@@ -202,12 +215,6 @@ async function loadAgents(silent: boolean): Promise<void> {
     listError.value = null;
     agents.value = [...response.agents];
     cacheAgentList(response.agents);
-    if (
-      confirmDeleteId.value &&
-      !agents.value.some((item) => item.id === confirmDeleteId.value)
-    ) {
-      confirmDeleteId.value = null;
-    }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       return;
@@ -289,13 +296,14 @@ async function pollRegistrationStatus(): Promise<void> {
     if (await handleAuthOrBootstrapRedirect(error)) {
       return;
     }
-    statusError.value = resolveAgentErrorMessage(error, 'devices.statusError');
     if (
       error instanceof ApiRequestError &&
       error.code === AGENT_ERROR_CODE.INVALID_REGISTRATION_TOKEN
     ) {
+      registrationStatus.value = AGENT_REGISTRATION_STATUS.EXPIRED;
       stopPolling();
     }
+    statusError.value = resolveAgentErrorMessage(error, 'devices.statusError');
   } finally {
     checkingStatus.value = false;
     statusAbortController = null;
@@ -538,13 +546,7 @@ onUnmounted(() => {
                     ]"
                     aria-hidden="true"
                   />
-                  <span>
-                    {{
-                      checkOnline(agent)
-                        ? t('devices.list.online')
-                        : t('devices.list.offline')
-                    }}
-                  </span>
+                  <span>{{ formatOnlineStatusText(agent) }}</span>
                 </span>
                 <span
                   v-if="formatAgentPlatform(agent.os, agent.arch)"

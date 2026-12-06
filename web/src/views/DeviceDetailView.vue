@@ -21,7 +21,7 @@ import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
 import {deleteAgent, getAgent} from '@/api/agent/agentApi';
 import {AGENT_ERROR_CODE} from '@/api/agent/errorCodes';
-import type {AgentItem} from '@/api/agent/types';
+import {AGENT_TRANSPORT, type AgentItem} from '@/api/agent/types';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
@@ -39,7 +39,7 @@ import {
   formatAgentPlatform,
   formatAgentVersion,
   formatFuzzyRelativeTime,
-  isAgentOnline,
+  isAgentItemOnline,
   parseAgentTags,
   resolveAgentDisplayName,
 } from '@/utils/agentDisplay';
@@ -95,8 +95,19 @@ const hostnameText = computed<string>(() =>
 );
 
 const isOnline = computed<boolean>(() =>
-  isAgentOnline(agent.value?.lastHeartbeatAt, nowMs.value),
+  isAgentItemOnline(agent.value, nowMs.value),
 );
+
+const statusBadgeText = computed<string>(() => {
+  if (!isOnline.value) {
+    return t('deviceDetail.offlineBadge');
+  }
+  const transport = agent.value?.transport;
+  if (transport === AGENT_TRANSPORT.WS || transport === AGENT_TRANSPORT.HTTP) {
+    return `${t('deviceDetail.onlineBadge')} · ${transport}`;
+  }
+  return t('deviceDetail.onlineBadge');
+});
 
 const tags = computed<string[]>(() => parseAgentTags(agent.value?.tag));
 
@@ -474,13 +485,7 @@ onUnmounted(() => {
           ]"
           aria-hidden="true"
         />
-        <span>
-          {{
-            isOnline
-              ? t('deviceDetail.onlineBadge')
-              : t('deviceDetail.offlineBadge')
-          }}
-        </span>
+        <span>{{ statusBadgeText }}</span>
       </FlBadge>
     </header>
 
