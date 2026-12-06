@@ -16,6 +16,25 @@ export type ExecutionStatus =
   | 'TIMEOUT'
   | 'CANCELLED';
 
+export type StepStatus =
+  | 'RUNNING'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'CANCELLED';
+
+export interface StepTrace {
+  index: number;
+  name: string;
+  status: StepStatus;
+  startedAt: string;
+  finishedAt?: string | null;
+  durationMs?: number | null;
+  attempts: number;
+  output?: string | null;
+  errorMessage?: string | null;
+}
+
 export type ScriptLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
 export interface ScriptLogEntry {
@@ -64,6 +83,19 @@ export interface WorkflowRuntimeDtsResponse {
   libs: WorkflowDtsLibraryDto[];
 }
 
+export interface WorkflowSecretItem {
+  name: string;
+  updatedAt?: string | null;
+}
+
+export interface WorkflowSecretListResponse {
+  items: WorkflowSecretItem[];
+}
+
+export interface PutWorkflowSecretRequest {
+  value: string;
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;
@@ -93,6 +125,7 @@ export interface ExecutionRun {
   output?: unknown;
   outputChanged: boolean;
   logs: ScriptLogEntry[];
+  steps?: StepTrace[];
   errorCode?: string | null;
   errorMessage?: string | null;
   chainDepth: number;

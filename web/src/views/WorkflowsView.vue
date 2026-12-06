@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  KeyRound,
   Play,
   Plus,
   Radio,
@@ -58,6 +59,8 @@ import FlCheckbox from '@/components/base/FlCheckbox.vue';
 import FlInput from '@/components/base/FlInput.vue';
 import FlSelect, {type FlSelectOption} from '@/components/base/FlSelect.vue';
 import WorkflowScriptEditor from '@/components/workflow/WorkflowScriptEditor.vue';
+import WorkflowSecretsPanel from '@/components/workflow/WorkflowSecretsPanel.vue';
+import WorkflowStepTimeline from '@/components/workflow/WorkflowStepTimeline.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
@@ -65,36 +68,78 @@ import {applyRuntimeDts, type ScriptDiagnosticItem} from '@/utils/monacoSetup';
 
 const POLL_INTERVAL_MS = 1500;
 
-const BASIC_TEMPLATE = `// Flowloom 声明式工作流 DSL 示例（校验或部署时自动同步触发器、策略与步骤到 Core）
-interface ProbeSnapshot {
-  runId: string;
-  source: string;
-  checkedAt: number;
-  healthy: boolean;
+const BASIC_TEMPLATE = `// Flowloom 声明式工作流示例：设备巡检 + 持久状态去重 + 失败重试与告警钩子
+interface AgentCheckResult {
+  total: number;
+  online: number;
+  highCpuAgents: string[];
+  checkedAt: string;
 }
 
 defineWorkflow({
-  name: 'Health Pipeline',
+  name: 'Agent Health Watch',
   trigger: trigger.manual(),
   overlap: 'SKIP',
+  onError(err, ctx) {
+    const webhook = secrets.get('ALERT_WEBHOOK');
+    if (webhook) {
+      notify.send({
+        url: webhook,
+        level: 'error',
+        title: 'Workflow Failed: ' + ctx.taskId,
+        text: (err.step ? '[' + err.step + '] ' : '') + err.message,
+      });
+    }
+  },
   steps: [
-    step('collect', (ctx): ProbeSnapshot => {
-      const snapshot: ProbeSnapshot = {
-        runId: ctx.runId,
-        source: ctx.triggerSource,
-        checkedAt: Date.now(),
-        healthy: true,
-      };
-      ctx.log.info('Collected snapshot:', snapshot.runId);
-      return snapshot;
-    }),
-    step('summarize', (ctx, prev: ProbeSnapshot) => {
+    step(
+      'inspect-agents',
+      (ctx): AgentCheckResult => {
+        const list = agents.list();
+        const online = list.filter((a) => a.online);
+        const highCpuAgents = online
+          .filter((a) => (a.snapshot ? a.snapshot.cpuUsagePercent : 0) >= 85)
+          .map((a) => a.hostname || a.id);
+
+        ctx.log.info('Agents:', online.length + '/' + list.length, 'online');
+        return {
+          total: list.length,
+          online: online.length,
+          highCpuAgents,
+          checkedAt: new Date().toISOString(),
+        };
+      },
+      { retry: { times: 2, delayMs: 300, backoff: 'exponential' }, timeoutMs: 5000 },
+    ),
+    step('record-state', (_ctx, prev: AgentCheckResult) => {
+      const runCount = kv.increment('check_count', 1);
+      kv.set('last_checked_at', prev.checkedAt);
       return {
         ...prev,
-        summary: 'OK @ ' + new Date(prev.checkedAt).toISOString(),
-        stepCount: Object.keys(ctx.steps).length,
+        runCount,
       };
     }),
+    step(
+      'notify-alert',
+      (ctx, prev: AgentCheckResult) => {
+        const webhook = secrets.get('ALERT_WEBHOOK');
+        if (!webhook) {
+          ctx.log.warn('ALERT_WEBHOOK secret not configured, skipping webhook');
+          return { notified: false, reason: 'missing_secret' };
+        }
+        const res = notify.send({
+          url: webhook,
+          level: 'warn',
+          title: 'High CPU Alert',
+          text: 'High CPU detected on: ' + prev.highCpuAgents.join(', '),
+        });
+        return { notified: res.ok, status: res.status };
+      },
+      {
+        when: (_ctx, prev: AgentCheckResult) => prev.highCpuAgents.length > 0,
+        continueOnError: true,
+      },
+    ),
   ],
 });
 `;
@@ -206,6 +251,7 @@ const activeTab = ref<'output' | 'history'>('output');
 const consoleExpanded = ref<boolean>(true);
 
 const showEventPanel = ref<boolean>(false);
+const showSecretsPanel = ref<boolean>(false);
 const eventInputType = ref<string>('device.alert');
 const eventInputPayload = ref<string>(
   '{\n  "level": "warn",\n  "message": "check required"\n}',
@@ -860,6 +906,18 @@ function formatJsonValue(value: unknown): string {
   }
 }
 
+function formatRunStepsSummary(run: ExecutionRun): string | null {
+  const steps = run.steps;
+  if (!steps || steps.length === 0) {
+    return null;
+  }
+  const failed = steps.find((s) => s.status === 'FAILED');
+  if (failed) {
+    return t('workflows.steps.summaryFailedAt', {step: failed.name});
+  }
+  return t('workflows.steps.summaryCount', {count: steps.length});
+}
+
 function formatTimestamp(iso?: string | null): string {
   if (!iso) {
     return '—';
@@ -884,6 +942,16 @@ onUnmounted(() => {
 <template>
   <div class="wf-workbench">
     <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
+      <FlButton
+        variant="ghost"
+        size="sm"
+        :disabled="loggingOut"
+        @click="showSecretsPanel = true"
+      >
+        <KeyRound :size="14" aria-hidden="true" />
+        <span>{{ t('workflows.secrets.openAction') }}</span>
+      </FlButton>
+
       <FlButton
         variant="ghost"
         size="sm"
@@ -1538,6 +1606,12 @@ onUnmounted(() => {
                   <pre>{{ inspectedRun.errorMessage }}</pre>
                 </div>
 
+                <WorkflowStepTimeline
+                  v-if="inspectedRun.steps && inspectedRun.steps.length > 0"
+                  :steps="inspectedRun.steps"
+                  :total-duration-ms="inspectedRun.durationMs"
+                />
+
                 <div class="wf-output-columns">
                   <div class="wf-code-block">
                     <div class="wf-code-block__label">
@@ -1604,6 +1678,9 @@ onUnmounted(() => {
                       t(`workflows.sourceLabels.${run.triggerSource}`)
                     }}</span>
                     <span>{{ run.durationMs ?? 0 }} ms</span>
+                    <span v-if="formatRunStepsSummary(run)" class="wf-history-steps">
+                      {{ formatRunStepsSummary(run) }}
+                    </span>
                     <span v-if="run.outputChanged" class="wf-changed-pill">
                       {{ t('workflows.runMeta.changedYes') }}
                     </span>
@@ -1618,6 +1695,12 @@ onUnmounted(() => {
         </section>
       </section>
     </div>
+
+    <WorkflowSecretsPanel
+      :open="showSecretsPanel"
+      @close="showSecretsPanel = false"
+      @auth-error="handleApiAuthError"
+    />
   </div>
 </template>
 
@@ -2449,6 +2532,14 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-default);
   font-size: 11px;
   color: var(--fl-fg-secondary);
+}
+
+.wf-history-steps {
+  font-size: 11px;
+  color: var(--fl-fg-muted);
+  padding: 1px 6px;
+  border-radius: var(--fl-radius-full);
+  background-color: var(--fl-bg-muted);
 }
 
 .wf-history-time {

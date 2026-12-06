@@ -14,6 +14,8 @@ import type {
   WorkflowHistoryResponse,
   WorkflowListResponse,
   WorkflowRuntimeDtsResponse,
+  WorkflowSecretItem,
+  WorkflowSecretListResponse,
   WorkflowSummary,
 } from '@/api/workflow/types';
 
@@ -199,4 +201,49 @@ export async function publishWorkflowEvent(
     },
   );
   return requireData(response.data, 'published event');
+}
+
+/**
+ * 列出已配置的工作流加密密钥元数据（仅名称与更新时间）。
+ */
+export async function listWorkflowSecrets(
+  signal?: AbortSignal,
+): Promise<WorkflowSecretListResponse> {
+  const response = await apiRequest<WorkflowSecretListResponse>(
+    '/api/v1/workflows/secrets',
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  return requireData(response.data, 'workflow secrets');
+}
+
+/**
+ * 新增或覆盖指定名称的工作流加密密钥。
+ */
+export async function putWorkflowSecret(
+  name: string,
+  value: string,
+): Promise<WorkflowSecretItem> {
+  const response = await apiRequest<WorkflowSecretItem>(
+    `/api/v1/workflows/secrets/${encodeURIComponent(name)}`,
+    {
+      method: 'PUT',
+      body: {value},
+    },
+  );
+  return requireData(response.data, 'saved workflow secret');
+}
+
+/**
+ * 删除指定名称的工作流加密密钥。
+ */
+export async function deleteWorkflowSecret(name: string): Promise<void> {
+  await apiRequest<void>(
+    `/api/v1/workflows/secrets/${encodeURIComponent(name)}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }
