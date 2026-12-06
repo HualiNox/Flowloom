@@ -72,6 +72,13 @@ interface WorkflowRetryOptions {
 
 /** 单个流水线步骤的可选控制配置 */
 interface WorkflowStepOptions<TPrev = unknown> {
+  /**
+   * 显式声明当前步骤所依赖的上游步骤名称列表（启用 DAG 并行编排模式）：
+   * - 一旦任意步骤声明了 `dependsOn`，工作流即进入 DAG 模式，无依赖冲突的步骤将在 Agent 上真正并行执行；
+   * - 依赖为单一步骤时，`prev` 直接传入该上游步骤输出；依赖多个步骤时，`prev` 为 `{ [depName]: output }` 映射；
+   * - 所有已完成上游步骤的输出均可通过 `ctx.steps[stepName]` 读取（并行步骤间共享独立作用域，依赖 JSON 序列化传递）。
+   */
+  dependsOn?: readonly string[];
   /** 条件守卫：返回 false 时跳过该步骤 */
   when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
   /** 若为 true，当前步骤抛错时记录 warn 日志并继续执行后续步骤 */
@@ -87,6 +94,7 @@ interface WorkflowStepDefinition<TPrev = any, TOut = any> {
   readonly __flowloomStep: true;
   readonly name: string;
   readonly run: (ctx: WorkflowContext, prev: TPrev) => TOut;
+  readonly dependsOn?: readonly string[];
   readonly when?: (ctx: WorkflowContext, prev: TPrev) => boolean;
   readonly continueOnError?: boolean;
   readonly retry?: WorkflowRetryOptions;
@@ -102,8 +110,9 @@ interface WorkflowErrorContext {
 
 /**
  * 声明一个工作流流水线步骤节点。
- * @param name 步骤名称（结果将自动存入 ctx.steps[name]）
- * @param handler 步骤处理函数，接收上下文 ctx 与上一步骤输出 prev
+ * @param name 步骤名称（结果将自动存入 ctx.steps[name]；DAG 模式下步骤名须唯一）
+ * @param handler 步骤处理函数，接收上下文 ctx 与上游输出 prev
+ * @param options 步骤控制项（支持 dependsOn 并行依赖、when 条件守卫、retry 重试与 timeoutMs 超时）
  */
 declare function step<TPrev = any, TOut = unknown>(
   name: string,
@@ -111,7 +120,7 @@ declare function step<TPrev = any, TOut = unknown>(
   options?: WorkflowStepOptions<TPrev>,
 ): WorkflowStepDefinition<TPrev, TOut>;
 
-/** 声明式工作流定义配置对象（支持多步骤流水线或单入口 run） */
+/** 声明式工作流定义配置对象（支持多步骤顺序/并行 DAG 流水线或单入口 run） */
 type WorkflowDefinitionSpec<TResult = unknown> =
   | {
       /** 可选固定任务 ID（新建保存时优先生效） */
@@ -138,7 +147,7 @@ type WorkflowDefinitionSpec<TResult = unknown> =
       bindings?: Record<string, unknown>;
       /** 失败回调钩子（适合发送告警通知；执行完毕后本次运行仍标记为失败） */
       onError?: (error: WorkflowErrorContext, ctx: WorkflowContext) => unknown;
-      /** 顺序编排步骤列表 */
+      /** 顺序或并行 DAG 编排步骤列表（任一步骤声明 dependsOn 即启用并行 DAG） */
       steps: ReadonlyArray<WorkflowStepDefinition<any, any>>;
       run?: never;
     }

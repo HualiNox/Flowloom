@@ -13,6 +13,7 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowRunLogsResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
+import com.mewrix.flowloom.core.execution.dto.WorkflowStepSpecDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
@@ -465,6 +466,12 @@ class WorkflowController(
         if (dsl != null && dsl.steps.isNotEmpty()) {
             metadata["dslSteps"] = dsl.steps.joinToString(STEP_DELIMITER)
         }
+        if (dsl != null && dsl.stepGraph.isNotEmpty()) {
+            metadata[METADATA_STEP_GRAPH] = objectMapper.writeValueAsString(dsl.stepGraph)
+        }
+        if (dsl != null && dsl.dagMode) {
+            metadata[METADATA_DAG_MODE] = "true"
+        }
 
         return TaskDefinition(
             id = id,
@@ -558,6 +565,18 @@ class WorkflowController(
             ?.split(STEP_DELIMITER)
             ?.filter { it.isNotBlank() }
             ?: emptyList()
+        val parsedGraph = definition.metadata[METADATA_STEP_GRAPH]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching {
+                    objectMapper.readValue(raw, Array<WorkflowStepSpecDto>::class.java).toList()
+                }.getOrNull()
+            }
+            ?.takeIf { it.isNotEmpty() }
+            ?: steps.map { WorkflowStepSpecDto(name = it) }
+        val dagMode = definition.metadata[METADATA_DAG_MODE]?.toBoolean()
+            ?: parsedGraph.any { it.dependsOn.isNotEmpty() }
+
         return WorkflowDefinitionResponse(
             id = definition.id,
             name = definition.name,
@@ -574,12 +593,16 @@ class WorkflowController(
             defaultBindings = definition.defaultBindings,
             updatedAt = definition.metadata["updatedAt"],
             hasDsl = hasDsl,
-            steps = steps
+            steps = steps,
+            stepGraph = parsedGraph,
+            dagMode = dagMode
         )
     }
 
     companion object {
         private const val STEP_DELIMITER = "\u001F"
+        private const val METADATA_STEP_GRAPH = "dslStepGraph"
+        private const val METADATA_DAG_MODE = "dslDagMode"
         private const val MAX_AGENT_TAGS = 16
         private const val MAX_AGENT_TAG_LENGTH = 64
     }

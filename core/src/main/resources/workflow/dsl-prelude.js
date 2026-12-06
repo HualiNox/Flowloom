@@ -5,6 +5,10 @@
   var stepBeginFn = typeof global.__flowloomStepBegin === 'function' ? global.__flowloomStepBegin : null;
   var stepEndFn = typeof global.__flowloomStepEnd === 'function' ? global.__flowloomStepEnd : null;
   var sleepHostFn = typeof global.__flowloomSleep === 'function' ? global.__flowloomSleep : null;
+  var runDagHostFn = typeof global.__flowloomRunDag === 'function' ? global.__flowloomRunDag : null;
+  var dagWorkerResultFn = typeof global.__flowloomDagWorkerResult === 'function' ? global.__flowloomDagWorkerResult : null;
+  var targetStepIndex = typeof global.__flowloomTargetStepIndex === 'number' ? global.__flowloomTargetStepIndex : -1;
+  var initialStepOutputs = global.__flowloomStepOutputs && typeof global.__flowloomStepOutputs === 'object' ? global.__flowloomStepOutputs : null;
   var execMeta = global.execution || { runId: '', taskId: '', runNumber: 0, message: null, agentId: null, agentTags: [], triggerSource: 'MANUAL', chainDepth: 0, event: null };
   var emitFn = typeof global.emitEvent === 'function' ? global.emitEvent : function () { return 0; };
   var triggerFn = typeof global.triggerTask === 'function' ? global.triggerTask : function () { return null; };
@@ -22,6 +26,21 @@
   try { delete global.__flowloomStepBegin; } catch (e) {}
   try { delete global.__flowloomStepEnd; } catch (e) {}
   try { delete global.__flowloomSleep; } catch (e) {}
+  try { delete global.__flowloomRunDag; } catch (e) {}
+  try { delete global.__flowloomDagWorkerResult; } catch (e) {}
+  try { delete global.__flowloomTargetStepIndex; } catch (e) {}
+  try { delete global.__flowloomStepOutputs; } catch (e) {}
+
+  var CANCEL_SENTINEL = '__FLOWLOOM_CANCELLED__';
+  var TIMEOUT_SENTINEL = '__FLOWLOOM_TIMEOUT__';
+
+  function isControlSentinel(err) {
+    if (err === CANCEL_SENTINEL || err === TIMEOUT_SENTINEL) {
+      return true;
+    }
+    var msg = err && err.message ? String(err.message) : String(err);
+    return msg === CANCEL_SENTINEL || msg === TIMEOUT_SENTINEL;
+  }
 
   function isPlainObject(val) {
     return val !== null && typeof val === 'object' && !Array.isArray(val);
@@ -63,6 +82,123 @@
       throw new Error('workflow.agentTags cannot exceed 16 tags');
     }
     return normalized;
+  }
+
+  function normalizeDependsOn(rawDeps, label) {
+    if (rawDeps === undefined || rawDeps === null) {
+      return { explicit: false, list: [] };
+    }
+    if (!Array.isArray(rawDeps)) {
+      throw new Error(label + '.dependsOn must be an array of step names');
+    }
+    var seen = {};
+    var normalized = [];
+    for (var i = 0; i < rawDeps.length; i++) {
+      var item = rawDeps[i];
+      if (typeof item !== 'string' || !item.trim()) {
+        throw new Error('Each item in ' + label + '.dependsOn must be a non-empty step name');
+      }
+      var trimmed = item.trim();
+      if (!seen[trimmed]) {
+        seen[trimmed] = true;
+        normalized.push(trimmed);
+      }
+    }
+    return { explicit: true, list: normalized };
+  }
+
+  function validateDagAndTopoSort(normalizedSteps) {
+    var nameToIndex = {};
+    var i, j;
+    for (i = 0; i < normalizedSteps.length; i++) {
+      var sName = normalizedSteps[i].name;
+      if (Object.prototype.hasOwnProperty.call(nameToIndex, sName)) {
+        throw new Error('Duplicate step name in DAG workflow: "' + sName + '"');
+      }
+      nameToIndex[sName] = i;
+    }
+
+    for (i = 0; i < normalizedSteps.length; i++) {
+      var st = normalizedSteps[i];
+      for (j = 0; j < st.dependsOn.length; j++) {
+        var depName = st.dependsOn[j];
+        if (depName === st.name) {
+          throw new Error('Step "' + st.name + '" cannot depend on itself');
+        }
+        if (!Object.prototype.hasOwnProperty.call(nameToIndex, depName)) {
+          throw new Error('Step "' + st.name + '" depends on unknown step "' + depName + '"');
+        }
+      }
+    }
+
+    // 3-color DFS cycle detection with readable cycle path
+    var color = []; // 0 = unvisited, 1 = visiting, 2 = visited
+    for (i = 0; i < normalizedSteps.length; i++) {
+      color.push(0);
+    }
+    var path = [];
+
+    function dfs(idx) {
+      color[idx] = 1;
+      path.push(normalizedSteps[idx].name);
+      var deps = normalizedSteps[idx].dependsOn;
+      for (var k = 0; k < deps.length; k++) {
+        var depIdx = nameToIndex[deps[k]];
+        if (color[depIdx] === 1) {
+          var cycleStart = path.indexOf(deps[k]);
+          var cyclePath = path.slice(cycleStart).concat([deps[k]]).join(' -> ');
+          throw new Error('Circular dependency detected in workflow steps: ' + cyclePath);
+        }
+        if (color[depIdx] === 0) {
+          dfs(depIdx);
+        }
+      }
+      path.pop();
+      color[idx] = 2;
+    }
+
+    for (i = 0; i < normalizedSteps.length; i++) {
+      if (color[i] === 0) {
+        dfs(i);
+      }
+    }
+
+    // Kahn's topological sort preserving declaration order for deterministic fallback
+    var inDegree = [];
+    var dependents = [];
+    for (i = 0; i < normalizedSteps.length; i++) {
+      inDegree.push(normalizedSteps[i].dependsOn.length);
+      dependents.push([]);
+    }
+    for (i = 0; i < normalizedSteps.length; i++) {
+      var sDeps = normalizedSteps[i].dependsOn;
+      for (j = 0; j < sDeps.length; j++) {
+        dependents[nameToIndex[sDeps[j]]].push(i);
+      }
+    }
+    var queue = [];
+    for (i = 0; i < normalizedSteps.length; i++) {
+      if (inDegree[i] === 0) {
+        queue.push(i);
+      }
+    }
+    var topoOrder = [];
+    while (queue.length > 0) {
+      var curr = queue.shift();
+      topoOrder.push(curr);
+      var children = dependents[curr];
+      for (j = 0; j < children.length; j++) {
+        var child = children[j];
+        inDegree[child]--;
+        if (inDegree[child] === 0) {
+          queue.push(child);
+        }
+      }
+    }
+    return {
+      topoOrder: topoOrder,
+      dependents: dependents
+    };
   }
 
   function normalizeRetry(rawRetry, label) {
@@ -154,6 +290,146 @@
     }
   }
 
+  function resolveDagPrev(stepDef, stepOutputs) {
+    var deps = stepDef.dependsOn;
+    if (!deps || deps.length === 0) {
+      return undefined;
+    }
+    if (deps.length === 1) {
+      return stepOutputs[deps[0]];
+    }
+    var prevObj = {};
+    for (var i = 0; i < deps.length; i++) {
+      prevObj[deps[i]] = stepOutputs[deps[i]];
+    }
+    return prevObj;
+  }
+
+  function executeSingleStep(stepIndex, stepDef, ctx, prevVal) {
+    if (typeof stepDef.when === 'function') {
+      var shouldRun = false;
+      try {
+        shouldRun = Boolean(stepDef.when(ctx, prevVal));
+      } catch (whenErr) {
+        if (isControlSentinel(whenErr)) {
+          throw whenErr;
+        }
+        var whenErrMsg = whenErr && whenErr.message ? String(whenErr.message) : String(whenErr);
+        safeStepEnd(stepIndex, stepDef.name, 'FAILED', 1, null, 'when() error: ' + whenErrMsg);
+        if (stepDef.continueOnError) {
+          consoleObj.warn('Step [' + stepDef.name + '] when() ignored error:', whenErrMsg);
+          return {
+            status: 'FAILED',
+            output: { skippedError: whenErrMsg },
+            attempts: 1,
+            errorMessage: 'when() error: ' + whenErrMsg,
+            continueOnError: true
+          };
+        }
+        return {
+          status: 'FAILED',
+          output: null,
+          attempts: 1,
+          errorMessage: 'when() failed: ' + whenErrMsg,
+          continueOnError: false
+        };
+      }
+      if (!shouldRun) {
+        safeStepEnd(stepIndex, stepDef.name, 'SKIPPED', 0, null, null);
+        return {
+          status: 'SKIPPED',
+          output: undefined,
+          attempts: 0,
+          errorMessage: null,
+          continueOnError: stepDef.continueOnError
+        };
+      }
+    }
+
+    var maxAttempts = 1 + (stepDef.retry ? stepDef.retry.times : 0);
+    var attempt = 0;
+    var lastErrMsg = null;
+
+    while (attempt < maxAttempts) {
+      attempt++;
+      safeStepBegin(stepIndex, stepDef.name, attempt);
+      var attemptStart = Date.now();
+      try {
+        var stepOut = stepDef.run(ctx, prevVal);
+        if (stepDef.timeoutMs && (Date.now() - attemptStart) > stepDef.timeoutMs) {
+          throw new Error('Step timed out after ' + (Date.now() - attemptStart) + 'ms (limit ' + stepDef.timeoutMs + 'ms)');
+        }
+        safeStepEnd(stepIndex, stepDef.name, 'SUCCEEDED', attempt, stepOut, null);
+        return {
+          status: 'SUCCEEDED',
+          output: stepOut,
+          attempts: attempt,
+          errorMessage: null,
+          continueOnError: stepDef.continueOnError
+        };
+      } catch (err) {
+        if (isControlSentinel(err)) {
+          safeStepEnd(
+            stepIndex,
+            stepDef.name,
+            err === CANCEL_SENTINEL ? 'CANCELLED' : 'FAILED',
+            attempt,
+            null,
+            err === CANCEL_SENTINEL ? 'Step was cancelled' : 'Workflow execution timed out'
+          );
+          throw err;
+        }
+        lastErrMsg = err && err.message ? String(err.message) : String(err);
+        if (attempt < maxAttempts) {
+          var delay = computeRetryDelay(stepDef.retry, attempt);
+          consoleObj.warn(
+            'Step [' + stepDef.name + '] attempt ' + attempt + '/' + maxAttempts + ' failed: ' + lastErrMsg +
+            (delay > 0 ? '; retrying in ' + delay + 'ms' : '; retrying immediately')
+          );
+          if (delay > 0) {
+            sleepMs(delay);
+          }
+        }
+      }
+    }
+
+    safeStepEnd(stepIndex, stepDef.name, 'FAILED', attempt, null, lastErrMsg);
+    if (stepDef.continueOnError) {
+      consoleObj.warn('Step [' + stepDef.name + '] ignored error:', lastErrMsg);
+      return {
+        status: 'FAILED',
+        output: { skippedError: lastErrMsg },
+        attempts: attempt,
+        errorMessage: lastErrMsg,
+        continueOnError: true
+      };
+    }
+    return {
+      status: 'FAILED',
+      output: null,
+      attempts: attempt,
+      errorMessage: lastErrMsg,
+      continueOnError: false
+    };
+  }
+
+  function resolveDagReturnValue(normalizedSteps, dependents, stepOutputs) {
+    var sinkNames = [];
+    for (var i = 0; i < normalizedSteps.length; i++) {
+      if (!dependents[i] || dependents[i].length === 0) {
+        sinkNames.push(normalizedSteps[i].name);
+      }
+    }
+    if (sinkNames.length === 1) {
+      return stepOutputs[sinkNames[0]];
+    }
+    var summary = {};
+    for (var j = 0; j < sinkNames.length; j++) {
+      summary[sinkNames[j]] = stepOutputs[sinkNames[j]];
+    }
+    return summary;
+  }
+
   var triggerApi = Object.freeze({
     manual: function () {
       return Object.freeze({ type: 'MANUAL' });
@@ -218,6 +494,7 @@
       throw new Error('step("' + trimmedName + '").timeoutMs must be a positive integer');
     }
     var retryCfg = normalizeRetry(opts.retry, 'step("' + trimmedName + '")');
+    var depInfo = normalizeDependsOn(opts.dependsOn, 'step("' + trimmedName + '")');
 
     return Object.freeze({
       __flowloomStep: true,
@@ -226,7 +503,9 @@
       when: opts.when,
       continueOnError: Boolean(opts.continueOnError),
       retry: retryCfg,
-      timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : null
+      timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : null,
+      dependsOn: Object.freeze(depInfo.list),
+      __hasExplicitDependsOn: depInfo.explicit
     });
   }
 
@@ -349,6 +628,8 @@
 
     var normalizedSteps = [];
     var stepNames = [];
+    var stepGraph = [];
+    var dagMode = false;
     if (hasSteps) {
       for (var i = 0; i < spec.steps.length; i++) {
         var st = spec.steps[i];
@@ -363,16 +644,38 @@
         if (st.timeoutMs !== undefined && st.timeoutMs !== null && !isPositiveInt(st.timeoutMs)) {
           throw new Error('Step "' + trimmedName + '".timeoutMs must be a positive integer');
         }
+        var stepDepInfo;
+        if (st.__flowloomStep && Array.isArray(st.dependsOn)) {
+          stepDepInfo = {
+            explicit: Boolean(st.__hasExplicitDependsOn) || st.dependsOn.length > 0,
+            list: st.dependsOn.slice()
+          };
+        } else {
+          stepDepInfo = normalizeDependsOn(st.dependsOn, 'Step "' + trimmedName + '"');
+        }
+        if (stepDepInfo.explicit) {
+          dagMode = true;
+        }
         normalizedSteps.push({
           name: trimmedName,
           run: st.run,
           when: st.when,
           continueOnError: Boolean(st.continueOnError),
           retry: stepRetry,
-          timeoutMs: st.timeoutMs != null ? st.timeoutMs : null
+          timeoutMs: st.timeoutMs != null ? st.timeoutMs : null,
+          dependsOn: stepDepInfo.list
         });
         stepNames.push(trimmedName);
+        stepGraph.push({
+          name: trimmedName,
+          dependsOn: stepDepInfo.list.slice()
+        });
       }
+    }
+
+    var dagMeta = null;
+    if (dagMode) {
+      dagMeta = validateDagAndTopoSort(normalizedSteps);
     }
 
     var normalizedTrigger = normalizeTrigger(spec.trigger);
@@ -399,7 +702,9 @@
           timeoutMs: spec.timeoutMs != null ? spec.timeoutMs : null,
           maxInstructions: spec.maxInstructions != null ? spec.maxInstructions : null,
           defaultBindings: defaultBindings,
-          steps: stepNames
+          steps: stepNames,
+          stepGraph: stepGraph,
+          dagMode: dagMode
         });
       }
       return undefined;
@@ -418,6 +723,13 @@
     }
 
     var stepOutputs = {};
+    if (initialStepOutputs) {
+      var ik = Object.keys(initialStepOutputs);
+      for (var ii = 0; ii < ik.length; ii++) {
+        stepOutputs[ik[ii]] = initialStepOutputs[ik[ii]];
+      }
+    }
+
     var ctx = {
       runId: execMeta.runId,
       taskId: execMeta.taskId,
@@ -442,6 +754,20 @@
       }
     };
 
+    // DAG 并行 Worker 模式：仅执行指定步骤并回传结构化结果
+    if (mode === 'dag-worker') {
+      if (!hasSteps || targetStepIndex < 0 || targetStepIndex >= normalizedSteps.length) {
+        throw new Error('Invalid DAG worker targetStepIndex: ' + targetStepIndex);
+      }
+      var targetStep = normalizedSteps[targetStepIndex];
+      var workerPrev = resolveDagPrev(targetStep, stepOutputs);
+      var workerOutcome = executeSingleStep(targetStepIndex, targetStep, ctx, workerPrev);
+      if (dagWorkerResultFn) {
+        dagWorkerResultFn(workerOutcome);
+      }
+      return workerOutcome;
+    }
+
     if (hasRun) {
       safeStepBegin(0, 'run', 1);
       try {
@@ -449,6 +775,17 @@
         safeStepEnd(0, 'run', 'SUCCEEDED', 1, runResult, null);
         return runResult;
       } catch (runErr) {
+        if (isControlSentinel(runErr)) {
+          safeStepEnd(
+            0,
+            'run',
+            runErr === CANCEL_SENTINEL ? 'CANCELLED' : 'FAILED',
+            1,
+            null,
+            runErr === CANCEL_SENTINEL ? 'Execution was cancelled' : 'Workflow execution timed out'
+          );
+          throw runErr;
+        }
         var runErrMsg = runErr && runErr.message ? String(runErr.message) : String(runErr);
         safeStepEnd(0, 'run', 'FAILED', 1, null, runErrMsg);
         invokeOnError(spec.onError, runErrMsg, 'run', 1, ctx);
@@ -456,74 +793,70 @@
       }
     }
 
+    // DAG 并行编排模式
+    if (dagMode) {
+      if (runDagHostFn) {
+        var dagPlan = [];
+        for (var pi = 0; pi < normalizedSteps.length; pi++) {
+          dagPlan.push({
+            index: pi,
+            name: normalizedSteps[pi].name,
+            dependsOn: normalizedSteps[pi].dependsOn.slice(),
+            continueOnError: normalizedSteps[pi].continueOnError
+          });
+        }
+        var dagResult = runDagHostFn(dagPlan);
+        if (dagResult && isPlainObject(dagResult.outputs)) {
+          var okKeys = Object.keys(dagResult.outputs);
+          for (var oi = 0; oi < okKeys.length; oi++) {
+            stepOutputs[okKeys[oi]] = dagResult.outputs[okKeys[oi]];
+          }
+        }
+        if (dagResult && dagResult.failed) {
+          var dagErrMsg = dagResult.errorMessage || 'DAG step execution failed';
+          var dagFailedStep = dagResult.failedStep || null;
+          var dagFailedAttempts = dagResult.failedAttempts || 1;
+          invokeOnError(spec.onError, dagErrMsg, dagFailedStep, dagFailedAttempts, ctx);
+          throw new Error('Step [' + (dagFailedStep || 'unknown') + '] failed: ' + dagErrMsg);
+        }
+        return resolveDagReturnValue(normalizedSteps, dagMeta.dependents, stepOutputs);
+      }
+
+      // 降级路径：若宿主未注入并行 DAG 执行器，则按确定性拓扑序串行执行
+      for (var ti = 0; ti < dagMeta.topoOrder.length; ti++) {
+        var topoIdx = dagMeta.topoOrder[ti];
+        var topoStep = normalizedSteps[topoIdx];
+        var topoPrev = resolveDagPrev(topoStep, stepOutputs);
+        var topoOutcome = executeSingleStep(topoIdx, topoStep, ctx, topoPrev);
+        if (topoOutcome.status === 'SUCCEEDED') {
+          stepOutputs[topoStep.name] = topoOutcome.output;
+        } else if (topoOutcome.status === 'FAILED') {
+          if (topoOutcome.continueOnError) {
+            stepOutputs[topoStep.name] = topoOutcome.output;
+          } else {
+            invokeOnError(spec.onError, topoOutcome.errorMessage, topoStep.name, topoOutcome.attempts, ctx);
+            throw new Error('Step [' + topoStep.name + '] failed: ' + topoOutcome.errorMessage);
+          }
+        }
+      }
+      return resolveDagReturnValue(normalizedSteps, dagMeta.dependents, stepOutputs);
+    }
+
+    // 传统顺序流水线模式（完全向后兼容）
     var current = undefined;
     for (var si = 0; si < normalizedSteps.length; si++) {
       var stepDef = normalizedSteps[si];
-      if (typeof stepDef.when === 'function') {
-        var shouldRun = false;
-        try {
-          shouldRun = Boolean(stepDef.when(ctx, current));
-        } catch (whenErr) {
-          var whenErrMsg = whenErr && whenErr.message ? String(whenErr.message) : String(whenErr);
-          safeStepEnd(si, stepDef.name, 'FAILED', 1, null, 'when() error: ' + whenErrMsg);
-          if (stepDef.continueOnError) {
-            consoleObj.warn('Step [' + stepDef.name + '] when() ignored error:', whenErrMsg);
-            current = { skippedError: whenErrMsg };
-            stepOutputs[stepDef.name] = current;
-            continue;
-          }
-          invokeOnError(spec.onError, whenErrMsg, stepDef.name, 1, ctx);
-          throw new Error('Step [' + stepDef.name + '] when() failed: ' + whenErrMsg);
-        }
-        if (!shouldRun) {
-          safeStepEnd(si, stepDef.name, 'SKIPPED', 0, null, null);
-          continue;
-        }
-      }
-
-      var maxAttempts = 1 + (stepDef.retry ? stepDef.retry.times : 0);
-      var attempt = 0;
-      var succeeded = false;
-      var lastErrMsg = null;
-
-      while (attempt < maxAttempts) {
-        attempt++;
-        safeStepBegin(si, stepDef.name, attempt);
-        var attemptStart = Date.now();
-        try {
-          var stepOut = stepDef.run(ctx, current);
-          if (stepDef.timeoutMs && (Date.now() - attemptStart) > stepDef.timeoutMs) {
-            throw new Error('Step timed out after ' + (Date.now() - attemptStart) + 'ms (limit ' + stepDef.timeoutMs + 'ms)');
-          }
-          current = stepOut;
-          stepOutputs[stepDef.name] = current;
-          safeStepEnd(si, stepDef.name, 'SUCCEEDED', attempt, current, null);
-          succeeded = true;
-          break;
-        } catch (err) {
-          lastErrMsg = err && err.message ? String(err.message) : String(err);
-          if (attempt < maxAttempts) {
-            var delay = computeRetryDelay(stepDef.retry, attempt);
-            consoleObj.warn(
-              'Step [' + stepDef.name + '] attempt ' + attempt + '/' + maxAttempts + ' failed: ' + lastErrMsg +
-              (delay > 0 ? '; retrying in ' + delay + 'ms' : '; retrying immediately')
-            );
-            if (delay > 0) {
-              sleepMs(delay);
-            }
-          }
-        }
-      }
-
-      if (!succeeded) {
-        safeStepEnd(si, stepDef.name, 'FAILED', attempt, null, lastErrMsg);
-        if (stepDef.continueOnError) {
-          consoleObj.warn('Step [' + stepDef.name + '] ignored error:', lastErrMsg);
-          current = { skippedError: lastErrMsg };
+      var seqOutcome = executeSingleStep(si, stepDef, ctx, current);
+      if (seqOutcome.status === 'SUCCEEDED') {
+        current = seqOutcome.output;
+        stepOutputs[stepDef.name] = current;
+      } else if (seqOutcome.status === 'FAILED') {
+        if (seqOutcome.continueOnError) {
+          current = seqOutcome.output;
           stepOutputs[stepDef.name] = current;
         } else {
-          invokeOnError(spec.onError, lastErrMsg, stepDef.name, attempt, ctx);
-          throw new Error('Step [' + stepDef.name + '] failed: ' + lastErrMsg);
+          invokeOnError(spec.onError, seqOutcome.errorMessage, stepDef.name, seqOutcome.attempts, ctx);
+          throw new Error('Step [' + stepDef.name + '] failed: ' + seqOutcome.errorMessage);
         }
       }
     }

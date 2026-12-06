@@ -1,5 +1,6 @@
 package com.mewrix.flowloom.core.execution
 
+import com.mewrix.flowloom.core.execution.dto.WorkflowStepSpecDto
 import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
 import com.mewrix.flowloom.core.script.HostFunction
 import com.mewrix.flowloom.core.script.ScriptLogEntry
@@ -730,7 +731,7 @@ class ExecutionEngine private constructor(
                 chainDepth = chainDepth,
                 triggerEvent = triggerEvent
             )
-            handle = ActiveRunHandle(runId = runId, taskId = definitionSnapshot.id, initialRun = pendingRun)
+            handle = ActiveRunHandle(runId = runId, taskId = definitionSnapshot.id, initialRun = pendingRun, stepDepsByIndex = parseStepDependencies(definitionSnapshot))
             runtime.activeRunIds.add(runId)
             runtime.totalRuns++
             activeRuns[runId] = handle
@@ -1293,6 +1294,20 @@ class ExecutionEngine private constructor(
         }
     }
 
+    private fun parseStepDependencies(definition: TaskDefinition): Map<Int, List<String>> {
+        val raw = definition.metadata["dslStepGraph"]?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        return runCatching {
+            val specs = objectMapper.readValue(raw, Array<WorkflowStepSpecDto>::class.java)
+            val map = HashMap<Int, List<String>>(specs.size)
+            specs.forEachIndexed { idx, spec ->
+                if (spec.dependsOn.isNotEmpty()) {
+                    map[idx] = spec.dependsOn
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
     private fun serializeStepOutput(value: Any?): String? {
         if (value == null) {
             return null
@@ -1352,7 +1367,8 @@ class ExecutionEngine private constructor(
     private class ActiveRunHandle(
         val runId: String,
         val taskId: String,
-        initialRun: ExecutionRun
+        initialRun: ExecutionRun,
+        private val stepDepsByIndex: Map<Int, List<String>> = emptyMap()
     ) {
         val cancelled = AtomicBoolean(false)
 
@@ -1402,7 +1418,8 @@ class ExecutionEngine private constructor(
                         name = name,
                         status = StepStatus.RUNNING,
                         startedAt = Instant.now(),
-                        attempts = attempt
+                        attempts = attempt,
+                        dependsOn = stepDepsByIndex[index].orEmpty()
                     )
                 }
                 stepTraces[index] = trace
@@ -1437,7 +1454,8 @@ class ExecutionEngine private constructor(
                     durationMs = durationMs,
                     attempts = attempts,
                     output = output,
-                    errorMessage = errorMessage
+                    errorMessage = errorMessage,
+                    dependsOn = existing?.dependsOn?.takeIf { it.isNotEmpty() } ?: stepDepsByIndex[index].orEmpty()
                 )
                 currentRun = currentRun.copy(steps = snapshotStepsLocked())
                 currentRun

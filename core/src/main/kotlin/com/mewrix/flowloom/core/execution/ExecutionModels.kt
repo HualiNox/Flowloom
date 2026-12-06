@@ -131,6 +131,7 @@ sealed interface WorkflowRunStreamEvent {
  * @property attempts 实际尝试次数（跳过为 0，正常为 1，发生重试时 > 1）
  * @property output 步骤输出摘要（JSON 文本，已做长度截断）
  * @property errorMessage 步骤失败时的错误描述
+ * @property dependsOn 当前步骤在 DAG 中声明的显式上游依赖步骤名列表
  */
 data class StepTrace(
     val index: Int,
@@ -141,7 +142,8 @@ data class StepTrace(
     val durationMs: Long? = null,
     val attempts: Int = 1,
     val output: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val dependsOn: List<String> = emptyList()
 )
 
 /**

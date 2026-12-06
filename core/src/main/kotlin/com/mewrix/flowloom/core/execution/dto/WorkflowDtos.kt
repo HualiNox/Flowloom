@@ -28,6 +28,14 @@ data class WorkflowTriggerDto(
 )
 
 /**
+ * 工作流步骤 DAG 节点描述 DTO。
+ */
+data class WorkflowStepSpecDto(
+    val name: String,
+    val dependsOn: List<String> = emptyList()
+)
+
+/**
  * 从脚本文本 `defineWorkflow(...)` 中静态提取的工作流定义元数据。
  */
 data class WorkflowDslMetadataDto(
@@ -42,7 +50,9 @@ data class WorkflowDslMetadataDto(
     val timeoutMs: Long? = null,
     val maxInstructions: Long? = null,
     val defaultBindings: Map<String, Any?> = emptyMap(),
-    val steps: List<String> = emptyList()
+    val steps: List<String> = emptyList(),
+    val stepGraph: List<WorkflowStepSpecDto> = emptyList(),
+    val dagMode: Boolean = false
 )
 
 /**
@@ -137,7 +147,9 @@ data class WorkflowDefinitionResponse(
     val defaultBindings: Map<String, Any?>,
     val updatedAt: String?,
     val hasDsl: Boolean = false,
-    val steps: List<String> = emptyList()
+    val steps: List<String> = emptyList(),
+    val stepGraph: List<WorkflowStepSpecDto> = emptyList(),
+    val dagMode: Boolean = false
 )
 
 /**

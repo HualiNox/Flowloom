@@ -1,6 +1,7 @@
 package com.mewrix.flowloom.core.execution
 
 import com.mewrix.flowloom.core.execution.dto.WorkflowDslMetadataDto
+import com.mewrix.flowloom.core.execution.dto.WorkflowStepSpecDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
 import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
@@ -31,8 +32,8 @@ data class WorkflowDslInspectionResult(
 /**
  * Flowloom TypeScript/ES6 工作流定义语法（DSL）运行时解析器与校验服务：
  * - 通过受控 ES6 前导脚本向沙箱作用域注入 `defineWorkflow`、`trigger`、`step` 构造原语；
- * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、执行设备/标签队列、策略、超时与步骤清单；
- * - 在远端 Agent 的 `execute` 模式下复用同一份前导脚本构建统一 `ctx` 并顺序编排执行工作流步骤，同时保持用户源码行号零偏移。
+ * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、执行设备/标签队列、策略、超时、步骤清单与 DAG 依赖图；
+ * - 在远端 Agent 的 `execute` 模式下复用同一份前导脚本构建统一 `ctx` 并顺序或并行 DAG 编排执行工作流步骤，同时保持用户源码行号零偏移。
  */
 @Service
 class WorkflowDslRuntime(
@@ -166,6 +167,9 @@ class WorkflowDslRuntime(
             ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
             ?: emptyList()
 
+        val stepGraph = parseStepGraph(raw["stepGraph"], steps)
+        val dagMode = (raw["dagMode"] as? Boolean) ?: stepGraph.any { it.dependsOn.isNotEmpty() }
+
         return WorkflowDslMetadataDto(
             id = id,
             name = name,
@@ -178,8 +182,29 @@ class WorkflowDslRuntime(
             timeoutMs = timeoutMs,
             maxInstructions = maxInstructions,
             defaultBindings = defaultBindings,
-            steps = steps
+            steps = steps,
+            stepGraph = stepGraph,
+            dagMode = dagMode
         )
+    }
+
+    private fun parseStepGraph(rawGraph: Any?, fallbackSteps: List<String>): List<WorkflowStepSpecDto> {
+        val list = rawGraph as? List<*>
+        if (list.isNullOrEmpty()) {
+            return fallbackSteps.map { WorkflowStepSpecDto(name = it) }
+        }
+        val result = ArrayList<WorkflowStepSpecDto>(list.size)
+        for (item in list) {
+            val map = item as? Map<*, *> ?: continue
+            val name = map["name"]?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val rawDeps = map["dependsOn"] as? List<*>
+            val deps = rawDeps
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                ?.distinct()
+                ?: emptyList()
+            result.add(WorkflowStepSpecDto(name = name, dependsOn = deps))
+        }
+        return if (result.isNotEmpty()) result else fallbackSteps.map { WorkflowStepSpecDto(name = it) }
     }
 
     private fun parseAgentTags(raw: Any?): List<String> {
