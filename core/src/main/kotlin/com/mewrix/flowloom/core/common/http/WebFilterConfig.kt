@@ -7,14 +7,19 @@ import com.mewrix.flowloom.core.agent.mapper.AgentMapper
 import com.mewrix.flowloom.core.agent.properties.AgentProperties
 import com.mewrix.flowloom.core.bootstrap.BootstrapFilter
 import com.mewrix.flowloom.core.bootstrap.BootstrapService
+import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.core.Ordered
+import org.springframework.web.cors.CorsConfigurationSource
+import org.springframework.web.filter.CorsFilter
 import tools.jackson.databind.ObjectMapper
 
 /**
  * Servlet Filter 显式按路径挂载配置，替代隐式全路径（all paths）注册。
  *
+ * - [CorsFilter]（`order = HIGHEST_PRECEDENCE`）：在引导与鉴权过滤器之前处理跨域 preflight 与 CORS 响应头；
  * - [BootstrapFilter]（`order = 10`）：挂载到 `/api/v1/...` 路径，覆盖 MVC 与 WebSocket 的系统引导阶段门禁；
  * - [AgentAuthFilter]（`order = 30`）：按端点语义分别挂载至未入库注册确认接口（`requireRegisteredAgent = false`）
  *   与已注册设备运行态 HTTP 保底接口（`requireRegisteredAgent = true`）；
@@ -24,6 +29,7 @@ import tools.jackson.databind.ObjectMapper
 class WebFilterConfig {
 
     companion object {
+        private const val ORDER_CORS = Ordered.HIGHEST_PRECEDENCE
         private const val ORDER_BOOTSTRAP = 10
         private const val ORDER_AGENT_AUTH = 30
         private const val ORDER_AGENT_RESPONSE_ENCRYPTION = 40
@@ -31,6 +37,20 @@ class WebFilterConfig {
         private const val AGENT_CONFIRM_URL = "/api/v1/agent/register/confirm"
         private const val AGENT_HEARTBEAT_URL = "/api/v1/agent/heartbeat"
         private const val AGENT_METADATA_URL = "/api/v1/agent/metadata"
+    }
+
+    @Bean
+    fun corsFilterRegistration(
+        corsProperties: CorsProperties,
+        instanceService: InstanceService
+    ): FilterRegistrationBean<CorsFilter> {
+        val source = CorsConfigurationSource {
+            corsProperties.buildCorsConfiguration(instanceService.snapshot().url)
+        }
+        return FilterRegistrationBean(CorsFilter(source)).apply {
+            addUrlPatterns("/api/v1/*")
+            order = ORDER_CORS
+        }
     }
 
     @Bean
