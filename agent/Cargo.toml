@@ -17,6 +17,7 @@ core = { path = "crates/core" }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 futures-util = "0.3"
 hkdf = "0.12"
+libc = "0.2"
 rand = "0.8"
 reqwest = { version = "0.13", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
@@ -30,5 +31,13 @@ toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 url = "2"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1"

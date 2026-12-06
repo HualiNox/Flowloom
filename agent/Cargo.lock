@@ -407,6 +407,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hkdf",
+ "libc",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -420,6 +421,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
 ]
