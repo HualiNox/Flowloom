@@ -1,26 +1,40 @@
+use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream, TagOperation};
 use anyhow::Context;
+use futures_util::{SinkExt, StreamExt};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::signal;
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+use crate::api::error::code;
+use crate::api::ws::{
+    AgentWsStream, WsClientFrame, WsCryptoSession, WsServerFrame, build_ws_http_client, connect_ws,
+};
 use crate::api::{
     ApiError, HeartbeatOutcome, build_http_client, register_with_core, send_heartbeat_or_update,
     validate_token,
 };
 use crate::cli::{Args, CliError};
 use crate::config::{AgentConfig, ConfigError, normalize_core_url};
-use crate::device::SystemMonitor;
+use crate::device::{DeviceMetadata, SystemMonitor};
 use crate::identity::{DeviceIdentity, IdentityError};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const WS_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_MAX_BACKOFF_SECS: u64 = 30;
 
 #[derive(Debug, Error)]
 enum DaemonError {
@@ -37,24 +51,69 @@ enum DaemonError {
     TaskJoin(String),
 }
 
+struct WsOutboundRequest {
+    id: String,
+    payload: Vec<u8>,
+    reply: oneshot::Sender<Result<WsServerFrame, ApiError>>,
+}
+
+#[derive(Clone)]
+struct ActiveWsHandle {
+    core_url: String,
+    tx: mpsc::Sender<WsOutboundRequest>,
+}
+
+enum WsSessionExit {
+    Shutdown,
+    Reconfigure,
+    Disconnected,
+}
+
+enum ReconnectWait {
+    Elapsed,
+    Shutdown,
+    Reconfigure,
+}
+
 struct DaemonState {
     home: PathBuf,
-    /// 串行化配置与密钥文件的读写，保证注册与心跳读取到一致的磁盘快照。
+    /// 串行化配置与密钥文件的读写，保证注册、WS 隧道与心跳读取到一致的磁盘快照。
     identity_lock: Mutex<()>,
     /// 复用的系统资源监控器，按心跳周期采集 CPU、内存、存储、进程数与网络流量快照。
     system_monitor: std::sync::Arc<std::sync::Mutex<SystemMonitor>>,
-    /// 注册完成后触发一次即时心跳。
+    /// 注册完成、标签变更或 WS 建连成功后触发一次即时心跳。
     heartbeat_notify: Notify,
+    /// 注册或配置发生变更时通知 WS 隧道任务立即重新加载配置并重连。
+    ws_generation_tx: watch::Sender<u64>,
+    /// 当前活跃的加密 WS 隧道发送句柄；未建连或已断开时为 `None`，此时心跳自动降级至 HTTP。
+    active_ws: RwLock<Option<ActiveWsHandle>>,
+    /// 递增生成 WS 帧关联 ID。
+    next_frame_id: AtomicU64,
 }
 
 impl DaemonState {
     fn new(home: PathBuf) -> Self {
+        let (ws_generation_tx, _) = watch::channel(0u64);
         Self {
             home,
             identity_lock: Mutex::new(()),
             system_monitor: std::sync::Arc::new(std::sync::Mutex::new(SystemMonitor::new())),
             heartbeat_notify: Notify::new(),
+            ws_generation_tx,
+            active_ws: RwLock::new(None),
+            next_frame_id: AtomicU64::new(1),
         }
+    }
+
+    fn next_ws_frame_id(&self) -> String {
+        self.next_frame_id
+            .fetch_add(1, Ordering::Relaxed)
+            .to_string()
+    }
+
+    fn bump_ws_generation(&self) {
+        let next = self.ws_generation_tx.borrow().wrapping_add(1);
+        let _ = self.ws_generation_tx.send(next);
     }
 }
 
@@ -88,10 +147,11 @@ async fn start() -> anyhow::Result<()> {
     serve(listener, args.home).await
 }
 
-/// 运行守护进程监听循环与后台心跳任务，直到收到退出信号。
+/// 运行守护进程监听循环、WS 主连接隧道与后台心跳任务，直到收到退出信号。
 pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<()> {
     let state = Arc::new(DaemonState::new(home));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let ws_handle = tokio::spawn(run_ws_loop(Arc::clone(&state), shutdown_rx.clone()));
     let heartbeat_handle = tokio::spawn(run_heartbeat_loop(Arc::clone(&state), shutdown_rx));
 
     let shutdown = wait_for_shutdown();
@@ -122,6 +182,7 @@ pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<(
     }
 
     let _ = shutdown_tx.send(true);
+    let _ = ws_handle.await;
     let _ = heartbeat_handle.await;
     Ok(())
 }
@@ -252,6 +313,7 @@ async fn execute_register(
         created_keys = outcome.created,
         "device registered with Core"
     );
+    state.bump_ws_generation();
     state.heartbeat_notify.notify_one();
 
     Ok(IpcResponse::Registered {
@@ -259,6 +321,350 @@ async fn execute_register(
         core_url,
         created_keys: outcome.created,
     })
+}
+
+async fn run_ws_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<bool>) {
+    let mut ws_gen_rx = state.ws_generation_tx.subscribe();
+    let mut backoff_secs = 1u64;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let _ = ws_gen_rx.borrow_and_update();
+        let loaded = load_registration_credentials(&state).await;
+        let (core_url, identity) = match loaded {
+            Ok((Some(url), Some(identity))) => (url, identity),
+            Ok(_) => {
+                // 尚未完成设备注册，静默等待注册事件或退出信号。
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = ws_gen_rx.changed() => {
+                        backoff_secs = 1;
+                    }
+                }
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load registration state for WebSocket");
+                match wait_for_reconnect(
+                    Duration::from_secs(backoff_secs),
+                    &mut shutdown_rx,
+                    &mut ws_gen_rx,
+                )
+                .await
+                {
+                    ReconnectWait::Shutdown => break,
+                    ReconnectWait::Reconfigure => backoff_secs = 1,
+                    ReconnectWait::Elapsed => {
+                        backoff_secs = (backoff_secs * 2).min(WS_MAX_BACKOFF_SECS);
+                    }
+                }
+                continue;
+            }
+        };
+
+        let ws_http = match build_ws_http_client() {
+            Ok(client) => client,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to initialize HTTP client for WebSocket");
+                match wait_for_reconnect(
+                    Duration::from_secs(backoff_secs),
+                    &mut shutdown_rx,
+                    &mut ws_gen_rx,
+                )
+                .await
+                {
+                    ReconnectWait::Shutdown => break,
+                    ReconnectWait::Reconfigure => backoff_secs = 1,
+                    ReconnectWait::Elapsed => {
+                        backoff_secs = (backoff_secs * 2).min(WS_MAX_BACKOFF_SECS);
+                    }
+                }
+                continue;
+            }
+        };
+
+        let connect_result = tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = ws_gen_rx.changed() => {
+                if res.is_ok() {
+                    backoff_secs = 1;
+                }
+                continue;
+            }
+            res = connect_ws(&ws_http, &core_url, &identity) => res,
+        };
+
+        let exit = match connect_result {
+            Ok((stream, crypto)) => {
+                tracing::info!(core_url = %core_url, "WebSocket primary channel connected to Core");
+                let connected_at = tokio::time::Instant::now();
+                let (tx, rx) = mpsc::channel::<WsOutboundRequest>(32);
+                {
+                    let mut guard = state.active_ws.write().await;
+                    *guard = Some(ActiveWsHandle {
+                        core_url: core_url.clone(),
+                        tx,
+                    });
+                }
+
+                // 建连后立即触发一次心跳，第一时间刷新状态与快照。
+                state.heartbeat_notify.notify_one();
+
+                let exit =
+                    run_ws_session(stream, crypto, rx, &state, &mut shutdown_rx, &mut ws_gen_rx)
+                        .await;
+
+                {
+                    let mut guard = state.active_ws.write().await;
+                    *guard = None;
+                }
+
+                if connected_at.elapsed() >= Duration::from_secs(30) {
+                    backoff_secs = 1;
+                }
+                exit
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    core_url = %core_url,
+                    backoff_secs,
+                    "WebSocket connection failed; heartbeat will fall back to HTTP"
+                );
+                let sleep_secs = if err.is_core_code(code::AGENT_NOT_FOUND) {
+                    WS_MAX_BACKOFF_SECS
+                } else {
+                    backoff_secs
+                };
+                match wait_for_reconnect(
+                    Duration::from_secs(sleep_secs),
+                    &mut shutdown_rx,
+                    &mut ws_gen_rx,
+                )
+                .await
+                {
+                    ReconnectWait::Shutdown => break,
+                    ReconnectWait::Reconfigure => backoff_secs = 1,
+                    ReconnectWait::Elapsed => {
+                        backoff_secs = (backoff_secs * 2).min(WS_MAX_BACKOFF_SECS);
+                    }
+                }
+                continue;
+            }
+        };
+
+        match exit {
+            WsSessionExit::Shutdown => break,
+            WsSessionExit::Reconfigure => {
+                backoff_secs = 1;
+            }
+            WsSessionExit::Disconnected => {
+                match wait_for_reconnect(
+                    Duration::from_secs(backoff_secs),
+                    &mut shutdown_rx,
+                    &mut ws_gen_rx,
+                )
+                .await
+                {
+                    ReconnectWait::Shutdown => break,
+                    ReconnectWait::Reconfigure => backoff_secs = 1,
+                    ReconnectWait::Elapsed => {
+                        backoff_secs = (backoff_secs * 2).min(WS_MAX_BACKOFF_SECS);
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn run_ws_session(
+    mut stream: AgentWsStream,
+    mut crypto: WsCryptoSession,
+    mut outbound_rx: mpsc::Receiver<WsOutboundRequest>,
+    _state: &DaemonState,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    ws_gen_rx: &mut watch::Receiver<u64>,
+) -> WsSessionExit {
+    let mut ping_ticker = tokio::time::interval(WS_PING_INTERVAL);
+    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // 跳过第 0 次立即触发的 tick，等待一个完整的保活周期再发送 Ping。
+    ping_ticker.tick().await;
+
+    let mut idle_ticker = tokio::time::interval(Duration::from_secs(10));
+    idle_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_activity = tokio::time::Instant::now();
+    let mut pending_acks: HashMap<String, oneshot::Sender<Result<WsServerFrame, ApiError>>> =
+        HashMap::new();
+    let mut exit_reason = WsSessionExit::Disconnected;
+
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    let _ = stream.send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Normal,
+                        reason: "shutdown".into(),
+                    }))).await;
+                    let _ = stream.flush().await;
+                    exit_reason = WsSessionExit::Shutdown;
+                    break;
+                }
+            }
+            res = ws_gen_rx.changed() => {
+                if res.is_ok() {
+                    let _ = stream.send(Message::Close(Some(CloseFrame {
+                        code: CloseCode::Normal,
+                        reason: "reconfigure".into(),
+                    }))).await;
+                    let _ = stream.flush().await;
+                    exit_reason = WsSessionExit::Reconfigure;
+                    break;
+                }
+            }
+            maybe_req = outbound_rx.recv() => {
+                let Some(req) = maybe_req else {
+                    break;
+                };
+                match crypto.encrypt_client_frame(&req.payload) {
+                    Ok(encrypted) => {
+                        if let Err(err) = stream.send(Message::Binary(encrypted.into())).await {
+                            tracing::warn!(error = %err, "failed to send encrypted WS frame");
+                            let _ = req.reply.send(Err(ApiError::WebSocket(err)));
+                            break;
+                        }
+                        pending_acks.insert(req.id, req.reply);
+                    }
+                    Err(err) => {
+                        let _ = req.reply.send(Err(err));
+                    }
+                }
+            }
+            _ = ping_ticker.tick() => {
+                if let Err(err) = stream.send(Message::Ping(Vec::new().into())).await {
+                    tracing::warn!(error = %err, "failed to send WS keepalive ping");
+                    break;
+                }
+            }
+            _ = idle_ticker.tick() => {
+                if last_activity.elapsed() > WS_IDLE_TIMEOUT {
+                    tracing::warn!("closing stale WebSocket connection after keepalive timeout");
+                    let _ = stream.close(None).await;
+                    break;
+                }
+            }
+            inbound = stream.next() => {
+                match inbound {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        last_activity = tokio::time::Instant::now();
+                        match crypto.decrypt_server_frame(&bytes) {
+                            Ok(plaintext) => {
+                                match serde_json::from_slice::<WsServerFrame>(&plaintext) {
+                                    Ok(frame) => {
+                                        if let Some(id) = frame.id.as_deref() {
+                                            if let Some(tx) = pending_acks.remove(id) {
+                                                let _ = tx.send(Ok(frame));
+                                                continue;
+                                            }
+                                        }
+                                        tracing::debug!(frame_type = %frame.frame_type, "received unsolicited WS frame");
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "invalid JSON in decrypted WS frame");
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to decrypt Core WS frame, reconnecting");
+                                let _ = stream.close(None).await;
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) => {
+                        last_activity = tokio::time::Instant::now();
+                    }
+                    Some(Ok(Message::Ping(data))) => {
+                        last_activity = tokio::time::Instant::now();
+                        if let Err(err) = stream.send(Message::Pong(data)).await {
+                            tracing::debug!(error = %err, "failed to reply WS pong");
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(frame))) => {
+                        tracing::info!(?frame, "Core closed WebSocket connection");
+                        break;
+                    }
+                    Some(Ok(Message::Text(_))) => {
+                        tracing::warn!("received unexpected plaintext WS frame from Core, closing");
+                        let _ = stream.close(None).await;
+                        break;
+                    }
+                    Some(Ok(Message::Frame(_))) => {}
+                    Some(Err(err)) => {
+                        tracing::warn!(error = %err, "WebSocket receive error");
+                        break;
+                    }
+                    None => {
+                        tracing::info!("WebSocket stream ended");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    drop(pending_acks);
+    exit_reason
+}
+
+async fn wait_for_reconnect(
+    delay: Duration,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    ws_gen_rx: &mut watch::Receiver<u64>,
+) -> ReconnectWait {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => ReconnectWait::Elapsed,
+        _ = shutdown_rx.changed() => {
+            if *shutdown_rx.borrow() {
+                ReconnectWait::Shutdown
+            } else {
+                ReconnectWait::Elapsed
+            }
+        }
+        res = ws_gen_rx.changed() => {
+            if res.is_ok() {
+                ReconnectWait::Reconfigure
+            } else {
+                ReconnectWait::Shutdown
+            }
+        }
+    }
+}
+
+async fn load_registration_credentials(
+    state: &DaemonState,
+) -> Result<(Option<String>, Option<DeviceIdentity>), DaemonError> {
+    let _guard = state.identity_lock.lock().await;
+    let home = state.home.clone();
+    tokio::task::spawn_blocking(move || -> Result<_, DaemonError> {
+        let config = AgentConfig::load_or_default(&home)?;
+        let identity = DeviceIdentity::load_existing(&home)?;
+        Ok((config.core.url, identity))
+    })
+    .await
+    .map_err(|err| DaemonError::TaskJoin(err.to_string()))?
 }
 
 async fn run_heartbeat_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<bool>) {
@@ -322,6 +728,46 @@ async fn run_heartbeat_once(state: &DaemonState) {
         return;
     };
 
+    let metadata = match DeviceMetadata::collect(&config.agent.tag) {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to collect device metadata for heartbeat");
+            return;
+        }
+    };
+    let fingerprint = metadata.fingerprint();
+
+    // 优先尝试通过已建立的 WS 主通道发送心跳与元数据同步。
+    let active_ws = { state.active_ws.read().await.clone() };
+    if let Some(handle) = active_ws
+        && handle.core_url == core_url
+    {
+        match send_heartbeat_over_ws(state, &handle, &metadata, &fingerprint, &snapshot).await {
+            Ok(WsHeartbeatResult::Completed(HeartbeatOutcome::Alive)) => {
+                tracing::debug!(core_url = %core_url, "heartbeat acknowledged over WebSocket");
+                return;
+            }
+            Ok(WsHeartbeatResult::Completed(HeartbeatOutcome::MetadataUpdated)) => {
+                tracing::info!(
+                    core_url = %core_url,
+                    "device metadata updated over WebSocket after fingerprint mismatch"
+                );
+                return;
+            }
+            Ok(WsHeartbeatResult::AgentNotFound) => {
+                tracing::warn!(core_url = %core_url, "Core reported AGENT_NOT_FOUND over WebSocket");
+                return;
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    error = %reason,
+                    core_url = %core_url,
+                    "WebSocket heartbeat failed, falling back to HTTP"
+                );
+            }
+        }
+    }
+
     let http = match build_http_client() {
         Ok(client) => client,
         Err(err) => {
@@ -332,18 +778,92 @@ async fn run_heartbeat_once(state: &DaemonState) {
 
     match send_heartbeat_or_update(&http, core_url, &identity, &config.agent.tag, &snapshot).await {
         Ok(HeartbeatOutcome::Alive) => {
-            tracing::debug!(core_url = %core_url, "heartbeat acknowledged by Core");
+            tracing::debug!(core_url = %core_url, "heartbeat acknowledged by Core over HTTP fallback");
         }
         Ok(HeartbeatOutcome::MetadataUpdated) => {
             tracing::info!(
                 core_url = %core_url,
-                "device metadata updated with Core after fingerprint mismatch"
+                "device metadata updated with Core over HTTP fallback after fingerprint mismatch"
             );
         }
         Err(err) => {
-            tracing::warn!(error = %err, core_url = %core_url, "heartbeat request failed");
+            tracing::warn!(error = %err, core_url = %core_url, "HTTP fallback heartbeat request failed");
         }
     }
+}
+
+enum WsHeartbeatResult {
+    Completed(HeartbeatOutcome),
+    AgentNotFound,
+}
+
+async fn send_heartbeat_over_ws(
+    state: &DaemonState,
+    handle: &ActiveWsHandle,
+    metadata: &DeviceMetadata,
+    fingerprint: &str,
+    snapshot: &crate::device::SystemSnapshot,
+) -> Result<WsHeartbeatResult, String> {
+    let hb_id = state.next_ws_frame_id();
+    let hb_payload = serde_json::to_vec(&WsClientFrame::Heartbeat {
+        id: &hb_id,
+        fingerprint,
+        snapshot,
+    })
+    .map_err(|err| err.to_string())?;
+
+    let hb_ack = send_ws_rpc(handle, hb_id, hb_payload).await?;
+    if hb_ack.ok == Some(true) {
+        return Ok(WsHeartbeatResult::Completed(HeartbeatOutcome::Alive));
+    }
+
+    match hb_ack.code.as_deref() {
+        Some(code::FINGERPRINT_MISMATCH) => {
+            tracing::info!(
+                fingerprint = %fingerprint,
+                "device fingerprint mismatch reported over WebSocket, syncing device metadata"
+            );
+            let meta_id = state.next_ws_frame_id();
+            let meta_payload = serde_json::to_vec(&WsClientFrame::metadata(&meta_id, metadata))
+                .map_err(|err| err.to_string())?;
+            let meta_ack = send_ws_rpc(handle, meta_id, meta_payload).await?;
+            if meta_ack.ok == Some(true) {
+                return Ok(WsHeartbeatResult::Completed(
+                    HeartbeatOutcome::MetadataUpdated,
+                ));
+            }
+            if meta_ack.code.as_deref() == Some(code::AGENT_NOT_FOUND) {
+                return Ok(WsHeartbeatResult::AgentNotFound);
+            }
+            Err(format!("metadata update rejected: {:?}", meta_ack.code))
+        }
+        Some(code::AGENT_NOT_FOUND) => Ok(WsHeartbeatResult::AgentNotFound),
+        other => Err(format!("heartbeat rejected over WS: {other:?}")),
+    }
+}
+
+async fn send_ws_rpc(
+    handle: &ActiveWsHandle,
+    id: String,
+    payload: Vec<u8>,
+) -> Result<WsServerFrame, String> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    handle
+        .tx
+        .send(WsOutboundRequest {
+            id,
+            payload,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| "WebSocket outbound channel closed".to_string())?;
+
+    let reply = tokio::time::timeout(WS_RPC_TIMEOUT, reply_rx)
+        .await
+        .map_err(|_| "timed out waiting for WebSocket ack".to_string())?
+        .map_err(|_| "WebSocket session dropped before ack".to_string())?;
+
+    reply.map_err(|err| err.to_string())
 }
 
 fn serialize_response(resp: &IpcResponse) -> String {

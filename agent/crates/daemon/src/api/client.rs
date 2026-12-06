@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::api::error::{ApiError, code};
 use crate::identity::DeviceIdentity;
 
-const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_NONCE_BYTES: usize = 16;
 const GCM_NONCE_BYTES: usize = 12;
 const HKDF_INFO: &[u8] = b"flowloom-s2c-v1";
@@ -192,7 +192,10 @@ fn optional_header(resp: &reqwest::Response, name: &'static str) -> Option<Strin
         .filter(|text| !text.is_empty())
 }
 
-fn decode_fixed<const N: usize>(encoded: &str, header: &'static str) -> Result<[u8; N], ApiError> {
+pub(crate) fn decode_fixed<const N: usize>(
+    encoded: &str,
+    header: &'static str,
+) -> Result<[u8; N], ApiError> {
     let raw =
         URL_SAFE_NO_PAD
             .decode(encoded.trim())
