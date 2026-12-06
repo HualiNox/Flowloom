@@ -54,6 +54,16 @@ export interface WorkflowDslMetadataDto {
   steps: string[];
 }
 
+export interface WorkflowDtsLibraryDto {
+  filePath: string;
+  content: string;
+}
+
+export interface WorkflowRuntimeDtsResponse {
+  version: string;
+  libs: WorkflowDtsLibraryDto[];
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;

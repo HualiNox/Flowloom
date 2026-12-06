@@ -13,6 +13,7 @@ import type {
   ValidateWorkflowScriptResponse,
   WorkflowHistoryResponse,
   WorkflowListResponse,
+  WorkflowRuntimeDtsResponse,
   WorkflowSummary,
 } from '@/api/workflow/types';
 
@@ -25,6 +26,22 @@ function requireData<T>(data: T | undefined, label: string): T {
     });
   }
   return data;
+}
+
+/**
+ * 获取 Core 服务端下发的工作流脚本运行时 TypeScript 类型声明（.d.ts）。
+ */
+export async function getWorkflowRuntimeDts(
+  signal?: AbortSignal,
+): Promise<WorkflowRuntimeDtsResponse> {
+  const response = await apiRequest<WorkflowRuntimeDtsResponse>(
+    '/api/v1/workflows/runtime/dts',
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  return requireData(response.data, 'workflow runtime dts');
 }
 
 export async function listWorkflows(

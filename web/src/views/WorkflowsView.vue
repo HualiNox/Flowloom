@@ -34,6 +34,7 @@ import {
   getWorkflow,
   getWorkflowRun,
   getWorkflowRuns,
+  getWorkflowRuntimeDts,
   listWorkflows,
   publishWorkflowEvent,
   runWorkflow,
@@ -60,7 +61,7 @@ import WorkflowScriptEditor from '@/components/workflow/WorkflowScriptEditor.vue
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
-import type {ScriptDiagnosticItem} from '@/utils/monacoSetup';
+import {applyRuntimeDts, type ScriptDiagnosticItem} from '@/utils/monacoSetup';
 
 const POLL_INTERVAL_MS = 1500;
 
@@ -212,6 +213,7 @@ const eventInputPayload = ref<string>(
 
 const errorBanner = ref<string | null>(null);
 const infoBanner = ref<string | null>(null);
+const dtsWarning = ref<string | null>(null);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -435,6 +437,20 @@ async function loadSelectedHistory(workflowId: string): Promise<void> {
     }
   } catch (error) {
     await handleApiAuthError(error);
+  }
+}
+
+/** 加载 Core 下发的运行时类型声明；失败不阻断编辑，仅降级为无类型提示 */
+async function loadRuntimeDts(): Promise<void> {
+  dtsWarning.value = null;
+  try {
+    const res = await getWorkflowRuntimeDts();
+    applyRuntimeDts(res.version, res.libs);
+  } catch (error) {
+    if (await handleApiAuthError(error)) {
+      return;
+    }
+    dtsWarning.value = resolveErrorText(error, t('workflows.dtsLoadError'));
   }
 }
 
@@ -855,8 +871,9 @@ function formatTimestamp(iso?: string | null): string {
   return d.toLocaleTimeString();
 }
 
-onMounted(() => {
-  void fetchWorkflows();
+onMounted(async () => {
+  await loadRuntimeDts();
+  await fetchWorkflows();
 });
 
 onUnmounted(() => {
@@ -1325,6 +1342,10 @@ onUnmounted(() => {
 
         <!-- 紧凑通知条 -->
         <div v-if="errorBanner || infoBanner" class="wf-notice-strip">
+          <FlAlert v-if="dtsWarning" variant="info">
+            {{ dtsWarning }}
+          </FlAlert>
+
           <FlAlert v-if="errorBanner" variant="error">
             <div class="wf-alert-row">
               <span>{{ errorBanner }}</span>

@@ -266,6 +266,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     listCount: '{count} total',
     loadingList: 'Loading workflows...',
     loadError: 'Failed to load workflows. Check that the server is running.',
+    dtsLoadError: 'Failed to load script type declarations. The editor will lack type hints.',
     emptyTitle: 'No workflows registered',
     emptyDescription:
       'Create a workflow or pick a template below, then deploy it to the Core execution engine.',

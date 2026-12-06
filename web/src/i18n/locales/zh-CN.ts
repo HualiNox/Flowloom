@@ -242,6 +242,7 @@ export const ZH_CN_MESSAGES = {
     listCount: '{count} 项',
     loadingList: '正在加载工作流列表...',
     loadError: '加载工作流列表失败，请确认服务已启动。',
+    dtsLoadError: '加载脚本类型声明失败，编辑器将缺少类型提示。',
     emptyTitle: '暂无已注册工作流',
     emptyDescription: '可新建工作流或选择下方模板，保存后即由 Core 调度执行。',
     unsavedTag: '未保存',
