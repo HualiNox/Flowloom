@@ -7,3 +7,16 @@ export interface LoginRequest {
   readonly username: string;
   readonly password: string;
 }
+
+/** GET /api/v1/auth/account 管理员账户信息响应体，对应 AdminAccountResponse。 */
+export interface AdminAccountResponse {
+  readonly username: string;
+}
+
+/** POST /api/v1/auth/account/reset 管理员账号重置请求体，对应 ResetAdminAccountRequest。 */
+export interface ResetAdminAccountRequest {
+  readonly username: string;
+  readonly oldPassword: string;
+  readonly newPassword: string;
+  readonly confirmPassword: string;
+}

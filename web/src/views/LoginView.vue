@@ -4,7 +4,7 @@
  * 登录成功后依据实例引导阶段自动进入控制台面板或首次引导向导。
  */
 
-import {ref} from 'vue';
+import {onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
@@ -12,6 +12,7 @@ import type {LoginRequest} from '@/api/auth/types';
 import {ApiRequestError} from '@/api/common/httpClient';
 import InitialSetupHint from '@/components/auth/InitialSetupHint.vue';
 import LoginForm from '@/components/auth/LoginForm.vue';
+import FlAlert from '@/components/base/FlAlert.vue';
 import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import AuthLayout from '@/layouts/AuthLayout.vue';
@@ -19,7 +20,7 @@ import {ROUTE_NAMES} from '@/router/routes';
 
 const {t} = useI18n();
 const router = useRouter();
-const {isInitialized, signIn} = useAuthSession();
+const {isInitialized, loginNotice, signIn, setLoginNotice} = useAuthSession();
 
 const submitting = ref<boolean>(false);
 const errorMessage = ref<string | null>(null);
@@ -65,6 +66,10 @@ async function handleLoginSubmit(credentials: LoginRequest): Promise<void> {
     submitting.value = false;
   }
 }
+
+onUnmounted(() => {
+  setLoginNotice(null);
+});
 </script>
 
 <template>
@@ -78,12 +83,20 @@ async function handleLoginSubmit(credentials: LoginRequest): Promise<void> {
           </div>
         </template>
 
-        <LoginForm
-          :loading="submitting"
-          :error-message="errorMessage"
-          @submit="handleLoginSubmit"
-          @clear-error="clearError"
-        />
+        <div class="login-view__body">
+          <Transition name="fl-fade-slide">
+            <FlAlert v-if="loginNotice === 'accountReset'" variant="success">
+              {{ t('login.accountResetSuccess') }}
+            </FlAlert>
+          </Transition>
+
+          <LoginForm
+            :loading="submitting"
+            :error-message="errorMessage"
+            @submit="handleLoginSubmit"
+            @clear-error="clearError"
+          />
+        </div>
       </FlCard>
 
       <InitialSetupHint />
@@ -115,5 +128,11 @@ async function handleLoginSubmit(credentials: LoginRequest): Promise<void> {
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--fl-fg-secondary);
+}
+
+.login-view__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
 }
 </style>

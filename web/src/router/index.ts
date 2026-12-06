@@ -13,6 +13,7 @@ import DashboardView from '@/views/DashboardView.vue';
 import DeviceDetailView from '@/views/DeviceDetailView.vue';
 import DevicesView from '@/views/DevicesView.vue';
 import LoginView from '@/views/LoginView.vue';
+import SettingsView from '@/views/SettingsView.vue';
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -70,6 +71,15 @@ const routes: RouteRecordRaw[] = [
         meta: {
           activeNav: 'devices',
           titleKey: 'deviceDetail.title',
+        },
+      },
+      {
+        path: 'settings',
+        name: ROUTE_NAMES.SETTINGS,
+        component: SettingsView,
+        meta: {
+          activeNav: 'settings',
+          titleKey: 'settings.title',
         },
       },
     ],

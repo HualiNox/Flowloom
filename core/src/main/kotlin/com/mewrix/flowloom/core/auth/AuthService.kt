@@ -1,6 +1,7 @@
 package com.mewrix.flowloom.core.auth
 
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
+import com.mewrix.flowloom.core.auth.dto.response.AdminAccountResponse
 import com.mewrix.flowloom.core.bootstrap.BootstrapService
 import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
 import com.mewrix.flowloom.core.common.Result
@@ -26,6 +27,11 @@ class AuthService(
         previousSessionId?.let(sessionService::removeSession)
         return sessionService.createSession()
     }
+
+    /** 读取当前管理员账户的基础信息（仅返回用户名）。 */
+    @Synchronized
+    fun getAdminAccount(): AdminAccountResponse =
+        AdminAccountResponse(username = userService.getAdminUsername())
 
     /**
      * 确认引导：重置管理员账号，并把引导期间的草稿写入文件。

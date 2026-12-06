@@ -102,8 +102,8 @@ const navItems = computed(() => [
     key: 'settings' as const,
     label: t('dashboard.nav.settings'),
     icon: SlidersHorizontal,
-    routeName: null,
-    enabled: false,
+    routeName: ROUTE_NAMES.SETTINGS,
+    enabled: true,
   },
 ]);
 

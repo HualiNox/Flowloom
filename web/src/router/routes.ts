@@ -8,4 +8,5 @@ export const ROUTE_NAMES = {
   DASHBOARD: 'dashboard',
   DEVICES: 'devices',
   DEVICE_DETAIL: 'device-detail',
+  SETTINGS: 'settings',
 } as const;

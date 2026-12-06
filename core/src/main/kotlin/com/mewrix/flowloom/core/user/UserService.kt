@@ -146,6 +146,16 @@ class UserService(
     }
 
     /**
+     * 读取当前已持久化的管理员用户名。
+     *
+     * @return 当前管理员用户名
+     * @throws IllegalStateException 管理员账户尚未创建时抛出
+     */
+    fun getAdminUsername(): String =
+        adminAccountStore.load()?.username
+            ?: throw IllegalStateException("Admin account is not initialized")
+
+    /**
      * 管理员是否已经重置过初始凭据，即引导是否完成。
      * 账户不存在或缺少重置标记时返回 false。
      */

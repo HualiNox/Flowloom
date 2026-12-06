@@ -21,6 +21,8 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
   login: {
     title: 'Sign in',
     subtitle: 'Sign in to your Flowloom console',
+    accountResetSuccess:
+      'Administrator credentials were updated and all active sessions were signed out. Sign in with your new credentials.',
     usernameLabel: 'Administrator Username',
     usernamePlaceholder: 'Enter administrator username',
     passwordLabel: 'Password',
@@ -212,6 +214,58 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       modules: {
         terminal: 'Remote Terminal',
         tasks: 'Automation Tasks',
+      },
+    },
+  },
+  settings: {
+    title: 'Settings',
+    refreshAction: 'Refresh',
+    networkError:
+      'Unable to connect to the server. Verify that the service is running.',
+    account: {
+      title: 'Administrator Account',
+      subtitle:
+        'Update the administrator username or login password. You can keep the same username to rotate only the password.',
+      currentUserLabel: 'Signed in as {username}',
+      loadingAccount: 'Loading current account...',
+      loadError: 'Failed to load administrator account details. Please retry.',
+      sessionNotice:
+        'For security, resetting credentials signs out all active sessions immediately and requires signing in again.',
+      usernameLabel: 'Administrator Username',
+      usernamePlaceholder: 'Enter a 3–32 character username',
+      usernameRequired: 'Please enter an administrator username.',
+      usernameInvalid: 'Username cannot contain control characters.',
+      usernameLength: 'Username must be between {min} and {max} characters.',
+      oldPasswordLabel: 'Current Password',
+      oldPasswordPlaceholder: 'Enter current administrator password',
+      oldPasswordRequired: 'Please enter the current password.',
+      newPasswordLabel: 'New Password',
+      newPasswordPlaceholder: 'Enter a 6–128 character password',
+      newPasswordRequired: 'Please enter a new password.',
+      passwordLength: 'Password must be between {min} and {max} characters.',
+      passwordUnchanged: 'New password must differ from the current password.',
+      confirmPasswordLabel: 'Confirm New Password',
+      confirmPasswordPlaceholder: 'Re-enter new password',
+      confirmPasswordRequired: 'Please confirm your new password.',
+      passwordsDoNotMatch: 'The new password and confirmation do not match.',
+      showPassword: 'Show password',
+      hidePassword: 'Hide password',
+      submit: 'Reset Account',
+      submitting: 'Resetting...',
+      submitError:
+        'Failed to reset administrator account. Check your input and try again.',
+      errors: {
+        INVALID_USERNAME_LENGTH:
+          'Username must be between 3 and 32 characters long.',
+        INVALID_USERNAME_CHARACTERS:
+          'Username cannot contain control characters or start or end with whitespace.',
+        INVALID_PASSWORD_LENGTH:
+          'Password must be between 6 and 128 characters long.',
+        PASSWORDS_DO_NOT_MATCH:
+          'The new password and confirmation do not match.',
+        INVALID_OLD_PASSWORD: 'The current password is incorrect.',
+        PASSWORD_UNCHANGED:
+          'The new password must differ from the current password.',
       },
     },
   },

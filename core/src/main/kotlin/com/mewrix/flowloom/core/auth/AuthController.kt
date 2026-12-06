@@ -2,13 +2,16 @@ package com.mewrix.flowloom.core.auth
 
 import com.mewrix.flowloom.core.auth.dto.request.LoginRequest
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
+import com.mewrix.flowloom.core.auth.dto.response.AdminAccountResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -46,6 +49,15 @@ class AuthController(
     }
 
     /**
+     * 获取当前管理员账户信息（受登录会话与引导完成状态保护，禁止缓存）。
+     */
+    @GetMapping("/account")
+    fun getAdminAccount(): ResponseEntity<ApiResponse<AdminAccountResponse>> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(authService.getAdminAccount()))
+
+    /**
      * 更新已登录管理员的凭据。成功后撤销该管理员在所有客户端的会话，
      * 并清除当前客户端的会话 Cookie，使其使用新凭据重新登录。
      */
@@ -56,10 +68,14 @@ class AuthController(
     ): ResponseEntity<ApiResponse<Unit>> {
         val result = authService.resetAdminAccount(body)
         if (result.errorCode != CommonErrorCode.OK) {
-            return ResponseEntity.badRequest().body(apiResponseFactory.fromResult(result))
+            return ResponseEntity.badRequest()
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.fromResult(result))
         }
 
         sessionCookieManager.clear(response)
-        return ResponseEntity.ok(apiResponseFactory.fromResult(result))
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
     }
 }

@@ -14,9 +14,12 @@ import {
 import {ApiRequestError} from '@/api/common/httpClient';
 import {clearAgentsCache} from '@/composables/useAgentsCache';
 
+export type LoginNotice = 'accountReset';
+
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
 const sessionChecked = ref<boolean>(false);
 const checkingSession = ref<boolean>(false);
+const loginNotice = ref<LoginNotice | null>(null);
 
 /** 合并路由守卫触发的并发初始会话探测请求。 */
 let pendingProbe: Promise<boolean> | null = null;
@@ -96,6 +99,7 @@ export function useAuthSession() {
     credentials: LoginRequest,
   ): Promise<BootstrapStatusResponse> {
     await login(credentials);
+    loginNotice.value = null;
     return refreshStatus();
   }
 
@@ -117,6 +121,11 @@ export function useAuthSession() {
     clearAgentsCache();
   }
 
+  /** 设置或清除登录页一次性提示标识（例如重置账号后跳转登录页）。 */
+  function setLoginNotice(notice: LoginNotice | null): void {
+    loginNotice.value = notice;
+  }
+
   return {
     bootstrapStatus: computed(() => bootstrapStatus.value),
     isAuthenticated,
@@ -124,11 +133,13 @@ export function useAuthSession() {
     isUpgrading,
     sessionChecked: computed(() => sessionChecked.value),
     checkingSession: computed(() => checkingSession.value),
+    loginNotice: computed(() => loginNotice.value),
     ensureSessionChecked,
     refreshStatus,
     applyBootstrapStatus,
     signIn,
     signOut,
     clearLocalSession,
+    setLoginNotice,
   };
 }
