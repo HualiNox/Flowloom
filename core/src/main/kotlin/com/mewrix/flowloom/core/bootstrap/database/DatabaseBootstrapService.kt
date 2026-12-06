@@ -7,6 +7,7 @@ import com.mewrix.flowloom.core.bootstrap.dto.request.DatabaseConfigRequest
 import com.mewrix.flowloom.core.bootstrap.dto.response.DatabaseCheckItemResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.DatabaseTestResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.GetStatusResponse
+import com.mewrix.flowloom.core.bootstrap.dto.response.SqliteInspectionResponse
 import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabaseDescriptor
 import com.mewrix.flowloom.core.bootstrap.dto.response.SupportedDatabasesResponse
 import com.mewrix.flowloom.core.common.Result
@@ -29,7 +30,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * 数据库引导业务服务，负责提供受支持的数据库目录、执行连接与迁移预检，
+ * 数据库引导业务服务，负责提供受支持的数据库目录、执行连接与存储状态预检，
  * 并在预检通过后将加密配置保存为引导草稿。
  *
  * @param bootstrapService 引导流程管理服务
@@ -37,7 +38,7 @@ import java.security.SecureRandom
  * @param databaseProbeService 数据库连通性、权限与空库/迁移预检服务
  * @param secretChannelManager 信封加密通道管理器，用于在保存草稿时立即加密密码
  * @param i18nService 国际化消息解析服务
- * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于校验 SQLite 文件路径
+ * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于解析固定 SQLite 文件路径
  */
 @Service
 class DatabaseBootstrapService(
@@ -60,8 +61,9 @@ class DatabaseBootstrapService(
      *
      * @return [SupportedDatabasesResponse]
      */
-    fun supportedDatabases(): SupportedDatabasesResponse =
-        SupportedDatabasesResponse(
+    fun supportedDatabases(): SupportedDatabasesResponse {
+        val sqlitePath = DatabaseSupport.resolveSqliteDatabasePath(homeDirectoryInitializer.homeDir).toString()
+        return SupportedDatabasesResponse(
             databases = DatabaseType.entries.map { type ->
                 SupportedDatabaseDescriptor(
                     type = type,
@@ -71,15 +73,20 @@ class DatabaseBootstrapService(
                     supportsNetwork = type.supportsNetwork,
                     supportsCredentials = type.supportsCredentials,
                     supportsSchema = type.supportsSchema,
+                    supportsCustomDatabase = type.supportsCustomDatabase,
                     supportsCreateIfMissing = type.supportsCreateIfMissing,
+                    fixedDatabasePath = if (type == DatabaseType.SQLITE) sqlitePath else null,
                     minimumMajorVersion = type.minimumMajorVersion,
                     sslModes = type.supportedSslModes
                 )
             }
         )
+    }
 
     /**
-     * 对数据库连接配置执行连通性、权限、空库检查与 Flyway 迁移预检。
+     * 对数据库连接配置执行无副作用预检。
+     * - PostgreSQL 返回连通性、权限与空库/迁移预检结果；
+     * - SQLite 返回固定路径（`{homeDir}/database/flowloom.db`）的权限、存在性与已有数据状态。
      * 若请求传入的密码与当前引导草稿的占位密码匹配，则自动复用草稿中的已加密密码进行探测。
      *
      * @param request 前端提交的数据库连接配置
@@ -106,6 +113,15 @@ class DatabaseBootstrapService(
             )
         }
 
+        val sqliteInspection = probe.sqlite?.let { details ->
+            SqliteInspectionResponse(
+                path = details.path,
+                exists = details.exists,
+                writable = details.writable,
+                hasExistingData = details.hasExistingData
+            )
+        }
+
         val failureMessage = probe.failureCode?.let { code ->
             i18nService.getMessage(code, probe.failureDetail ?: "")
         }
@@ -116,6 +132,7 @@ class DatabaseBootstrapService(
                 databaseVersion = probe.databaseVersion,
                 pendingMigrations = probe.pendingMigrations,
                 checks = checkItems,
+                sqlite = sqliteInspection,
                 failureCode = probe.failureCode,
                 failureMessage = failureMessage,
                 failureDetail = probe.failureDetail
@@ -124,7 +141,7 @@ class DatabaseBootstrapService(
     }
 
     /**
-     * 校验数据库连接参数并执行连通性、权限、空库与迁移预检，全部通过后加密保存为引导草稿（升级阶段缺失时直接持久化）。
+     * 校验数据库连接参数并执行探测，全部通过后加密保存为引导草稿（升级阶段缺失时直接持久化）。
      * 网络探测在 [BootstrapService] 锁外执行，避免阻塞引导状态快照读取；
      * 若提交密码与当前草稿占位密码匹配，则自动复用并重新加密保存。
      *
@@ -219,26 +236,33 @@ class DatabaseBootstrapService(
             sslMode = null
         }
 
-        val database = request.database.trim()
-        when (request.type) {
+        val database = when (request.type) {
             DatabaseType.POSTGRESQL -> {
-                if (!DatabaseSupport.isValidDatabaseName(database)) {
+                val trimmed = (request.database ?: "").trim()
+                if (!DatabaseSupport.isValidDatabaseName(trimmed)) {
                     return invalidConfig("database name is invalid")
                 }
+                trimmed
             }
 
             DatabaseType.SQLITE -> {
-                if (!DatabaseSupport.isValidSqliteDatabasePath(database)) {
-                    return invalidConfig("SQLite database file path is invalid")
+                val raw = (request.database ?: "").trim()
+                if (raw.isNotEmpty() &&
+                    raw != DatabaseSupport.SQLITE_RELATIVE_PATH &&
+                    raw != DatabaseSupport.SQLITE_DATABASE_FILE_NAME
+                ) {
+                    return invalidConfig(
+                        "SQLite does not support custom database paths and is fixed at ${DatabaseSupport.SQLITE_RELATIVE_PATH}"
+                    )
                 }
-                val resolvedPath = try {
-                    DatabaseSupport.resolveSqliteDatabasePath(database, homeDirectoryInitializer.homeDir)
-                } catch (ex: IllegalArgumentException) {
-                    return invalidConfig(ex.message ?: "SQLite database file path is invalid")
-                }
+                val resolvedPath = DatabaseSupport.resolveSqliteDatabasePath(homeDirectoryInitializer.homeDir)
                 if (Files.isDirectory(resolvedPath)) {
                     return invalidConfig("SQLite database path '$resolvedPath' points to a directory")
                 }
+                if (Files.exists(resolvedPath) && !Files.isRegularFile(resolvedPath)) {
+                    return invalidConfig("SQLite database path '$resolvedPath' is not a regular file")
+                }
+                DatabaseSupport.SQLITE_RELATIVE_PATH
             }
         }
 

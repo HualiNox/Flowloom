@@ -35,7 +35,8 @@ enum class DatabaseSslMode(
  * @property supportsNetwork 是否为需要主机地址、端口与网络传输配置的网络数据库
  * @property supportsCredentials 是否需要数据库用户名与密码认证
  * @property supportsSchema 是否支持显式配置 Schema
- * @property supportsCreateIfMissing 是否支持目标数据库/文件不存在时自动创建
+ * @property supportsCustomDatabase 是否支持由用户自定义目标数据库名称或文件路径
+ * @property supportsCreateIfMissing 是否提供“目标库不存在时自动创建”的可选开关
  * @property minimumMajorVersion 要求达到的最低数据库主版本号
  * @property minimumMinorVersion 要求达到的最低数据库次版本号（与主版本相同时校验）
  * @property supportedSslModes 当前数据库类型支持的 SSL 连接模式列表
@@ -49,6 +50,7 @@ enum class DatabaseType(
     val supportsNetwork: Boolean,
     val supportsCredentials: Boolean,
     val supportsSchema: Boolean,
+    val supportsCustomDatabase: Boolean,
     val supportsCreateIfMissing: Boolean,
     val minimumMajorVersion: Int,
     val minimumMinorVersion: Int,
@@ -64,6 +66,7 @@ enum class DatabaseType(
         supportsNetwork = true,
         supportsCredentials = true,
         supportsSchema = true,
+        supportsCustomDatabase = true,
         supportsCreateIfMissing = true,
         minimumMajorVersion = 14,
         minimumMinorVersion = 0,
@@ -71,7 +74,7 @@ enum class DatabaseType(
         migrationLocation = "classpath:db/migration/postgresql"
     ),
 
-    /** SQLite 嵌入式文件型关系数据库 */
+    /** SQLite 嵌入式文件型关系数据库（固定保存于 `{homeDir}/database/flowloom.db`，不提供自定义选项） */
     SQLITE(
         displayName = "SQLite",
         defaultPort = null,
@@ -80,7 +83,8 @@ enum class DatabaseType(
         supportsNetwork = false,
         supportsCredentials = false,
         supportsSchema = false,
-        supportsCreateIfMissing = true,
+        supportsCustomDatabase = false,
+        supportsCreateIfMissing = false,
         minimumMajorVersion = 3,
         minimumMinorVersion = 38,
         supportedSslModes = emptyList(),

@@ -44,20 +44,37 @@ data class DatabaseCheckItem(
 )
 
 /**
- * 数据库全链路探测（连通性、权限、空库与迁移预检）的汇总结果。
+ * SQLite 固定存储位置（`{homeDir}/database/flowloom.db`）的专项状态检查结果。
  *
- * @property success 所有阶段是否全部通过
- * @property databaseVersion 识别到的目标数据库版本文本；未成功建立连接时为 null
- * @property pendingMigrations 待执行的 Flyway 迁移脚本数量
- * @property checks 按阶段顺序记录的检查明细
+ * @property path SQLite 数据库文件绝对路径
+ * @property exists 数据库文件当前是否存在
+ * @property writable 当前进程对数据库文件（或目标父目录）是否具备可写权限
+ * @property hasExistingData 数据库文件中是否已包含现有表或数据对象；文件无法打开时为 null
+ */
+data class SqliteProbeDetails(
+    val path: String,
+    val exists: Boolean,
+    val writable: Boolean,
+    val hasExistingData: Boolean? = null
+)
+
+/**
+ * 数据库探测结果封装。
+ *
+ * @property success 所有必要检查是否全部通过
+ * @property databaseVersion 识别到的目标数据库版本文本；未连通或不展示时为 null
+ * @property pendingMigrations 待执行的 Flyway 迁移脚本数量；不展示时为 null
+ * @property checks 按阶段顺序记录的检查明细（PostgreSQL 使用）
+ * @property sqlite SQLite 固定文件专项检查结果；非 SQLite 时为 null
  * @property failureCode 首个失败检查对应的业务错误码；全部通过时为 null
  * @property failureDetail 首个失败检查的详细原因；全部通过时为 null
  */
 data class DatabaseProbeResult(
     val success: Boolean,
-    val databaseVersion: String?,
-    val pendingMigrations: Int,
-    val checks: List<DatabaseCheckItem>,
+    val databaseVersion: String? = null,
+    val pendingMigrations: Int? = null,
+    val checks: List<DatabaseCheckItem> = emptyList(),
+    val sqlite: SqliteProbeDetails? = null,
     val failureCode: DatabaseErrorCode? = null,
     val failureDetail: String? = null
 )

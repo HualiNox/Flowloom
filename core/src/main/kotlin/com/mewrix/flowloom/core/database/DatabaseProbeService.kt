@@ -18,12 +18,10 @@ import javax.sql.DataSource
  * 数据库连通性、权限、空库与 Flyway 迁移预检服务。
  *
  * 所有检测操作均为无副作用或事务回滚探测：
- * - 连通性阶段校验网络连通（或文件/引擎状态）、认证与最低版本要求；
- * - 权限阶段校验非只读会话/文件、Schema/建库权限，并在回滚事务内探测建表/改表/读写/删表权限；
- *   当开启 `createIfMissing` 且目标库/文件尚不存在时，改用维护库或父目录探测并跳过迁移/空库检查；
- * - 迁移与空库阶段校验目标数据库/Schema 不存在已有对象或数据，并运行 Flyway 校验防止确认时迁移失败。
+ * - PostgreSQL：依次执行连通性、权限、空库与 Flyway 迁移预检；
+ * - SQLite（固定路径 `{homeDir}/database/flowloom.db`）：仅检测并报告文件是否存在、目录/文件读写权限以及是否已有存在的数据。
  *
- * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于解析相对路径 SQLite 文件
+ * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于解析固定 SQLite 文件路径
  */
 @Service
 class DatabaseProbeService(
@@ -41,10 +39,10 @@ class DatabaseProbeService(
     private val log = LoggerFactory.getLogger(DatabaseProbeService::class.java)
 
     /**
-     * 对目标数据库执行连通性、权限及空库/迁移预检三阶段探测。
+     * 对目标数据库执行无副作用探测。
      *
      * @param spec 待探测的数据库连接规格
-     * @return 包含各阶段明细与汇总结果的 [DatabaseProbeResult]
+     * @return 包含探测明细与汇总结果的 [DatabaseProbeResult]
      */
     fun probe(spec: DatabaseConnectionSpec): DatabaseProbeResult =
         when (spec.type) {
@@ -153,44 +151,50 @@ class DatabaseProbeService(
     }
 
     /**
-     * 对 SQLite 执行无副作用的三阶段探测（不主动创建缺失文件或目录，不开启 WAL）。
+     * 对固定路径 `{homeDir}/database/flowloom.db` 执行无副作用专项探测，
+     * 仅返回并校验权限、文件是否存在以及是否已有存在的数据（不主动创建缺失文件或目录，不开启 WAL）。
      */
     private fun probeSqlite(spec: DatabaseConnectionSpec): DatabaseProbeResult {
-        val targetPath = try {
-            DatabaseSupport.resolveSqliteDatabasePath(spec.database, homeDirectoryInitializer.homeDir)
-        } catch (ex: IllegalArgumentException) {
-            return failAtConnectivity(
-                DatabaseErrorCode.DATABASE_INVALID_CONFIG,
-                sanitizeExceptionMessage(ex),
-                databaseVersion = null
-            )
-        }
+        val targetPath = DatabaseSupport.resolveSqliteDatabasePath(homeDirectoryInitializer.homeDir)
+        val targetPathText = targetPath.toString()
 
         if (Files.isDirectory(targetPath)) {
-            return failAtConnectivity(
-                DatabaseErrorCode.DATABASE_INVALID_CONFIG,
-                "SQLite database path '$targetPath' points to a directory",
-                databaseVersion = null
+            return sqliteFailure(
+                path = targetPathText,
+                exists = true,
+                writable = false,
+                hasExistingData = null,
+                code = DatabaseErrorCode.DATABASE_INVALID_CONFIG,
+                detail = "SQLite database path '$targetPath' points to a directory"
             )
         }
 
         // 先检查文件是否存在：SQLite 连接不存在的路径会自动生成 0 字节文件，必须提前拦截
         if (!Files.exists(targetPath)) {
-            if (!spec.createIfMissing) {
-                return failAtConnectivity(
-                    DatabaseErrorCode.DATABASE_NOT_FOUND,
-                    "SQLite database file '$targetPath' does not exist",
-                    databaseVersion = null
-                )
-            }
             return probeMissingSqliteFile(spec, targetPath)
         }
 
         if (!Files.isRegularFile(targetPath)) {
-            return failAtConnectivity(
-                DatabaseErrorCode.DATABASE_INVALID_CONFIG,
-                "SQLite database path '$targetPath' is not a regular file",
-                databaseVersion = null
+            return sqliteFailure(
+                path = targetPathText,
+                exists = true,
+                writable = false,
+                hasExistingData = null,
+                code = DatabaseErrorCode.DATABASE_INVALID_CONFIG,
+                detail = "SQLite database path '$targetPath' is not a regular file"
+            )
+        }
+
+        val parentDir = targetPath.parent
+        val fsWritable = Files.isWritable(targetPath) && (parentDir == null || Files.isWritable(parentDir))
+        if (!Files.isReadable(targetPath)) {
+            return sqliteFailure(
+                path = targetPathText,
+                exists = true,
+                writable = false,
+                hasExistingData = null,
+                code = DatabaseErrorCode.DATABASE_PERMISSION_DENIED,
+                detail = "SQLite database file '$targetPath' is not readable"
             )
         }
 
@@ -206,151 +210,195 @@ class DatabaseProbeService(
             dataSource.connection
         } catch (ex: SQLException) {
             val detail = sanitizeExceptionMessage(ex)
-            log.debug("SQLite connectivity probe failed: {}", detail)
-            return failAtConnectivity(DatabaseErrorCode.DATABASE_CONNECTION_FAILED, detail, databaseVersion = null)
+            log.debug("SQLite probe failed while opening file: {}", detail)
+            return sqliteFailure(
+                path = targetPathText,
+                exists = true,
+                writable = fsWritable,
+                hasExistingData = null,
+                code = DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
+                detail = detail
+            )
         }
 
-        val checks = mutableListOf<DatabaseCheckItem>()
         connection.use { conn ->
             val connectivityFailure = checkSqliteConnectivityAndVersion(conn, spec)
             if (connectivityFailure != null) {
-                return failAtConnectivity(
-                    connectivityFailure.first,
-                    connectivityFailure.second,
-                    connectivityFailure.third
+                return sqliteFailure(
+                    path = targetPathText,
+                    exists = true,
+                    writable = fsWritable,
+                    hasExistingData = null,
+                    code = connectivityFailure.first,
+                    detail = connectivityFailure.second
                 )
             }
-            val databaseVersion = conn.metaData.databaseProductVersion
-            checks += DatabaseCheckItem(
-                stage = DatabaseCheckStage.CONNECTIVITY,
-                status = DatabaseCheckStatus.PASSED,
-                detail = "$databaseVersion ($targetPath)"
-            )
+
+            val existingObjects = runCatching { countSqliteUserObjects(conn) }.getOrNull()
+            val hasExistingData = existingObjects?.let { it > 0 }
 
             val permissionFailure = checkSqlitePermissions(conn, targetPath)
             if (permissionFailure != null) {
-                return failAtPermissions(checks, databaseVersion, permissionFailure.first, permissionFailure.second)
+                return sqliteFailure(
+                    path = targetPathText,
+                    exists = true,
+                    writable = false,
+                    hasExistingData = hasExistingData,
+                    code = permissionFailure.first,
+                    detail = permissionFailure.second
+                )
             }
-            checks += DatabaseCheckItem(
-                stage = DatabaseCheckStage.PERMISSIONS,
-                status = DatabaseCheckStatus.PASSED
-            )
 
-            val migrationResult = checkSqliteCleanlinessAndMigration(conn, dataSource, spec)
+            if (existingObjects == null) {
+                return sqliteFailure(
+                    path = targetPathText,
+                    exists = true,
+                    writable = true,
+                    hasExistingData = null,
+                    code = DatabaseErrorCode.DATABASE_PERMISSION_DENIED,
+                    detail = "Unable to inspect existing tables in SQLite database '$targetPath'"
+                )
+            }
+
+            if (existingObjects > 0) {
+                return sqliteFailure(
+                    path = targetPathText,
+                    exists = true,
+                    writable = true,
+                    hasExistingData = true,
+                    code = DatabaseErrorCode.DATABASE_SCHEMA_NOT_EMPTY,
+                    detail = "SQLite database file '$targetPath' already contains $existingObjects existing object(s)"
+                )
+            }
+
+            val migrationResult = validateFlywayMigrations(dataSource, spec, schema = null)
             if (migrationResult.errorCode != null) {
-                checks += DatabaseCheckItem(
-                    stage = DatabaseCheckStage.MIGRATION,
-                    status = DatabaseCheckStatus.FAILED,
-                    errorCode = migrationResult.errorCode,
-                    detail = migrationResult.detail
-                )
-                return DatabaseProbeResult(
-                    success = false,
-                    databaseVersion = databaseVersion,
-                    pendingMigrations = migrationResult.pendingCount,
-                    checks = checks,
-                    failureCode = migrationResult.errorCode,
-                    failureDetail = migrationResult.detail
+                return sqliteFailure(
+                    path = targetPathText,
+                    exists = true,
+                    writable = true,
+                    hasExistingData = false,
+                    code = migrationResult.errorCode,
+                    detail = migrationResult.detail ?: "SQLite migration validation failed"
                 )
             }
-
-            checks += DatabaseCheckItem(
-                stage = DatabaseCheckStage.MIGRATION,
-                status = DatabaseCheckStatus.PASSED,
-                detail = migrationResult.detail
-            )
 
             return DatabaseProbeResult(
                 success = true,
-                databaseVersion = databaseVersion,
-                pendingMigrations = migrationResult.pendingCount,
-                checks = checks
+                sqlite = SqliteProbeDetails(
+                    path = targetPathText,
+                    exists = true,
+                    writable = true,
+                    hasExistingData = false
+                )
             )
         }
     }
 
     /**
-     * 当 SQLite 目标文件尚不存在且开启 `createIfMissing` 时：
-     * 1. 通过内存连接校验内置 SQLite 引擎最低版本；
-     * 2. 查找最近已存在的祖先目录并通过临时文件验证实际写权限（探测完毕立即删除，零残留）；
-     * 3. 跳过空库与迁移预检（标记为 [DatabaseCheckStatus.SKIPPED]）。
+     * 当固定路径 `flowloom.db` 尚不存在时：
+     * 1. 查找最近已存在的祖先目录并通过临时文件验证实际读写权限（探测完毕立即删除，零残留）；
+     * 2. 通过 `:memory:` 连接校验内置 SQLite 引擎可用且版本满足要求；
+     * 3. 明确报告文件不存在（`exists = false`）且无已有数据（`hasExistingData = false`）。
      */
     private fun probeMissingSqliteFile(
         spec: DatabaseConnectionSpec,
         targetPath: Path
     ): DatabaseProbeResult {
-        val memoryDataSource = SQLiteDataSource().apply {
-            url = "jdbc:sqlite::memory:"
-        }
-        val databaseVersion = try {
-            memoryDataSource.connection.use { conn ->
-                val connectivityFailure = checkConnectivityAndVersion(conn, spec)
-                if (connectivityFailure != null) {
-                    return failAtConnectivity(
-                        connectivityFailure.first,
-                        connectivityFailure.second,
-                        connectivityFailure.third
-                    )
-                }
-                conn.metaData.databaseProductVersion
-            }
-        } catch (ex: SQLException) {
-            return failAtConnectivity(
-                DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
-                sanitizeExceptionMessage(ex),
-                databaseVersion = null
-            )
-        }
-
-        val checks = mutableListOf(
-            DatabaseCheckItem(
-                stage = DatabaseCheckStage.CONNECTIVITY,
-                status = DatabaseCheckStatus.PASSED,
-                detail = "$databaseVersion (SQLite file '$targetPath' will be created on confirm)"
-            )
-        )
-
+        val targetPathText = targetPath.toString()
         val ancestor = findExistingAncestor(targetPath.parent)
-        if (ancestor == null) {
-            return failAtPermissions(
-                checks,
-                databaseVersion,
-                DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
-                "No existing ancestor directory found for '$targetPath'"
+            ?: return sqliteFailure(
+                path = targetPathText,
+                exists = false,
+                writable = false,
+                hasExistingData = false,
+                code = DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
+                detail = "No existing ancestor directory found for '$targetPath'"
             )
-        }
+
         if (!Files.isDirectory(ancestor)) {
-            return failAtPermissions(
-                checks,
-                databaseVersion,
-                DatabaseErrorCode.DATABASE_INVALID_CONFIG,
-                "Parent path '$ancestor' is not a directory"
+            return sqliteFailure(
+                path = targetPathText,
+                exists = false,
+                writable = false,
+                hasExistingData = false,
+                code = DatabaseErrorCode.DATABASE_INVALID_CONFIG,
+                detail = "Parent path '$ancestor' is not a directory"
             )
         }
 
         val writeFailure = verifyDirectoryWritable(ancestor)
         if (writeFailure != null) {
-            return failAtPermissions(checks, databaseVersion, writeFailure.first, writeFailure.second)
+            return sqliteFailure(
+                path = targetPathText,
+                exists = false,
+                writable = false,
+                hasExistingData = false,
+                code = writeFailure.first,
+                detail = writeFailure.second
+            )
         }
 
-        checks += DatabaseCheckItem(
-            stage = DatabaseCheckStage.PERMISSIONS,
-            status = DatabaseCheckStatus.PASSED,
-            detail = "Verified write access on '$ancestor' for creating SQLite database '$targetPath'"
-        )
-        checks += DatabaseCheckItem(
-            stage = DatabaseCheckStage.MIGRATION,
-            status = DatabaseCheckStatus.SKIPPED,
-            detail = "SQLite database file '$targetPath' does not exist yet; emptiness and migration checks skipped until creation"
-        )
+        val memoryDataSource = SQLiteDataSource().apply {
+            url = "jdbc:sqlite::memory:"
+        }
+        try {
+            memoryDataSource.connection.use { conn ->
+                val connectivityFailure = checkConnectivityAndVersion(conn, spec)
+                if (connectivityFailure != null) {
+                    return sqliteFailure(
+                        path = targetPathText,
+                        exists = false,
+                        writable = true,
+                        hasExistingData = false,
+                        code = connectivityFailure.first,
+                        detail = connectivityFailure.second
+                    )
+                }
+            }
+        } catch (ex: SQLException) {
+            return sqliteFailure(
+                path = targetPathText,
+                exists = false,
+                writable = true,
+                hasExistingData = false,
+                code = DatabaseErrorCode.DATABASE_CONNECTION_FAILED,
+                detail = sanitizeExceptionMessage(ex)
+            )
+        }
 
         return DatabaseProbeResult(
             success = true,
-            databaseVersion = databaseVersion,
-            pendingMigrations = DatabaseSupport.countClasspathMigrations(spec.type),
-            checks = checks
+            sqlite = SqliteProbeDetails(
+                path = targetPathText,
+                exists = false,
+                writable = true,
+                hasExistingData = false
+            )
         )
     }
+
+    /**
+     * 构造 SQLite 探测失败结果，保留已识别的权限、存在性与已有数据状态。
+     */
+    private fun sqliteFailure(
+        path: String,
+        exists: Boolean,
+        writable: Boolean,
+        hasExistingData: Boolean?,
+        code: DatabaseErrorCode,
+        detail: String
+    ): DatabaseProbeResult = DatabaseProbeResult(
+        success = false,
+        sqlite = SqliteProbeDetails(
+            path = path,
+            exists = exists,
+            writable = writable,
+            hasExistingData = hasExistingData
+        ),
+        failureCode = code,
+        failureDetail = detail
+    )
 
     /**
      * 校验已存在 SQLite 文件的连通性、文件头合法性与最低版本。
@@ -439,35 +487,6 @@ class DatabaseProbeService(
     }
 
     /**
-     * 检查已存在 SQLite 文件是否为空（无任何非系统对象），并执行 Flyway 脚本校验。
-     */
-    private fun checkSqliteCleanlinessAndMigration(
-        conn: Connection,
-        dataSource: DataSource,
-        spec: DatabaseConnectionSpec
-    ): MigrationCheckOutcome {
-        val existingObjects = try {
-            countSqliteUserObjects(conn)
-        } catch (ex: SQLException) {
-            return MigrationCheckOutcome(
-                errorCode = DatabaseErrorCode.DATABASE_PERMISSION_DENIED,
-                pendingCount = 0,
-                detail = sanitizeExceptionMessage(ex)
-            )
-        }
-
-        if (existingObjects > 0) {
-            return MigrationCheckOutcome(
-                errorCode = DatabaseErrorCode.DATABASE_SCHEMA_NOT_EMPTY,
-                pendingCount = 0,
-                detail = "Target SQLite database is not empty ($existingObjects existing object(s) found)"
-            )
-        }
-
-        return validateFlywayMigrations(dataSource, spec, schema = null)
-    }
-
-    /**
      * 统计 SQLite 中非内部保留（排除 `sqlite_*`）的对象数量。
      */
     private fun countSqliteUserObjects(conn: Connection): Int {
@@ -496,6 +515,9 @@ class DatabaseProbeService(
 
     private fun verifyDirectoryWritable(dir: Path): Pair<DatabaseErrorCode, String>? =
         try {
+            if (!Files.isReadable(dir)) {
+                return DatabaseErrorCode.DATABASE_PERMISSION_DENIED to "No read permission on directory '$dir'"
+            }
             val probeFile = Files.createTempFile(dir, ".flowloom-probe-", ".tmp")
             Files.deleteIfExists(probeFile)
             null

@@ -11,7 +11,7 @@ import javax.sql.DataSource
 /**
  * 负责执行 Flyway 数据库结构迁移的服务，用于引导确认阶段及运行期延迟初始化时的增量迁移。
  *
- * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于解析相对路径 SQLite 文件
+ * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于解析固定路径 SQLite 文件
  */
 @Service
 class DatabaseMigrator(
@@ -24,8 +24,8 @@ class DatabaseMigrator(
 
     /**
      * 使用瞬时结构化数据源对指定数据库配置执行 Flyway 迁移。
-     * 若开启 [DatabaseConnectionSpec.createIfMissing] 且目标数据库/文件尚不存在，
-     * 会先按数据库类型执行自动建库或创建 SQLite 父目录与文件，再执行迁移。
+     * - SQLite 固定保存在 `{homeDir}/database/flowloom.db`，若目录或文件不存在会自动创建后执行迁移；
+     * - PostgreSQL 若开启 [DatabaseConnectionSpec.createIfMissing] 且目标数据库尚不存在，会先自动建库再迁移。
      *
      * @param spec 目标数据库连接规格
      * @return 本次实际执行的迁移脚本数量
@@ -34,7 +34,7 @@ class DatabaseMigrator(
      */
     fun migrate(spec: DatabaseConnectionSpec): Int {
         if (spec.type == DatabaseType.SQLITE) {
-            ensureSqliteDirectoryAndExistence(spec)
+            ensureSqliteDirectoryAndTarget()
         }
 
         val dataSource = DatabaseSupport.buildDriverDataSource(
@@ -71,25 +71,26 @@ class DatabaseMigrator(
     }
 
     /**
-     * 校验 SQLite 目标文件及父目录状态，必要时按需创建缺失的父目录。
+     * 校验固定路径 SQLite 目标文件及父目录状态，并按需创建 `{homeDir}/database` 目录。
      */
-    private fun ensureSqliteDirectoryAndExistence(spec: DatabaseConnectionSpec) {
-        val targetPath = DatabaseSupport.resolveSqliteDatabasePath(spec.database, homeDirectoryInitializer.homeDir)
+    private fun ensureSqliteDirectoryAndTarget() {
+        val targetPath = DatabaseSupport.resolveSqliteDatabasePath(homeDirectoryInitializer.homeDir)
         if (Files.isDirectory(targetPath)) {
             throw FlywayException("SQLite database path '$targetPath' points to a directory")
         }
+        if (Files.exists(targetPath) && !Files.isRegularFile(targetPath)) {
+            throw FlywayException("SQLite database path '$targetPath' is not a regular file")
+        }
 
-        if (!Files.exists(targetPath)) {
-            if (!spec.createIfMissing) {
-                throw FlywayException("SQLite database file '$targetPath' does not exist and createIfMissing is disabled")
+        val parent = targetPath.parent
+        if (parent != null) {
+            if (Files.exists(parent) && !Files.isDirectory(parent)) {
+                throw FlywayException("Parent path '$parent' for SQLite database is not a directory")
             }
-            val parent = targetPath.parent
-            if (parent != null) {
-                try {
-                    Files.createDirectories(parent)
-                } catch (ex: IOException) {
-                    throw FlywayException("Could not create directory '$parent' for SQLite database: ${ex.message}", ex)
-                }
+            try {
+                Files.createDirectories(parent)
+            } catch (ex: IOException) {
+                throw FlywayException("Could not create directory '$parent' for SQLite database: ${ex.message}", ex)
             }
         }
     }

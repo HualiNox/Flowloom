@@ -1,5 +1,6 @@
 package com.mewrix.flowloom.core.bootstrap.dto.response
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.mewrix.flowloom.core.database.DatabaseSslMode
 import com.mewrix.flowloom.core.database.DatabaseType
 
@@ -22,7 +23,9 @@ data class SupportedDatabasesResponse(
  * @property supportsNetwork 是否需要配置网络主机与端口
  * @property supportsCredentials 是否需要配置数据库用户名与密码
  * @property supportsSchema 是否支持配置 Schema
- * @property supportsCreateIfMissing 是否支持目标数据库/文件不存在时自动创建
+ * @property supportsCustomDatabase 是否支持由用户自定义目标数据库名称或文件路径
+ * @property supportsCreateIfMissing 是否提供目标数据库不存在时自动创建选项
+ * @property fixedDatabasePath 固定数据库文件路径（如 SQLite 的 `{homeDir}/database/flowloom.db`）；支持自定义时省略
  * @property minimumMajorVersion 要求的最低主版本号
  * @property sslModes 支持的 SSL/TLS 连接模式列表
  */
@@ -34,7 +37,10 @@ data class SupportedDatabaseDescriptor(
     val supportsNetwork: Boolean,
     val supportsCredentials: Boolean,
     val supportsSchema: Boolean,
+    val supportsCustomDatabase: Boolean,
     val supportsCreateIfMissing: Boolean,
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    val fixedDatabasePath: String? = null,
     val minimumMajorVersion: Int,
     val sslModes: List<DatabaseSslMode>
 )
