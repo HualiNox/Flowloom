@@ -5,6 +5,7 @@ import com.mewrix.flowloom.core.agent.AgentService
 import com.mewrix.flowloom.core.agent.crypto.AgentWsCryptoSession
 import com.mewrix.flowloom.core.agent.dto.request.AgentHeartbeatRequest
 import com.mewrix.flowloom.core.agent.dto.request.UpdateAgentMetadataRequest
+import com.mewrix.flowloom.core.agent.terminal.AgentTerminalRelayService
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
@@ -19,12 +20,14 @@ import tools.jackson.databind.ObjectMapper
 /**
  * Agent 主 WebSocket 连接处理器。
  *
- * 负责解密 Agent 上行二进制帧、将 `heartbeat` 与 `metadata` 请求路由至 [AgentService] 并回传加密 ACK 帧。
+ * 负责解密 Agent 上行二进制帧、将 `heartbeat` 与 `metadata` 请求路由至 [AgentService] 并回传加密 ACK 帧，
+ * 同时将远程登录终端帧转发至 [AgentTerminalRelayService]。
  */
 @Component
 class AgentWsHandler(
     private val agentWsRegistry: AgentWsRegistry,
     private val agentService: AgentService,
+    private val agentTerminalRelayService: AgentTerminalRelayService,
     private val objectMapper: ObjectMapper
 ) : AbstractWebSocketHandler() {
 
@@ -84,6 +87,30 @@ class AgentWsHandler(
         when (clientFrame.type) {
             "heartbeat" -> handleHeartbeat(agentId, active, session, clientFrame)
             "metadata" -> handleMetadata(agentId, active, session, clientFrame)
+            "terminal_opened" -> agentTerminalRelayService.handleAgentTerminalOpened(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                sessionId = clientFrame.sessionId ?: clientFrame.id,
+                ok = clientFrame.ok == true,
+                code = clientFrame.code,
+                message = clientFrame.message
+            )
+
+            "terminal_output" -> agentTerminalRelayService.handleAgentTerminalOutput(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                sessionId = clientFrame.sessionId,
+                dataB64 = clientFrame.dataB64
+            )
+
+            "terminal_closed" -> agentTerminalRelayService.handleAgentTerminalClosed(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                sessionId = clientFrame.sessionId,
+                exitCode = clientFrame.exitCode,
+                reason = clientFrame.reason
+            )
+
             "ping" -> sendFrame(active, AgentWsServerFrame(type = "pong", id = clientFrame.id, ok = true))
             else -> sendFrame(
                 active,

@@ -3,6 +3,7 @@ package com.mewrix.flowloom.core.agent.ws
 import com.mewrix.flowloom.core.agent.crypto.AgentWsCryptoSession
 import com.mewrix.flowloom.core.agent.dto.response.AgentTransport
 import org.slf4j.LoggerFactory
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.web.socket.BinaryMessage
@@ -19,15 +20,24 @@ data class AgentConnectionState(
     val transport: AgentTransport
 )
 
+data class AgentWsDisconnectedEvent(
+    val agentId: String,
+    val agentWsSessionId: String,
+    val reason: String
+)
+
 /**
  * 内存中的 Agent WebSocket 活跃会话注册表，负责：
  * - 维护每个 `agentId` 当前唯一活跃的加密 WS 连接（新连接自动替换旧连接）；
  * - 序列化单条连接的出站写入与帧序号递增；
  * - 定时发送 WS Ping 保活并清理僵死连接；
- * - 结合 WS 连接态与近期心跳时间推导设备实时在线状态与传输方式。
+ * - 结合 WS 连接态与近期心跳时间推导设备实时在线状态与传输方式；
+ * - 连接断开或替换时发布 [AgentWsDisconnectedEvent]，通知关联的终端会话清理释放。
  */
 @Component
-class AgentWsRegistry {
+class AgentWsRegistry(
+    private val eventPublisher: ApplicationEventPublisher
+) {
     companion object {
         private val ONLINE_HEARTBEAT_WINDOW = Duration.ofSeconds(30)
         private val KEEPALIVE_TIMEOUT = Duration.ofSeconds(60)
@@ -57,6 +67,9 @@ class AgentWsRegistry {
         lastCleanDisconnectAt.remove(agentId)
         if (previous != null && previous.session.id != session.id) {
             previous.closeQuietly(CLOSE_SUPERSEDED)
+            eventPublisher.publishEvent(
+                AgentWsDisconnectedEvent(agentId, previous.session.id, "agent_superseded")
+            )
         }
         return active
     }
@@ -81,6 +94,9 @@ class AgentWsRegistry {
             if (isCleanDisconnect(status)) {
                 lastCleanDisconnectAt[agentId] = Instant.now()
             }
+            eventPublisher.publishEvent(
+                AgentWsDisconnectedEvent(agentId, sessionId, "agent_disconnected")
+            )
         }
     }
 
@@ -88,6 +104,9 @@ class AgentWsRegistry {
         lastCleanDisconnectAt.remove(agentId)
         val removed = activeSessions.remove(agentId) ?: return
         removed.closeQuietly(CLOSE_AGENT_NOT_FOUND)
+        eventPublisher.publishEvent(
+            AgentWsDisconnectedEvent(agentId, removed.session.id, "agent_deleted")
+        )
     }
 
     fun resolveConnectionState(
@@ -122,6 +141,9 @@ class AgentWsRegistry {
             if (!active.session.isOpen) {
                 if (activeSessions.remove(agentId, active)) {
                     active.cryptoSession.close()
+                    eventPublisher.publishEvent(
+                        AgentWsDisconnectedEvent(agentId, active.session.id, "agent_disconnected")
+                    )
                 }
                 continue
             }
@@ -130,6 +152,9 @@ class AgentWsRegistry {
                 log.info("Closing stale agent WebSocket session for {} due to keepalive timeout", agentId)
                 if (activeSessions.remove(agentId, active)) {
                     active.closeQuietly(CLOSE_KEEPALIVE_TIMEOUT)
+                    eventPublisher.publishEvent(
+                        AgentWsDisconnectedEvent(agentId, active.session.id, "keepalive_timeout")
+                    )
                 }
                 continue
             }
@@ -138,6 +163,9 @@ class AgentWsRegistry {
                 log.debug("Failed to send keepalive ping to agent {}, closing session", agentId)
                 if (activeSessions.remove(agentId, active)) {
                     active.closeQuietly(CLOSE_KEEPALIVE_TIMEOUT)
+                    eventPublisher.publishEvent(
+                        AgentWsDisconnectedEvent(agentId, active.session.id, "keepalive_timeout")
+                    )
                 }
             }
         }

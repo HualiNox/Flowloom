@@ -659,7 +659,7 @@ class AgentService(
                 token.length <= MAX_TOKEN_LENGTH &&
                 token.none { it.isWhitespace() || it.isISOControl() }
 
-    private fun isValidAgentIdFormat(agentId: String): Boolean =
+    fun isValidAgentIdFormat(agentId: String): Boolean =
         agentId.length in 1..MAX_AGENT_ID_LENGTH &&
                 agentId.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 

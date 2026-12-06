@@ -34,7 +34,19 @@ enum class AgentErrorCode(
     AGENT_NOT_FOUND,
 
     /** 心跳携带的设备指纹与服务端记录不一致，要求 Agent 更新设备信息 */
-    FINGERPRINT_MISMATCH;
+    FINGERPRINT_MISMATCH,
+
+    /** 目标 Agent 当前未维持 WebSocket 主连接，无法建立实时终端 */
+    AGENT_OFFLINE,
+
+    /** 目标 Agent 并发远程终端会话数量已达上限 */
+    TERMINAL_SESSION_LIMIT,
+
+    /** 等待 Agent 打开远程登录终端超时 */
+    TERMINAL_OPEN_TIMEOUT,
+
+    /** Agent 无法启动系统登录终端会话 */
+    TERMINAL_UNAVAILABLE;
 
     override fun getCode(): String = this.name
 
