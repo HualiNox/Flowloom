@@ -22,8 +22,9 @@ import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {AGENT_ERROR_CODE} from '@/api/agent/errorCodes';
 import {AGENT_TRANSPORT, type AgentTransport} from '@/api/agent/types';
-import {resolveApiPath} from '@/api/common/httpClient';
+import {createWsTicket} from '@/api/auth/authApi';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
+import {ApiRequestError, resolveApiPath} from '@/api/common/httpClient';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
@@ -36,7 +37,11 @@ interface AgentTerminalCardProps {
 }
 
 type TerminalConnectionState =
-  'idle' | 'connecting' | 'connected' | 'closed' | 'error';
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'closed'
+  | 'error';
 
 interface TerminalServerFrame {
   type: string;
@@ -68,6 +73,7 @@ let terminal: Terminal | null = null;
 let fitAddon: FitAddon | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let socket: WebSocket | null = null;
+let ticketController: AbortController | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 let manualClose = false;
 let terminalErrorReceived = false;
@@ -127,9 +133,13 @@ function encodeStringToBase64(text: string): string {
   return btoa(binary);
 }
 
-function resolveTerminalWsUrl(cols: number, rows: number): string {
+function resolveTerminalWsUrl(
+  cols: number,
+  rows: number,
+  ticket: string,
+): string {
   const path = resolveApiPath(
-    `/api/v1/agents/${encodeURIComponent(props.agentId)}/terminal/ws?cols=${cols}&rows=${rows}`,
+    `/api/v1/agents/${encodeURIComponent(props.agentId)}/terminal/ws?cols=${cols}&rows=${rows}&ticket=${encodeURIComponent(ticket)}`,
   );
   if (/^https?:\/\//i.test(path)) {
     return path.replace(/^http/i, 'ws');
@@ -314,6 +324,10 @@ function ensureTerminalInstance(): Terminal {
 
 function closeSocketQuietly(): void {
   stopPingTimer();
+  if (ticketController) {
+    ticketController.abort();
+    ticketController = null;
+  }
   const active = socket;
   socket = null;
   if (!active) {
@@ -377,7 +391,35 @@ async function connectTerminal(): Promise<void> {
   await nextTick();
   const {cols, rows} = fitTerminal(false);
 
-  const wsUrl = resolveTerminalWsUrl(cols, rows);
+  const controller = new AbortController();
+  ticketController = controller;
+  let ticket: string;
+  try {
+    ticket = await createWsTicket(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted || manualClose) {
+      return;
+    }
+    if (error instanceof ApiRequestError) {
+      errorMessage.value = error.isNetworkError
+        ? t('deviceDetail.terminal.errors.WS_FAILED')
+        : mapTerminalError(error.code, error.message);
+    } else {
+      errorMessage.value = t('deviceDetail.terminal.errors.WS_FAILED');
+    }
+    connectionState.value = 'error';
+    return;
+  } finally {
+    if (ticketController === controller) {
+      ticketController = null;
+    }
+  }
+
+  if (manualClose || connectionState.value !== 'connecting') {
+    return;
+  }
+
+  const wsUrl = resolveTerminalWsUrl(cols, rows, ticket);
   const ws = new WebSocket(wsUrl);
   socket = ws;
 

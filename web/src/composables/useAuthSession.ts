@@ -1,11 +1,11 @@
 /**
- * 全局管理员会话与实例引导状态管理。
+ * 全局管理员会话、动态服务器地址与实例引导状态管理。
  */
 
-import {computed, ref} from 'vue';
+import {computed, ref, watch} from 'vue';
 import {
+  fetchAdminAvatarBlobUrl,
   getAdminAccount,
-  getAdminAvatarUrl,
   login,
   logout,
 } from '@/api/auth/authApi';
@@ -16,13 +16,20 @@ import {
   BOOTSTRAP_PHASE,
   type BootstrapStatusResponse,
 } from '@/api/bootstrap/types';
-import {ApiRequestError} from '@/api/common/httpClient';
+import {
+  ApiRequestError,
+  getStoredServerUrl,
+  setAuthToken,
+  setStoredServerUrl,
+} from '@/api/common/httpClient';
 import {clearAgentsCache} from '@/composables/useAgentsCache';
 
 export type LoginNotice = 'accountReset';
 
+const serverUrl = ref<string>(getStoredServerUrl());
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
 const adminAccount = ref<AdminAccountResponse | null>(null);
+const adminAvatarBlobUrl = ref<string | null>(null);
 const sessionChecked = ref<boolean>(false);
 const checkingSession = ref<boolean>(false);
 const loginNotice = ref<LoginNotice | null>(null);
@@ -31,6 +38,70 @@ const loginNotice = ref<LoginNotice | null>(null);
 let pendingProbe: Promise<boolean> | null = null;
 /** 合并布局与页面同时发起的并发账号读取请求。 */
 let pendingAccountLoad: Promise<AdminAccountResponse | null> | null = null;
+/** 控制头像 Blob 拉取的并发取消句柄。 */
+let avatarFetchController: AbortController | null = null;
+
+function revokeAdminAvatarBlobUrl(): void {
+  if (avatarFetchController) {
+    avatarFetchController.abort();
+    avatarFetchController = null;
+  }
+  if (adminAvatarBlobUrl.value) {
+    URL.revokeObjectURL(adminAvatarBlobUrl.value);
+    adminAvatarBlobUrl.value = null;
+  }
+}
+
+async function syncAdminAvatarBlob(): Promise<void> {
+  const account = adminAccount.value;
+  if (!account?.hasAvatar || !account.avatarVersion) {
+    revokeAdminAvatarBlobUrl();
+    return;
+  }
+
+  if (avatarFetchController) {
+    avatarFetchController.abort();
+  }
+  const controller = new AbortController();
+  avatarFetchController = controller;
+
+  try {
+    const nextBlobUrl = await fetchAdminAvatarBlobUrl(
+      account.avatarVersion,
+      controller.signal,
+    );
+    if (controller.signal.aborted) {
+      if (nextBlobUrl) {
+        URL.revokeObjectURL(nextBlobUrl);
+      }
+      return;
+    }
+    const previousUrl = adminAvatarBlobUrl.value;
+    adminAvatarBlobUrl.value = nextBlobUrl;
+    if (previousUrl && previousUrl !== nextBlobUrl) {
+      URL.revokeObjectURL(previousUrl);
+    }
+  } catch {
+    if (!controller.signal.aborted) {
+      revokeAdminAvatarBlobUrl();
+    }
+  } finally {
+    if (avatarFetchController === controller) {
+      avatarFetchController = null;
+    }
+  }
+}
+
+watch(
+  () => [
+    adminAccount.value?.hasAvatar ?? false,
+    adminAccount.value?.avatarVersion ?? null,
+    serverUrl.value,
+  ],
+  () => {
+    void syncAdminAvatarBlob();
+  },
+);
 
 /**
  * 管理 Flowloom Core 的管理员登录会话及内存引导状态快照。
@@ -50,16 +121,10 @@ export function useAuthSession() {
   const hasAdminAvatar = computed<boolean>(
     () => adminAccount.value?.hasAvatar ?? false,
   );
-  const adminAvatarUrl = computed<string | null>(() => {
-    const account = adminAccount.value;
-    if (!account?.hasAvatar) {
-      return null;
-    }
-    return getAdminAvatarUrl(account.avatarVersion);
-  });
+  const adminAvatarUrl = computed<string | null>(() => adminAvatarBlobUrl.value);
 
   /**
-   * 探测 `/api/v1/bootstrap/status` 以验证当前 Cookie 会话是否有效。
+   * 探测 `/api/v1/bootstrap/status` 以验证当前会话（Bearer 或 Cookie）是否有效。
    * 返回 true 表示已登录。
    */
   async function ensureSessionChecked(): Promise<boolean> {
@@ -81,6 +146,7 @@ export function useAuthSession() {
           error instanceof ApiRequestError &&
           (error.status === 401 || error.code === AUTH_ERROR_CODE.UNAUTHORIZED)
         ) {
+          setAuthToken(null);
           bootstrapStatus.value = null;
           return false;
         }
@@ -95,6 +161,25 @@ export function useAuthSession() {
     })();
 
     return pendingProbe;
+  }
+
+  /**
+   * 更新当前目标 Core 服务器地址；若地址发生变更，自动清理旧会话与缓存。
+   */
+  function setServerUrl(rawUrl: string): string {
+    const normalized = setStoredServerUrl(rawUrl);
+    if (normalized !== serverUrl.value) {
+      serverUrl.value = normalized;
+      setAuthToken(null);
+      bootstrapStatus.value = null;
+      adminAccount.value = null;
+      revokeAdminAvatarBlobUrl();
+      clearAgentsCache();
+      sessionChecked.value = false;
+      pendingProbe = null;
+      pendingAccountLoad = null;
+    }
+    return normalized;
   }
 
   /**
@@ -153,11 +238,12 @@ export function useAuthSession() {
     await login(credentials);
     loginNotice.value = null;
     adminAccount.value = null;
+    revokeAdminAvatarBlobUrl();
     return refreshStatus();
   }
 
   /**
-   * 调用登出接口清除服务端会话 Cookie，并重置本地会话状态。
+   * 调用登出接口清除服务端会话 Cookie 与本地令牌，并重置本地会话状态。
    */
   async function signOut(): Promise<void> {
     try {
@@ -169,8 +255,10 @@ export function useAuthSession() {
 
   /** 仅重置客户端本地会话状态，不发起网络请求（例如收到 401 时）。 */
   function clearLocalSession(): void {
+    setAuthToken(null);
     bootstrapStatus.value = null;
     adminAccount.value = null;
+    revokeAdminAvatarBlobUrl();
     sessionChecked.value = true;
     clearAgentsCache();
   }
@@ -181,6 +269,7 @@ export function useAuthSession() {
   }
 
   return {
+    serverUrl: computed(() => serverUrl.value),
     bootstrapStatus: computed(() => bootstrapStatus.value),
     adminAccount: computed(() => adminAccount.value),
     adminUsername,
@@ -192,6 +281,7 @@ export function useAuthSession() {
     sessionChecked: computed(() => sessionChecked.value),
     checkingSession: computed(() => checkingSession.value),
     loginNotice: computed(() => loginNotice.value),
+    setServerUrl,
     ensureSessionChecked,
     refreshStatus,
     loadAdminAccount,

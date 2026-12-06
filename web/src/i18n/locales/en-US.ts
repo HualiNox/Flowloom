@@ -37,6 +37,16 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     networkError:
       'Unable to connect to the server. Verify that the service is running.',
     unknownError: 'Sign-in failed. Please try again.',
+    serverUrlLabel: 'API URL',
+    serverUrlPlaceholder: 'https://api.example.com',
+    serverUrlReset: 'Reset',
+    serverTestAction: 'Test',
+    serverTesting: 'Testing...',
+    serverTestSuccess: 'Connected (Instance {instanceId} · {latencyMs} ms)',
+    serverTestFailed: 'Unable to reach the API URL. Verify the service and CORS configuration.',
+    serverUrlInvalidProtocol: 'API URL must start with http:// or https://.',
+    serverUrlInvalidFormat: 'Enter a valid base API URL without query parameters or hash.',
+    mixedContentWarning: 'This page is served over HTTPS, so browsers block non-localhost HTTP requests. Serve the API over HTTPS (e.g. reverse proxy or Cloudflare Tunnel).',
   },
   setupHint: {
     trigger: 'Initial setup guide',
