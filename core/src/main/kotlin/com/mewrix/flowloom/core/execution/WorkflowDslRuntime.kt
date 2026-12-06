@@ -31,7 +31,7 @@ data class WorkflowDslInspectionResult(
 /**
  * Flowloom TypeScript/ES6 工作流定义语法（DSL）运行时解析器与校验服务：
  * - 通过受控 ES6 前导脚本向沙箱作用域注入 `defineWorkflow`、`trigger`、`step` 构造原语；
- * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、执行设备、策略、超时与步骤清单；
+ * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、执行设备/标签队列、策略、超时与步骤清单；
  * - 在远端 Agent 的 `execute` 模式下复用同一份前导脚本构建统一 `ctx` 并顺序编排执行工作流步骤，同时保持用户源码行号零偏移。
  */
 @Service
@@ -61,7 +61,10 @@ class WorkflowDslRuntime(
             "execution" to mapOf(
                 "runId" to "inspect",
                 "taskId" to "inspect",
+                "runNumber" to 0L,
+                "message" to null,
                 "agentId" to null,
+                "agentTags" to emptyList<String>(),
                 "triggerSource" to TriggerSource.MANUAL.name,
                 "chainDepth" to 0,
                 "event" to null
@@ -122,6 +125,7 @@ class WorkflowDslRuntime(
         val id = (raw["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val name = (raw["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val agentId = (raw["agentId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val agentTags = parseAgentTags(raw["agentTags"])
 
         val rawTrigger = raw["trigger"] as? Map<*, *>
         val triggerDto = rawTrigger?.let { parseTriggerDto(it) }
@@ -166,6 +170,7 @@ class WorkflowDslRuntime(
             id = id,
             name = name,
             agentId = agentId,
+            agentTags = agentTags,
             trigger = triggerDto,
             overlapPolicy = overlapPolicy,
             maxConcurrentRuns = maxConcurrentRuns,
@@ -175,6 +180,31 @@ class WorkflowDslRuntime(
             defaultBindings = defaultBindings,
             steps = steps
         )
+    }
+
+    private fun parseAgentTags(raw: Any?): List<String> {
+        if (raw == null) {
+            return emptyList()
+        }
+        val list = raw as? List<*>
+            ?: throw IllegalArgumentException("agentTags must be an array of non-empty strings")
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<String>(list.size)
+        for (item in list) {
+            val tag = (item as? String)?.trim()
+                ?: throw IllegalArgumentException("Each item in agentTags must be a string")
+            require(tag.isNotEmpty()) { "Each item in agentTags must be a non-empty string" }
+            require(tag.length <= MAX_AGENT_TAG_LENGTH) {
+                "Agent tag exceeds maximum length ($MAX_AGENT_TAG_LENGTH): $tag"
+            }
+            if (seen.add(tag.lowercase())) {
+                result.add(tag)
+            }
+        }
+        require(result.size <= MAX_AGENT_TAGS) {
+            "agentTags cannot exceed $MAX_AGENT_TAGS tags"
+        }
+        return result
     }
 
     private fun parseTriggerDto(rawTrigger: Map<*, *>): WorkflowTriggerDto {
@@ -240,6 +270,8 @@ class WorkflowDslRuntime(
         const val MODE_INSPECT = "inspect"
         const val MODE_EXECUTE = "execute"
         private const val FUNCTION_CAPTURE_SPEC = "__flowloomCaptureSpec"
+        private const val MAX_AGENT_TAGS = 16
+        private const val MAX_AGENT_TAG_LENGTH = 64
 
         private val INSPECT_LIMITS = ScriptLimits(
             maxInstructions = 50_000L,

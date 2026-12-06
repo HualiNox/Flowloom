@@ -135,15 +135,25 @@ class WorkflowController(
             taskId = workflowId,
             extraBindings = bindings,
             agentIdOverride = request?.agentId,
+            agentTagsOverride = request?.agentTags,
             message = request?.message
         )
         if (request?.async == true) {
+            val overrideId = request.agentId?.trim()?.takeIf { it.isNotEmpty() }
+            val overrideTags = normalizeAgentTags(request.agentTags)
+            val fallbackTags = when {
+                overrideId != null -> emptyList()
+                overrideTags.isNotEmpty() -> overrideTags
+                definition?.agentId != null -> emptyList()
+                else -> definition?.agentTags.orEmpty()
+            }
             val activeSnapshot = executionEngine.getRun(launch.runId) ?: ExecutionRun(
                 runId = launch.runId,
                 taskId = launch.taskId,
                 runNumber = launch.runNumber,
                 message = request.message?.trim()?.takeIf { it.isNotEmpty() },
-                agentId = request.agentId?.trim()?.takeIf { it.isNotEmpty() } ?: definition?.agentId,
+                agentId = overrideId ?: definition?.agentId,
+                agentTags = fallbackTags,
                 triggerSource = TriggerSource.MANUAL,
                 status = ExecutionStatus.PENDING,
                 startedAt = Instant.now()
@@ -313,6 +323,7 @@ class WorkflowController(
             ExecutionErrorCode.EXECUTION_CONCURRENCY_LIMIT -> HttpStatus.TOO_MANY_REQUESTS
 
             ExecutionErrorCode.AGENT_OFFLINE,
+            ExecutionErrorCode.NO_MATCHING_AGENT,
             ExecutionErrorCode.AGENT_EXECUTION_DISPATCH_FAILED,
             ExecutionErrorCode.AGENT_DISCONNECTED -> HttpStatus.SERVICE_UNAVAILABLE
 
@@ -359,8 +370,34 @@ class WorkflowController(
             throw ExecutionException(ExecutionErrorCode.INVALID_TRIGGER, "Workflow name must not be blank")
         }
 
-        val effectiveAgentId = dsl?.agentId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: request.agentId?.trim()?.takeIf { it.isNotEmpty() }
+        val dslAgentId = dsl?.agentId?.trim()?.takeIf { it.isNotEmpty() }
+        val dslAgentTags = normalizeAgentTags(dsl?.agentTags)
+        val reqAgentId = request.agentId?.trim()?.takeIf { it.isNotEmpty() }
+        val reqAgentTags = normalizeAgentTags(request.agentTags)
+
+        val effectiveAgentId: String?
+        val effectiveAgentTags: List<String>
+        when {
+            dslAgentId != null -> {
+                effectiveAgentId = dslAgentId
+                effectiveAgentTags = emptyList()
+            }
+
+            dslAgentTags.isNotEmpty() -> {
+                effectiveAgentId = null
+                effectiveAgentTags = dslAgentTags
+            }
+
+            reqAgentId != null -> {
+                effectiveAgentId = reqAgentId
+                effectiveAgentTags = emptyList()
+            }
+
+            else -> {
+                effectiveAgentId = null
+                effectiveAgentTags = reqAgentTags
+            }
+        }
 
         val effectiveTriggerDto = dsl?.trigger ?: request.trigger
         val trigger = when (effectiveTriggerDto.type) {
@@ -434,6 +471,7 @@ class WorkflowController(
             name = effectiveName,
             script = request.script,
             agentId = effectiveAgentId,
+            agentTags = effectiveAgentTags,
             trigger = trigger,
             overlapPolicy = effectiveOverlap,
             maxConcurrentRuns = effectiveMaxConcurrent,
@@ -442,6 +480,36 @@ class WorkflowController(
             defaultBindings = effectiveBindings,
             metadata = metadata
         )
+    }
+
+    private fun normalizeAgentTags(rawTags: List<String>?): List<String> {
+        if (rawTags.isNullOrEmpty()) {
+            return emptyList()
+        }
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<String>(rawTags.size)
+        for (raw in rawTags) {
+            val tag = raw.trim()
+            if (tag.isEmpty()) {
+                continue
+            }
+            if (tag.length > MAX_AGENT_TAG_LENGTH) {
+                throw ExecutionException(
+                    ExecutionErrorCode.INVALID_TRIGGER,
+                    "Agent tag exceeds maximum length ($MAX_AGENT_TAG_LENGTH): $tag"
+                )
+            }
+            if (seen.add(tag.lowercase())) {
+                result.add(tag)
+            }
+        }
+        if (result.size > MAX_AGENT_TAGS) {
+            throw ExecutionException(
+                ExecutionErrorCode.INVALID_TRIGGER,
+                "agentTags cannot exceed $MAX_AGENT_TAGS tags"
+            )
+        }
+        return result
     }
 
     private fun toSummaryResponse(definition: TaskDefinition): WorkflowSummaryResponse {
@@ -496,6 +564,7 @@ class WorkflowController(
             script = definition.script,
             sourceCode = definition.metadata["sourceCode"] ?: definition.script,
             agentId = definition.agentId,
+            agentTags = definition.agentTags,
             trigger = triggerDto,
             overlapPolicy = definition.overlapPolicy,
             maxConcurrentRuns = definition.maxConcurrentRuns,
@@ -511,5 +580,7 @@ class WorkflowController(
 
     companion object {
         private const val STEP_DELIMITER = "\u001F"
+        private const val MAX_AGENT_TAGS = 16
+        private const val MAX_AGENT_TAG_LENGTH = 64
     }
 }

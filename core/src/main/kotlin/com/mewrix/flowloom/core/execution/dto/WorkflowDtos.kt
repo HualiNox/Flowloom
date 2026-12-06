@@ -34,6 +34,7 @@ data class WorkflowDslMetadataDto(
     val id: String? = null,
     val name: String? = null,
     val agentId: String? = null,
+    val agentTags: List<String> = emptyList(),
     val trigger: WorkflowTriggerDto? = null,
     val overlapPolicy: OverlapPolicy? = null,
     val maxConcurrentRuns: Int? = null,
@@ -69,6 +70,7 @@ data class SaveWorkflowRequest(
     val script: String,
     val sourceCode: String? = null,
     val agentId: String? = null,
+    val agentTags: List<String> = emptyList(),
     val trigger: WorkflowTriggerDto = WorkflowTriggerDto(),
     val overlapPolicy: OverlapPolicy = OverlapPolicy.SKIP,
     val maxConcurrentRuns: Int? = null,
@@ -92,6 +94,7 @@ data class RunWorkflowRequest(
     val bindings: Map<String, Any?> = emptyMap(),
     val async: Boolean = false,
     val agentId: String? = null,
+    val agentTags: List<String>? = null,
     val message: String? = null
 )
 
@@ -124,6 +127,7 @@ data class WorkflowDefinitionResponse(
     val script: String,
     val sourceCode: String,
     val agentId: String? = null,
+    val agentTags: List<String> = emptyList(),
     val trigger: WorkflowTriggerDto,
     val overlapPolicy: OverlapPolicy,
     val maxConcurrentRuns: Int?,

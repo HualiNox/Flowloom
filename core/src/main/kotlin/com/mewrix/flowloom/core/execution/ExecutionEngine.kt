@@ -221,6 +221,7 @@ class ExecutionEngine private constructor(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
         agentIdOverride: String? = null,
+        agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionLaunch {
         val runtime = tasks[taskId]
@@ -233,6 +234,7 @@ class ExecutionEngine private constructor(
             triggerEvent = null,
             failOnBusy = true,
             agentIdOverride = agentIdOverride,
+            agentTagsOverride = agentTagsOverride,
             message = message
         ) ?: throw ExecutionException(
             ExecutionErrorCode.EXECUTION_CONCURRENCY_LIMIT,
@@ -247,9 +249,10 @@ class ExecutionEngine private constructor(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
         agentIdOverride: String? = null,
+        agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionRun {
-        return submitManual(taskId, extraBindings, agentIdOverride, message).completion.get()
+        return submitManual(taskId, extraBindings, agentIdOverride, agentTagsOverride, message).completion.get()
     }
 
     /**
@@ -591,6 +594,7 @@ class ExecutionEngine private constructor(
         triggerEvent: ExecutionEvent?,
         failOnBusy: Boolean,
         agentIdOverride: String? = null,
+        agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionLaunch? {
         if (shuttingDown.get()) {
@@ -611,12 +615,35 @@ class ExecutionEngine private constructor(
         }
 
         val normalizedMessage = message?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_RUN_MESSAGE_CHARS)
-        val requestedAgentId = agentIdOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: runtime.definition.agentId?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitOverrideId = agentIdOverride?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitOverrideTags = normalizeAgentTags(agentTagsOverride)
+        val requestedAgentId: String?
+        val requestedAgentTags: List<String>
+        when {
+            explicitOverrideId != null -> {
+                requestedAgentId = explicitOverrideId
+                requestedAgentTags = emptyList()
+            }
 
-        // 手动触发时先校验目标 Agent 可用性，未配置默认设备或目标离线时快速返回明确错误，不占用并发槽位
+            explicitOverrideTags.isNotEmpty() -> {
+                requestedAgentId = null
+                requestedAgentTags = explicitOverrideTags
+            }
+
+            else -> {
+                val defAgentId = runtime.definition.agentId?.trim()?.takeIf { it.isNotEmpty() }
+                requestedAgentId = defAgentId
+                requestedAgentTags = if (defAgentId != null) {
+                    emptyList()
+                } else {
+                    normalizeAgentTags(runtime.definition.agentTags)
+                }
+            }
+        }
+
+        // 手动触发时先校验目标 Agent 或标签队列可用性，不满足时快速返回明确错误，不占用并发槽位
         val preResolvedTarget = if (failOnBusy) {
-            remoteWorkflowExecutor.resolveTarget(requestedAgentId)
+            remoteWorkflowExecutor.resolveTarget(requestedAgentId, requestedAgentTags)
         } else {
             null
         }
@@ -696,6 +723,7 @@ class ExecutionEngine private constructor(
                 message = normalizedMessage,
                 agentId = preResolvedTarget?.agentId ?: requestedAgentId,
                 agentHostname = preResolvedTarget?.hostname,
+                agentTags = requestedAgentTags,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.PENDING,
                 startedAt = startedAt,
@@ -722,7 +750,8 @@ class ExecutionEngine private constructor(
                     triggerEvent = triggerEvent,
                     startedAt = startedAt,
                     preResolvedTarget = preResolvedTarget,
-                    requestedAgentId = requestedAgentId
+                    requestedAgentId = requestedAgentId,
+                    requestedAgentTags = requestedAgentTags
                 )
             }
             handle.future = future
@@ -734,6 +763,7 @@ class ExecutionEngine private constructor(
                 message = normalizedMessage,
                 agentId = preResolvedTarget?.agentId ?: requestedAgentId,
                 agentHostname = preResolvedTarget?.hostname,
+                agentTags = requestedAgentTags,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.CANCELLED,
                 startedAt = startedAt,
@@ -775,7 +805,8 @@ class ExecutionEngine private constructor(
         triggerEvent: ExecutionEvent?,
         startedAt: Instant,
         preResolvedTarget: ResolvedExecutionTarget?,
-        requestedAgentId: String?
+        requestedAgentId: String?,
+        requestedAgentTags: List<String>
     ) {
         handle.workerThread = Thread.currentThread()
         val initialRunning = handle.markRunning(
@@ -798,6 +829,7 @@ class ExecutionEngine private constructor(
                     message = message,
                     agentId = resolvedAgentId,
                     agentHostname = resolvedHostname,
+                    agentTags = requestedAgentTags,
                     triggerSource = triggerSource,
                     startedAt = startedAt,
                     startNanos = startNanos,
@@ -805,7 +837,10 @@ class ExecutionEngine private constructor(
                     triggerEvent = triggerEvent
                 )
             } else {
-                val resolvedTarget = preResolvedTarget ?: remoteWorkflowExecutor.resolveTarget(requestedAgentId)
+                val resolvedTarget = preResolvedTarget ?: remoteWorkflowExecutor.resolveTarget(
+                    requestedAgentId = requestedAgentId,
+                    requestedTags = requestedAgentTags
+                )
                 val targetAgentId = resolvedTarget.agentId
                 resolvedAgentId = targetAgentId
                 resolvedHostname = resolvedTarget.hostname
@@ -818,6 +853,7 @@ class ExecutionEngine private constructor(
                     runNumber = runNumber,
                     message = message,
                     agentId = targetAgentId,
+                    agentTags = requestedAgentTags,
                     triggerSource = triggerSource,
                     chainDepth = chainDepth,
                     event = triggerEvent,
@@ -913,6 +949,7 @@ class ExecutionEngine private constructor(
                         message = message,
                         agentId = resolvedAgentId,
                         agentHostname = resolvedHostname,
+                        agentTags = requestedAgentTags,
                         triggerSource = triggerSource,
                         startedAt = startedAt,
                         startNanos = startNanos,
@@ -930,6 +967,7 @@ class ExecutionEngine private constructor(
                         message = message,
                         agentId = resolvedAgentId,
                         agentHostname = resolvedHostname,
+                        agentTags = requestedAgentTags,
                         triggerSource = triggerSource,
                         status = ExecutionStatus.SUCCEEDED,
                         startedAt = startedAt,
@@ -957,6 +995,7 @@ class ExecutionEngine private constructor(
                         message = message,
                         agentId = resolvedAgentId,
                         agentHostname = resolvedHostname,
+                        agentTags = requestedAgentTags,
                         triggerSource = triggerSource,
                         status = status,
                         startedAt = startedAt,
@@ -982,6 +1021,7 @@ class ExecutionEngine private constructor(
                 message = message,
                 agentId = resolvedAgentId,
                 agentHostname = resolvedHostname,
+                agentTags = requestedAgentTags,
                 triggerSource = triggerSource,
                 startedAt = startedAt,
                 startNanos = startNanos,
@@ -999,6 +1039,7 @@ class ExecutionEngine private constructor(
                     message = message,
                     agentId = resolvedAgentId,
                     agentHostname = resolvedHostname,
+                    agentTags = requestedAgentTags,
                     triggerSource = triggerSource,
                     startedAt = startedAt,
                     startNanos = startNanos,
@@ -1019,6 +1060,7 @@ class ExecutionEngine private constructor(
                     message = message,
                     agentId = resolvedAgentId,
                     agentHostname = resolvedHostname,
+                    agentTags = requestedAgentTags,
                     triggerSource = triggerSource,
                     status = ExecutionStatus.FAILED,
                     startedAt = startedAt,
@@ -1119,6 +1161,7 @@ class ExecutionEngine private constructor(
         message: String?,
         agentId: String?,
         agentHostname: String?,
+        agentTags: List<String> = emptyList(),
         triggerSource: TriggerSource,
         startedAt: Instant,
         startNanos: Long,
@@ -1134,6 +1177,7 @@ class ExecutionEngine private constructor(
             message = message,
             agentId = agentId,
             agentHostname = agentHostname,
+            agentTags = agentTags,
             triggerSource = triggerSource,
             status = ExecutionStatus.CANCELLED,
             startedAt = startedAt,
@@ -1148,6 +1192,27 @@ class ExecutionEngine private constructor(
         )
     }
 
+    private fun normalizeAgentTags(rawTags: List<String>?): List<String> {
+        if (rawTags.isNullOrEmpty()) {
+            return emptyList()
+        }
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<String>(rawTags.size)
+        for (raw in rawTags) {
+            val tag = raw.trim()
+            if (tag.isEmpty()) {
+                continue
+            }
+            if (seen.add(tag.lowercase())) {
+                result.add(tag)
+                if (result.size >= MAX_AGENT_TAGS) {
+                    break
+                }
+            }
+        }
+        return result
+    }
+
     private fun buildExecutionBinding(context: ExecutionContext): Map<String, Any?> {
         return mapOf(
             "runId" to context.runId,
@@ -1155,6 +1220,7 @@ class ExecutionEngine private constructor(
             "runNumber" to context.runNumber,
             "message" to context.message,
             "agentId" to context.agentId,
+            "agentTags" to context.agentTags,
             "triggerSource" to context.triggerSource.name,
             "chainDepth" to context.chainDepth,
             "event" to context.event?.let { ev ->
@@ -1522,5 +1588,6 @@ class ExecutionEngine private constructor(
         private const val RECENT_RUNS_LIMIT = 30
         private const val MAX_RUN_LOG_CHUNKS = 4_000
         private const val MAX_RUN_LOG_CHARS = 1_048_576
+        private const val MAX_AGENT_TAGS = 16
     }
 }

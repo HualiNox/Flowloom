@@ -20,6 +20,7 @@ enum class ExecutionErrorCode(
     DEFAULT_AGENT_NOT_CONFIGURED("execution.default-agent-not-configured"),
     AGENT_NOT_FOUND("execution.agent-not-found"),
     AGENT_OFFLINE("execution.agent-offline"),
+    NO_MATCHING_AGENT("execution.no-matching-agent"),
     AGENT_EXECUTION_DISPATCH_FAILED("execution.agent-dispatch-failed"),
     AGENT_DISCONNECTED("execution.agent-disconnected");
 

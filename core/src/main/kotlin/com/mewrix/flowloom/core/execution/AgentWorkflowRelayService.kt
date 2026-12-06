@@ -2,6 +2,7 @@ package com.mewrix.flowloom.core.execution
 
 import com.mewrix.flowloom.core.agent.AgentErrorCode
 import com.mewrix.flowloom.core.agent.AgentService
+import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
 import com.mewrix.flowloom.core.agent.ws.AgentWsClientFrame
 import com.mewrix.flowloom.core.agent.ws.AgentWsDisconnectedEvent
 import com.mewrix.flowloom.core.agent.ws.AgentWsRegistry
@@ -23,10 +24,11 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 基于 Agent 加密 WebSocket 主信道的远端工作流执行中继服务：
- * - 解析目标执行设备（显式 `agentId` -> 实例默认执行设备）并校验在线加密 WS 会话，绝不回退至 Core 本地执行；
+ * - 解析目标执行设备（显式 `agentId` -> 标签队列 `agentTags` 最少负载路由 -> 实例默认执行设备）并校验在线加密 WS 会话，绝不回退至 Core 本地执行；
  * - 下发 `workflow_execute` / `workflow_cancel` 控制帧，并接收 Agent 实时上报的 `workflow_step`、`workflow_log` 与最终 `workflow_result`；
  * - 在独立虚拟线程上处理 Agent 回调的 `workflow_host_call` 控制面 RPC（`emitEvent` / `triggerTask` 等），避免阻塞 WS 收帧线程；
  * - 监听 [AgentWsDisconnectedEvent]，在设备断连时立即终止该设备上所有运行中的工作流并标记为 [ExecutionErrorCode.AGENT_DISCONNECTED]。
@@ -63,10 +65,21 @@ class AgentWorkflowRelayService(
 
     private val log = LoggerFactory.getLogger(AgentWorkflowRelayService::class.java)
     private val activeRuns = ConcurrentHashMap<String, ActiveRemoteRun>()
+    private val lastDispatchedSeq = ConcurrentHashMap<String, Long>()
+    private val dispatchSequence = AtomicLong(0L)
     private val hostCallExecutor: ExecutorService = Executors.newVirtualThreadPerTaskExecutor()
 
-    override fun resolveTarget(requestedAgentId: String?): ResolvedExecutionTarget {
+    override fun resolveTarget(
+        requestedAgentId: String?,
+        requestedTags: List<String>
+    ): ResolvedExecutionTarget {
         val normalizedId = requestedAgentId?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedTags = normalizeRequestedTags(requestedTags)
+
+        if (normalizedId == null && normalizedTags.isNotEmpty()) {
+            return resolveTargetByTags(normalizedTags)
+        }
+
         val resolved = agentService.resolveExecutionAgent(normalizedId)
         if (resolved.errorCode != CommonErrorCode.OK || resolved.data == null) {
             when (resolved.errorCode) {
@@ -101,6 +114,97 @@ class AgentWorkflowRelayService(
             agentId = targetAgent.id,
             hostname = targetAgent.hostname?.takeIf { it.isNotBlank() }
         )
+    }
+
+    /**
+     * 按标签队列筛选所有具备活跃加密 WS 连接的在线 Agent，并按「当前活跃任务数最少 → 最近最少派发（轮询）」策略选机。
+     */
+    private fun resolveTargetByTags(requiredTags: List<String>): ResolvedExecutionTarget {
+        val requiredLower = requiredTags.map { it.lowercase() }
+        val candidates = agentService.listAgents().agents.filter { agent ->
+            if (agentWsRegistry.getActive(agent.id) == null) {
+                return@filter false
+            }
+            val effectiveTags = extractAgentEffectiveTags(agent)
+            requiredLower.all { req -> effectiveTags.contains(req) }
+        }
+
+        if (candidates.isEmpty()) {
+            throw ExecutionException(
+                ExecutionErrorCode.NO_MATCHING_AGENT,
+                "No online execution device matches required tags: [${requiredTags.joinToString(", ")}]"
+            )
+        }
+
+        val activeCountByAgent = HashMap<String, Int>()
+        for (run in activeRuns.values) {
+            activeCountByAgent[run.agentId] = (activeCountByAgent[run.agentId] ?: 0) + 1
+        }
+
+        val selected = candidates.minWith(
+            compareBy<AgentResponse>(
+                { activeCountByAgent[it.id] ?: 0 },
+                { lastDispatchedSeq[it.id] ?: 0L },
+                { it.id }
+            )
+        )
+        lastDispatchedSeq[selected.id] = dispatchSequence.incrementAndGet()
+
+        log.debug(
+            "Routed workflow by tags {} -> agent {} (hostname={}, activeRuns={}, candidates={})",
+            requiredTags,
+            selected.id,
+            selected.hostname,
+            activeCountByAgent[selected.id] ?: 0,
+            candidates.size
+        )
+
+        return ResolvedExecutionTarget(
+            agentId = selected.id,
+            hostname = selected.hostname?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun extractAgentEffectiveTags(agent: AgentResponse): Set<String> {
+        val tags = LinkedHashSet<String>()
+        agent.tag?.takeIf { it.isNotBlank() }?.let { raw ->
+            raw.split(TAG_SPLIT_REGEX)
+                .asSequence()
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .forEach { tags.add(it) }
+        }
+        agent.os?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { os ->
+            tags.add(os)
+            tags.add("os=$os")
+        }
+        agent.arch?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { arch ->
+            tags.add(arch)
+            tags.add("arch=$arch")
+        }
+        return tags
+    }
+
+    private fun normalizeRequestedTags(rawTags: List<String>): List<String> {
+        if (rawTags.isEmpty()) {
+            return emptyList()
+        }
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<String>()
+        for (raw in rawTags) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                continue
+            }
+            val key = trimmed.lowercase()
+            if (seen.add(key)) {
+                result.add(trimmed)
+                if (result.size >= MAX_AGENT_TAGS) {
+                    break
+                }
+            }
+        }
+        return result
     }
 
     override fun execute(request: RemoteWorkflowExecutionRequest): RemoteWorkflowExecutionResult {
@@ -469,5 +573,7 @@ class AgentWorkflowRelayService(
         private const val WATCHDOG_GRACE_MS = 10_000L
         private const val MAX_LOG_ENTRIES = 200
         private const val MAX_LOG_LINE_CHARS = 1_024
+        private const val MAX_AGENT_TAGS = 16
+        private val TAG_SPLIT_REGEX = Regex("[,;\\s]+")
     }
 }

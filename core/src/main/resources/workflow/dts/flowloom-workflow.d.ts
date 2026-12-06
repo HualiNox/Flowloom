@@ -41,6 +41,8 @@ interface WorkflowContext {
   readonly message: string | null;
   /** 本次实际执行该工作流的 Agent 设备 ID */
   readonly agentId: string | null;
+  /** 本次运行使用的 Agent 标签队列条件（按定向设备执行时为空数组） */
+  readonly agentTags: readonly string[];
   readonly triggerSource: 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
   readonly chainDepth: number;
   readonly event: FlowloomExecutionEvent | null;
@@ -116,8 +118,10 @@ type WorkflowDefinitionSpec<TResult = unknown> =
       id?: string;
       /** 工作流名称（同步至任务名称） */
       name: string;
-      /** 可选指定执行目标设备 ID（未指定时自动使用默认执行设备） */
+      /** 可选指定执行目标设备 ID（优先于 agentTags；均未指定时使用默认执行设备） */
       agentId?: string | null;
+      /** 可选目标设备标签队列条件（同时匹配全部标签，支持设备 tag 及系统隐式 os/arch 标签，最少负载自动选机） */
+      agentTags?: readonly string[] | null;
       /** 触发器（默认 MANUAL） */
       trigger?: WorkflowTriggerSpec;
       /** 并发重叠策略 */
@@ -141,8 +145,10 @@ type WorkflowDefinitionSpec<TResult = unknown> =
   | {
       id?: string;
       name: string;
-      /** 可选指定执行目标设备 ID（未指定时自动使用默认执行设备） */
+      /** 可选指定执行目标设备 ID（优先于 agentTags；均未指定时使用默认执行设备） */
       agentId?: string | null;
+      /** 可选目标设备标签队列条件（同时匹配全部标签，支持设备 tag 及系统隐式 os/arch 标签，最少负载自动选机） */
+      agentTags?: readonly string[] | null;
       trigger?: WorkflowTriggerSpec;
       overlap?: WorkflowOverlapPolicy;
       maxConcurrentRuns?: number;

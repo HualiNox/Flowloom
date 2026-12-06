@@ -5,7 +5,7 @@
   var stepBeginFn = typeof global.__flowloomStepBegin === 'function' ? global.__flowloomStepBegin : null;
   var stepEndFn = typeof global.__flowloomStepEnd === 'function' ? global.__flowloomStepEnd : null;
   var sleepHostFn = typeof global.__flowloomSleep === 'function' ? global.__flowloomSleep : null;
-  var execMeta = global.execution || { runId: '', taskId: '', agentId: null, triggerSource: 'MANUAL', chainDepth: 0, event: null };
+  var execMeta = global.execution || { runId: '', taskId: '', runNumber: 0, message: null, agentId: null, agentTags: [], triggerSource: 'MANUAL', chainDepth: 0, event: null };
   var emitFn = typeof global.emitEvent === 'function' ? global.emitEvent : function () { return 0; };
   var triggerFn = typeof global.triggerTask === 'function' ? global.triggerTask : function () { return null; };
   var consoleObj = global.console || {
@@ -33,6 +33,36 @@
 
   function isNonNegativeInt(val) {
     return typeof val === 'number' && isFinite(val) && Math.floor(val) === val && val >= 0;
+  }
+
+  function normalizeAgentTags(rawTags) {
+    if (rawTags === undefined || rawTags === null) {
+      return [];
+    }
+    if (!Array.isArray(rawTags)) {
+      throw new Error('workflow.agentTags must be an array of non-empty strings');
+    }
+    var seen = {};
+    var normalized = [];
+    for (var i = 0; i < rawTags.length; i++) {
+      var item = rawTags[i];
+      if (typeof item !== 'string' || !item.trim()) {
+        throw new Error('Each item in workflow.agentTags must be a non-empty string');
+      }
+      var trimmed = item.trim();
+      if (trimmed.length > 64) {
+        throw new Error('workflow.agentTags item exceeds 64 characters: ' + trimmed);
+      }
+      var key = trimmed.toLowerCase();
+      if (!seen[key]) {
+        seen[key] = true;
+        normalized.push(trimmed);
+      }
+    }
+    if (normalized.length > 16) {
+      throw new Error('workflow.agentTags cannot exceed 16 tags');
+    }
+    return normalized;
   }
 
   function normalizeRetry(rawRetry, label) {
@@ -279,6 +309,7 @@
     if (spec.agentId !== undefined && spec.agentId !== null && typeof spec.agentId !== 'string') {
       throw new Error('workflow.agentId must be a string');
     }
+    var normalizedAgentTags = normalizeAgentTags(spec.agentTags);
     if (spec.overlap !== undefined && spec.overlap !== null && spec.overlap !== 'SKIP' && spec.overlap !== 'ALLOW_PARALLEL') {
       throw new Error('workflow.overlap must be "SKIP" or "ALLOW_PARALLEL"');
     }
@@ -360,6 +391,7 @@
           id: typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : null,
           name: typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim() : null,
           agentId: typeof spec.agentId === 'string' && spec.agentId.trim() ? spec.agentId.trim() : null,
+          agentTags: normalizedAgentTags,
           trigger: normalizedTrigger,
           overlapPolicy: spec.overlap || null,
           maxConcurrentRuns: spec.maxConcurrentRuns != null ? spec.maxConcurrentRuns : null,
@@ -392,6 +424,7 @@
       runNumber: typeof execMeta.runNumber === 'number' ? execMeta.runNumber : 0,
       message: execMeta.message || null,
       agentId: execMeta.agentId || null,
+      agentTags: Array.isArray(execMeta.agentTags) ? execMeta.agentTags.slice() : [],
       triggerSource: execMeta.triggerSource,
       chainDepth: execMeta.chainDepth,
       event: execMeta.event,

@@ -67,17 +67,25 @@ data class RemoteWorkflowExecutionResult(
 interface RemoteWorkflowExecutor {
 
     /**
-     * 解析并校验目标执行 Agent（优先使用显式 `requestedAgentId`，否则回退至默认执行设备），
-     * 并确认目标设备当前具备活跃加密 WebSocket 连接。
+     * 解析并校验目标执行 Agent：
+     * 1. 若显式提供 `requestedAgentId`，定向校验该设备存在且在线；
+     * 2. 否则若提供非空 `requestedTags`，在所有在线加密 WS 设备中筛选满足全部标签的候选，并按最少活跃任务数优先选机；
+     * 3. 否则回退至实例默认执行设备并校验在线。
      *
-     * @throws ExecutionException 未配置默认设备、设备不存在或设备离线时抛出，绝不回退 Core 本地执行
+     * @throws ExecutionException 未配置默认设备、无匹配在线设备、设备不存在或设备离线时抛出，绝不回退 Core 本地执行
      */
-    fun resolveTarget(requestedAgentId: String?): ResolvedExecutionTarget
+    fun resolveTarget(
+        requestedAgentId: String?,
+        requestedTags: List<String> = emptyList()
+    ): ResolvedExecutionTarget
 
     /**
      * 兼容方法：解析目标执行设备 ID。
      */
-    fun resolveTargetAgentId(requestedAgentId: String?): String = resolveTarget(requestedAgentId).agentId
+    fun resolveTargetAgentId(
+        requestedAgentId: String?,
+        requestedTags: List<String> = emptyList()
+    ): String = resolveTarget(requestedAgentId, requestedTags).agentId
 
     /**
      * 将工作流脚本与上下文下发至目标 Agent 执行并等待结果返回。
