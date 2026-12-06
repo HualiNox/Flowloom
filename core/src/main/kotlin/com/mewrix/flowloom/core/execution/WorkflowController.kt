@@ -34,11 +34,14 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
+import jakarta.annotation.PreDestroy
 import tools.jackson.databind.ObjectMapper
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -57,6 +60,17 @@ class WorkflowController(
     private val apiResponseFactory: ApiResponseFactory,
     private val objectMapper: ObjectMapper
 ) {
+
+    private val sseKeepaliveExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "workflow-sse-keepalive").apply {
+            isDaemon = true
+        }
+    }
+
+    @PreDestroy
+    fun shutdownKeepaliveExecutor() {
+        sseKeepaliveExecutor.shutdownNow()
+    }
 
     /** 获取由 Core 下发的工作流脚本运行时 TypeScript 类型声明集合 */
     @GetMapping("/runtime/dts")
@@ -220,10 +234,26 @@ class WorkflowController(
         val closed = AtomicBoolean(false)
         val doneSent = AtomicBoolean(false)
         val subscriptionRef = AtomicReference<AutoCloseable?>()
+        val keepaliveRef = AtomicReference<ScheduledFuture<*>?>()
 
         fun cleanup() {
             if (closed.compareAndSet(false, true)) {
+                keepaliveRef.getAndSet(null)?.cancel(false)
                 subscriptionRef.getAndSet(null)?.close()
+            }
+        }
+
+        fun sendKeepalive() {
+            emitLock.withLock {
+                if (closed.get()) {
+                    return
+                }
+                try {
+                    emitter.send(SseEmitter.event().comment("keepalive"))
+                } catch (_: Exception) {
+                    cleanup()
+                    runCatching { emitter.complete() }
+                }
             }
         }
 
@@ -240,6 +270,7 @@ class WorkflowController(
                     emitter.send(SseEmitter.event().name(name).data(json))
                     if (completeAfter) {
                         closed.set(true)
+                        keepaliveRef.getAndSet(null)?.cancel(false)
                         subscriptionRef.getAndSet(null)?.close()
                         emitter.complete()
                     }
@@ -279,6 +310,16 @@ class WorkflowController(
             subscription.close()
         } else {
             subscriptionRef.set(subscription)
+            val future = sseKeepaliveExecutor.scheduleAtFixedRate(
+                { sendKeepalive() },
+                SSE_KEEPALIVE_INTERVAL_SECONDS,
+                SSE_KEEPALIVE_INTERVAL_SECONDS,
+                TimeUnit.SECONDS
+            )
+            keepaliveRef.set(future)
+            if (closed.get()) {
+                keepaliveRef.getAndSet(null)?.cancel(false)
+            }
         }
 
         return ResponseEntity.ok()
@@ -604,6 +645,7 @@ class WorkflowController(
     }
 
     companion object {
+        private const val SSE_KEEPALIVE_INTERVAL_SECONDS = 25L
         private const val STEP_DELIMITER = "\u001F"
         private const val METADATA_STEP_GRAPH = "dslStepGraph"
         private const val METADATA_DAG_MODE = "dslDagMode"
