@@ -112,10 +112,12 @@ fn current_user_hint() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn is_usable_abs_dir(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.is_absolute()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn fallback_tmp_dir(user: Option<&str>) -> PathBuf {
     let dir_name = match user.map(str::trim).filter(|u| !u.is_empty()) {
         Some(u) => format!("{APP_DIR_NAME}-{u}"),
@@ -156,6 +158,7 @@ fn resolve_windows_pipe_name(user: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn linux_prefers_xdg_runtime_dir() {
         let path = resolve_linux_socket_path(Some(Path::new("/run/user/1000")), Some("alice"));
@@ -165,6 +168,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn linux_falls_back_to_user_tmp_when_xdg_missing_or_relative() {
         let path_missing = resolve_linux_socket_path(None, Some("alice"));
@@ -181,6 +185,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn macos_uses_tmpdir_and_falls_back_to_tmp() {
         let path =

@@ -252,6 +252,7 @@ impl AsyncWrite for IpcStream {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::env;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -302,7 +303,7 @@ mod tests {
 
         server.await.unwrap();
         if let Some(dir) = cleanup_dir {
-            let _ = fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -331,7 +332,7 @@ mod tests {
 
         server.await.unwrap();
         if let Some(dir) = cleanup_dir {
-            let _ = fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -347,7 +348,7 @@ mod tests {
         assert!(matches!(err, IpcError::AlreadyInUse(_)));
 
         if let Some(dir) = cleanup_dir {
-            let _ = fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -376,7 +377,7 @@ mod tests {
         assert!(!path.exists());
 
         if let Some(dir) = cleanup_dir {
-            let _ = fs::remove_dir_all(dir);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
