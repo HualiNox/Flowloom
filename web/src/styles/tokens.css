@@ -1,47 +1,85 @@
 /**
  * Flowloom 设计令牌。
- * 以黑白两色为主色调（支持浅色与深色极性切换），并为错误状态保留克制的语义强调色。
+ * 采用「矿物中性灰 + 石油青（Petrol Teal）单点品牌强调」的高对比工程配色体系：
+ * 告别单调死黑白与老派蓝灰，以层次分明的矿物浅灰/炭黑为骨架，
+ * 用克制的石油青点亮导航、标签页、工作流拓扑与交互焦点，辅以低饱和语义状态色。
  */
 
 :root,
 [data-theme='light'] {
   color-scheme: light;
 
-  /* 表面与背景色 */
-  --fl-bg-canvas: #ffffff;
+  /* 侧边栏令牌（微沉矿物灰底，纯白激活卡片 + 石油青锚点） */
+  --fl-sidebar-bg: #f1f2f0;
+  --fl-sidebar-surface: #ffffff;
+  --fl-sidebar-hover: #e7e9e6;
+  --fl-sidebar-active-bg: #ffffff;
+  --fl-sidebar-border: #e1e4e0;
+  --fl-sidebar-fg: #111414;
+  --fl-sidebar-fg-secondary: #4e5656;
+  --fl-sidebar-fg-muted: #707978;
+  --fl-sidebar-accent: #0f766e;
+
+  /* 主区画布与卡片层级（柔和矿物白灰画布 + 纯白卡片清晰抬升） */
+  --fl-bg-canvas: #f6f7f6;
   --fl-bg-surface: #ffffff;
-  --fl-bg-subtle: #fafafa;
-  --fl-bg-muted: #f4f4f5;
-  --fl-bg-hover: #f4f4f5;
-  --fl-bg-inverse: #09090b;
-  --fl-bg-inverse-hover: #27272a;
-  --fl-grid-dot: rgba(9, 9, 11, 0.08);
+  --fl-bg-subtle: #f1f3f2;
+  --fl-bg-muted: #e3e7e5;
+  --fl-bg-hover: #eef1f0;
+  --fl-bg-editor: #ffffff;
+  --fl-bg-inverse: #161b1b;
+  --fl-bg-inverse-hover: #252d2d;
+  --fl-grid-dot: rgba(17, 24, 24, 0.09);
 
-  /* 前景与文本色 */
-  --fl-fg-primary: #09090b;
-  --fl-fg-secondary: #52525b;
-  --fl-fg-muted: #71717a;
-  --fl-fg-inverse: #ffffff;
+  /* 前景与文本色（深炭墨黑到矿物中灰清晰梯度） */
+  --fl-fg-primary: #111414;
+  --fl-fg-secondary: #3c4444;
+  --fl-fg-muted: #646e6e;
+  --fl-fg-subtle: #96a09f;
+  --fl-fg-inverse: #f8faf9;
 
-  /* 边框色 */
-  --fl-border-subtle: #e4e4e7;
-  --fl-border-default: #d4d4d8;
-  --fl-border-strong: #09090b;
+  /* 精准中性细边框 */
+  --fl-border-subtle: #e1e5e3;
+  --fl-border-default: #cbd2cf;
+  --fl-border-strong: #161b1b;
 
-  /* 语义强调色（错误提示与信息提示） */
+  /* 品牌交互强调色（克制冷静的石油青 Petrol Teal） */
+  --fl-accent: #0f766e;
+  --fl-accent-hover: #115e59;
+  --fl-accent-subtle: rgba(15, 118, 110, 0.08);
+  --fl-accent-border: rgba(15, 118, 110, 0.28);
+
+  /* 层次和谐的语义状态色（森林绿 / 暖琥珀 / 绯红 / 钴蓝运行态） */
+  --fl-status-ok: #15803d;
+  --fl-status-ok-bg: rgba(21, 128, 61, 0.085);
+  --fl-status-ok-border: rgba(21, 128, 61, 0.25);
+  --fl-status-warn: #b45309;
+  --fl-status-warn-bg: rgba(180, 83, 9, 0.09);
+  --fl-status-warn-border: rgba(180, 83, 9, 0.26);
+  --fl-status-error: #dc2626;
+  --fl-status-error-bg: rgba(220, 38, 38, 0.075);
+  --fl-status-error-border: rgba(220, 38, 38, 0.24);
+  --fl-status-info: #0284c7;
+  --fl-status-info-bg: rgba(2, 132, 199, 0.085);
+  --fl-status-info-border: rgba(2, 132, 199, 0.25);
+  --fl-status-neutral: #646e6e;
+
+  /* 提示条与表单错误语义色 */
   --fl-fg-error: #dc2626;
   --fl-border-error: #dc2626;
-  --fl-alert-error-bg: #fef2f2;
-  --fl-alert-error-border: #fecaca;
-  --fl-alert-error-fg: #991b1b;
-  --fl-alert-info-bg: #fafafa;
-  --fl-alert-info-border: #d4d4d8;
+  --fl-alert-error-bg: rgba(220, 38, 38, 0.065);
+  --fl-alert-error-border: rgba(220, 38, 38, 0.26);
+  --fl-alert-error-fg: #b91c1c;
+  --fl-alert-info-bg: #f1f4f3;
+  --fl-alert-info-border: #d7dfdc;
 
-  /* 焦点环与阴影 */
-  --fl-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #09090b;
-  --fl-focus-ring-error: 0 0 0 2px #ffffff, 0 0 0 4px #dc2626;
+  /* 焦点环与克制卡片阴影 */
+  --fl-focus-ring: 0 0 0 2.5px rgba(15, 118, 110, 0.22);
+  --fl-focus-ring-error: 0 0 0 2.5px rgba(220, 38, 38, 0.22);
   --fl-shadow-card:
-    0 1px 2px rgba(9, 9, 11, 0.04), 0 12px 32px -12px rgba(9, 9, 11, 0.08);
+    0 1px 2px rgba(17, 24, 24, 0.045), 0 1px 1px rgba(17, 24, 24, 0.025);
+  --fl-shadow-popover:
+    0 10px 26px rgba(17, 24, 24, 0.1), 0 2px 6px rgba(17, 24, 24, 0.05);
 
   /* 字体族 */
   --fl-font-sans:
@@ -51,10 +89,10 @@
     'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     monospace;
 
-  /* 圆角 */
-  --fl-radius-sm: 6px;
-  --fl-radius-md: 8px;
-  --fl-radius-lg: 12px;
+  /* 利落工程圆角 */
+  --fl-radius-sm: 4px;
+  --fl-radius-md: 6px;
+  --fl-radius-lg: 8px;
   --fl-radius-full: 9999px;
 
   /* 间距比例 */
@@ -68,46 +106,80 @@
   --fl-space-10: 40px;
 
   /* 过渡动效 */
-  --fl-transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
-  --fl-transition-base: 220ms cubic-bezier(0.2, 0, 0, 1);
+  --fl-transition-fast: 120ms cubic-bezier(0.2, 0, 0, 1);
+  --fl-transition-base: 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 [data-theme='dark'] {
   color-scheme: dark;
 
-  /* 表面与背景色 */
-  --fl-bg-canvas: #09090b;
-  --fl-bg-surface: #0e0e11;
-  --fl-bg-subtle: #141417;
-  --fl-bg-muted: #1c1c21;
-  --fl-bg-hover: #27272a;
-  --fl-bg-inverse: #ffffff;
-  --fl-bg-inverse-hover: #e4e4e7;
-  --fl-grid-dot: rgba(255, 255, 255, 0.08);
+  /* 侧边栏令牌（深矿石炭灰，统一暗色质感 + 柔亮青绿锚点） */
+  --fl-sidebar-bg: #0c0e0e;
+  --fl-sidebar-surface: #141718;
+  --fl-sidebar-hover: #1a1e20;
+  --fl-sidebar-active-bg: #1d2224;
+  --fl-sidebar-border: #23282a;
+  --fl-sidebar-fg: #f3f5f4;
+  --fl-sidebar-fg-secondary: #9ea8a7;
+  --fl-sidebar-fg-muted: #6f7a79;
+  --fl-sidebar-accent: #2dd4bf;
 
-  /* 前景与文本色 */
-  --fl-fg-primary: #fafafa;
-  --fl-fg-secondary: #a1a1aa;
-  --fl-fg-muted: #71717a;
-  --fl-fg-inverse: #09090b;
+  /* 深矿石炭黑画布与抬升石墨卡片 */
+  --fl-bg-canvas: #0e1011;
+  --fl-bg-surface: #15181a;
+  --fl-bg-subtle: #1b2022;
+  --fl-bg-muted: #242a2d;
+  --fl-bg-hover: #1f2427;
+  --fl-bg-editor: #0d1011;
+  --fl-bg-inverse: #f1f4f3;
+  --fl-bg-inverse-hover: #dde3e1;
+  --fl-grid-dot: rgba(243, 245, 244, 0.085);
 
-  /* 边框色 */
-  --fl-border-subtle: #27272a;
-  --fl-border-default: #3f3f46;
-  --fl-border-strong: #fafafa;
+  /* 高对比柔白与矿物浅灰文本 */
+  --fl-fg-primary: #f3f5f4;
+  --fl-fg-secondary: #c7d0cf;
+  --fl-fg-muted: #8a9594;
+  --fl-fg-subtle: #566060;
+  --fl-fg-inverse: #0e1011;
 
-  /* 语义强调色（错误提示与信息提示） */
+  /* 清晰石墨灰细边框 */
+  --fl-border-subtle: #252b2e;
+  --fl-border-default: #343c40;
+  --fl-border-strong: #f3f5f4;
+
+  /* 品牌交互强调色（清澈暗色石油青） */
+  --fl-accent: #2dd4bf;
+  --fl-accent-hover: #5eead4;
+  --fl-accent-subtle: rgba(45, 212, 191, 0.11);
+  --fl-accent-border: rgba(45, 212, 191, 0.3);
+
+  /* 暗色语义状态色 */
+  --fl-status-ok: #34d399;
+  --fl-status-ok-bg: rgba(52, 211, 153, 0.11);
+  --fl-status-ok-border: rgba(52, 211, 153, 0.3);
+  --fl-status-warn: #f59e0b;
+  --fl-status-warn-bg: rgba(245, 158, 11, 0.12);
+  --fl-status-warn-border: rgba(245, 158, 11, 0.3);
+  --fl-status-error: #f87171;
+  --fl-status-error-bg: rgba(248, 113, 113, 0.11);
+  --fl-status-error-border: rgba(248, 113, 113, 0.3);
+  --fl-status-info: #38bdf8;
+  --fl-status-info-bg: rgba(56, 189, 248, 0.11);
+  --fl-status-info-border: rgba(56, 189, 248, 0.3);
+  --fl-status-neutral: #7b8685;
+
+  /* 提示条与表单错误语义色 */
   --fl-fg-error: #f87171;
   --fl-border-error: #ef4444;
-  --fl-alert-error-bg: rgba(239, 68, 68, 0.12);
-  --fl-alert-error-border: rgba(248, 113, 113, 0.35);
+  --fl-alert-error-bg: rgba(239, 68, 68, 0.11);
+  --fl-alert-error-border: rgba(248, 113, 113, 0.32);
   --fl-alert-error-fg: #fca5a5;
-  --fl-alert-info-bg: #141417;
-  --fl-alert-info-border: #3f3f46;
+  --fl-alert-info-bg: #181d1f;
+  --fl-alert-info-border: #2a3135;
 
-  /* 焦点环与阴影 */
-  --fl-focus-ring: 0 0 0 2px #09090b, 0 0 0 4px #fafafa;
-  --fl-focus-ring-error: 0 0 0 2px #09090b, 0 0 0 4px #ef4444;
-  --fl-shadow-card:
-    0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 40px -12px rgba(0, 0, 0, 0.7);
+  /* 焦点环与深色层次阴影 */
+  --fl-focus-ring: 0 0 0 2.5px rgba(45, 212, 191, 0.25);
+  --fl-focus-ring-error: 0 0 0 2.5px rgba(248, 113, 113, 0.28);
+  --fl-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --fl-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.65);
 }
