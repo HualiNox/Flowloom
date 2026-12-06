@@ -27,6 +27,22 @@ data class WorkflowTriggerDto(
 )
 
 /**
+ * 从脚本文本 `defineWorkflow(...)` 中静态提取的工作流定义元数据。
+ */
+data class WorkflowDslMetadataDto(
+    val id: String? = null,
+    val name: String? = null,
+    val trigger: WorkflowTriggerDto? = null,
+    val overlapPolicy: OverlapPolicy? = null,
+    val maxConcurrentRuns: Int? = null,
+    val enabled: Boolean? = null,
+    val timeoutMs: Long? = null,
+    val maxInstructions: Long? = null,
+    val defaultBindings: Map<String, Any?> = emptyMap(),
+    val steps: List<String> = emptyList()
+)
+
+/**
  * 创建或更新工作流任务请求体。
  */
 data class SaveWorkflowRequest(
@@ -67,13 +83,15 @@ data class ValidateWorkflowScriptRequest(
 )
 
 /**
- * 校验脚本语法响应体。
+ * 校验脚本语法与 DSL 解析响应体。
  */
 data class ValidateWorkflowScriptResponse(
     val valid: Boolean,
     val errorMessage: String? = null,
     val line: Int? = null,
-    val column: Int? = null
+    val column: Int? = null,
+    val hasDsl: Boolean = false,
+    val dsl: WorkflowDslMetadataDto? = null
 )
 
 /**
@@ -99,7 +117,9 @@ data class WorkflowDefinitionResponse(
     val timeoutMs: Long?,
     val maxInstructions: Long?,
     val defaultBindings: Map<String, Any?>,
-    val updatedAt: String?
+    val updatedAt: String?,
+    val hasDsl: Boolean = false,
+    val steps: List<String> = emptyList()
 )
 
 /**

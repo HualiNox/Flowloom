@@ -690,8 +690,14 @@ class ExecutionEngine private constructor(
                 }
                 mergedBindings.putAll(extraBindings)
 
-                // 核心内置执行上下文与编排函数始终优先保留
+                val paramsMap = LinkedHashMap<String, Any?>()
+                paramsMap.putAll(definition.defaultBindings)
+                paramsMap.putAll(extraBindings)
+
+                // 核心内置执行上下文、DSL 运行时参数与编排函数始终优先保留
                 mergedBindings["execution"] = buildExecutionBinding(execContext)
+                mergedBindings[WorkflowDslRuntime.BINDING_DSL_MODE] = WorkflowDslRuntime.MODE_EXECUTE
+                mergedBindings[WorkflowDslRuntime.BINDING_PARAMS] = paramsMap
                 mergedFunctions["emitEvent"] = buildEmitEventFunction(execContext)
                 mergedFunctions["triggerTask"] = buildTriggerTaskFunction(execContext)
 
@@ -700,7 +706,8 @@ class ExecutionEngine private constructor(
                     bindings = mergedBindings,
                     hostFunctions = mergedFunctions,
                     limits = definition.limits,
-                    sourceName = "${definition.id}.js"
+                    sourceName = "${definition.id}.js",
+                    preludes = listOf(WorkflowDslRuntime.DSL_PRELUDE)
                 )
 
                 if (handle.cancelled.get()) {

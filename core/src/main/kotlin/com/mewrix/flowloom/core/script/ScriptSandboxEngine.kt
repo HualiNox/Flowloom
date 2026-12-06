@@ -65,13 +65,15 @@ class ScriptSandboxEngine(
      * @param hostFunctions 注入到脚本全局作用域的受控宿主函数
      * @param limits 可选的单次执行收紧配额（不能高于全局配置上限）
      * @param sourceName 用于错误栈定位的脚本名称
+     * @param preludes 在用户脚本之前注入同作用域执行的受控内置前导脚本
      */
     fun execute(
         source: String,
         bindings: Map<String, Any?> = emptyMap(),
         hostFunctions: Map<String, HostFunction> = emptyMap(),
         limits: ScriptLimits? = null,
-        sourceName: String = DEFAULT_SOURCE_NAME
+        sourceName: String = DEFAULT_SOURCE_NAME,
+        preludes: List<ScriptPrelude> = emptyList()
     ): ScriptExecutionResult {
         val sizeBytes = source.toByteArray(StandardCharsets.UTF_8).size
         if (sizeBytes > properties.maxScriptBytes) {
@@ -90,6 +92,9 @@ class ScriptSandboxEngine(
         } ?: properties.executionTimeout
 
         val compiled = getOrCompile(source, sourceName)
+        val compiledPreludes = preludes.map { prelude ->
+            getOrCompile(prelude.source, prelude.sourceName)
+        }
         val console = SandboxConsole(properties.maxLogEntries, properties.maxLogLineChars)
         val startNanos = System.nanoTime()
 
@@ -123,6 +128,10 @@ class ScriptSandboxEngine(
                 }
                 val jsFn = JsValueCodec.wrapHostFunction(name, fn, properties.allowedJavaClasses)
                 ScriptableObject.putProperty(scope, name, jsFn)
+            }
+
+            for (preludeScript in compiledPreludes) {
+                preludeScript.exec(cx, scope, scope)
             }
 
             val rawResult = compiled.exec(cx, scope, scope)

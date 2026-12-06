@@ -11,6 +11,17 @@ fun interface HostFunction {
 }
 
 /**
+ * 在用户脚本之前注入到同一隔离作用域执行的内置 ES6 运行时前导脚本。
+ *
+ * @property source 前导 ES6 脚本源码
+ * @property sourceName 预编译缓存与错误定位名称
+ */
+data class ScriptPrelude(
+    val source: String,
+    val sourceName: String
+)
+
+/**
  * 单次脚本执行可附加的资源收紧限制（不允许超过全局安全上限）。
  *
  * @property maxInstructions 单次指令预算上限

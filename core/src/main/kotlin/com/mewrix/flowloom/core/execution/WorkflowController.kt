@@ -18,7 +18,6 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
 import com.mewrix.flowloom.core.script.ScriptLimits
-import com.mewrix.flowloom.core.script.ScriptSandboxEngine
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -46,7 +45,7 @@ import java.util.concurrent.TimeUnit
 @RequestMapping("/api/v1/workflows")
 class WorkflowController(
     private val executionEngine: ExecutionEngine,
-    private val scriptSandboxEngine: ScriptSandboxEngine,
+    private val workflowDslRuntime: WorkflowDslRuntime,
     private val apiResponseFactory: ApiResponseFactory
 ) {
 
@@ -71,9 +70,11 @@ class WorkflowController(
     fun createWorkflow(
         @RequestBody request: SaveWorkflowRequest
     ): ResponseEntity<ApiResponse<WorkflowSummaryResponse>> {
-        val id = request.id?.trim()?.takeIf { it.isNotEmpty() }
+        val initialId = request.id?.trim()?.takeIf { it.isNotEmpty() }
             ?: "wf-${UUID.randomUUID().toString().substring(0, 8)}"
-        val definition = toTaskDefinition(id, request)
+        val inspection = inspectOrThrow(request.script, "$initialId.js")
+        val resolvedId = inspection.dsl?.id?.trim()?.takeIf { it.isNotEmpty() } ?: initialId
+        val definition = toTaskDefinition(resolvedId, request, inspection)
         val registered = executionEngine.register(definition)
         return okNoStore(toSummaryResponse(registered))
     }
@@ -83,7 +84,9 @@ class WorkflowController(
         @PathVariable workflowId: String,
         @RequestBody request: SaveWorkflowRequest
     ): ResponseEntity<ApiResponse<WorkflowSummaryResponse>> {
-        val definition = toTaskDefinition(workflowId.trim(), request)
+        val resolvedId = workflowId.trim()
+        val inspection = inspectOrThrow(request.script, "$resolvedId.js")
+        val definition = toTaskDefinition(resolvedId, request, inspection)
         val updated = executionEngine.upsert(definition)
         return okNoStore(toSummaryResponse(updated))
     }
@@ -162,13 +165,15 @@ class WorkflowController(
         @RequestBody request: ValidateWorkflowScriptRequest
     ): ResponseEntity<ApiResponse<ValidateWorkflowScriptResponse>> {
         val sourceName = request.sourceName?.trim()?.takeIf { it.isNotEmpty() } ?: "workflow.js"
-        val result = scriptSandboxEngine.validate(request.script, sourceName)
+        val inspection = workflowDslRuntime.inspect(request.script, sourceName)
         return okNoStore(
             ValidateWorkflowScriptResponse(
-                valid = result.valid,
-                errorMessage = result.errorMessage,
-                line = result.line,
-                column = result.column
+                valid = inspection.valid,
+                errorMessage = inspection.errorMessage,
+                line = inspection.line,
+                column = inspection.column,
+                hasDsl = inspection.hasDsl,
+                dsl = inspection.dsl
             )
         )
     }
@@ -208,18 +213,42 @@ class WorkflowController(
             .cacheControl(CacheControl.noStore())
             .body(apiResponseFactory.success(data))
 
-    private fun toTaskDefinition(id: String, request: SaveWorkflowRequest): TaskDefinition {
-        if (request.name.isBlank()) {
+    private fun inspectOrThrow(script: String, sourceName: String): WorkflowDslInspectionResult {
+        val inspection = workflowDslRuntime.inspect(script, sourceName)
+        if (!inspection.valid) {
+            val location = if (inspection.line != null && inspection.column != null) {
+                " (line ${inspection.line}, col ${inspection.column})"
+            } else {
+                ""
+            }
+            throw ExecutionException(
+                ExecutionErrorCode.INVALID_SCRIPT,
+                "Invalid workflow script$location: ${inspection.errorMessage ?: "Validation failed"}"
+            )
+        }
+        return inspection
+    }
+
+    private fun toTaskDefinition(
+        id: String,
+        request: SaveWorkflowRequest,
+        inspection: WorkflowDslInspectionResult
+    ): TaskDefinition {
+        val dsl = inspection.dsl
+        val effectiveName = dsl?.name?.trim()?.takeIf { it.isNotEmpty() } ?: request.name.trim()
+        if (effectiveName.isBlank()) {
             throw ExecutionException(ExecutionErrorCode.INVALID_TRIGGER, "Workflow name must not be blank")
         }
-        val trigger = when (request.trigger.type) {
+
+        val effectiveTriggerDto = dsl?.trigger ?: request.trigger
+        val trigger = when (effectiveTriggerDto.type) {
             WorkflowTriggerType.MANUAL -> TaskTrigger.Manual
             WorkflowTriggerType.INTERVAL -> {
-                val everyMs = request.trigger.everyMs ?: throw ExecutionException(
+                val everyMs = effectiveTriggerDto.everyMs ?: throw ExecutionException(
                     ExecutionErrorCode.INVALID_TRIGGER,
                     "everyMs is required for INTERVAL trigger"
                 )
-                val initialDelayMs = request.trigger.initialDelayMs ?: 0L
+                val initialDelayMs = effectiveTriggerDto.initialDelayMs ?: 0L
                 TaskTrigger.Interval(
                     every = Duration.ofMillis(everyMs),
                     initialDelay = Duration.ofMillis(initialDelayMs)
@@ -227,29 +256,37 @@ class WorkflowController(
             }
 
             WorkflowTriggerType.CRON -> {
-                val expr = request.trigger.cronExpression?.trim().orEmpty()
+                val expr = effectiveTriggerDto.cronExpression?.trim().orEmpty()
                 if (expr.isEmpty()) {
                     throw ExecutionException(
                         ExecutionErrorCode.INVALID_TRIGGER,
                         "cronExpression is required for CRON trigger"
                     )
                 }
-                val zoneId = request.trigger.zoneId?.trim()?.takeIf { it.isNotEmpty() }
+                val zoneId = effectiveTriggerDto.zoneId?.trim()?.takeIf { it.isNotEmpty() }
                     ?: ZoneId.systemDefault().id
                 TaskTrigger.Cron(expression = expr, zoneId = zoneId)
             }
 
             WorkflowTriggerType.EVENT -> {
-                val eventType = request.trigger.eventType?.trim().orEmpty()
+                val eventType = effectiveTriggerDto.eventType?.trim().orEmpty()
                 TaskTrigger.Event(eventType = eventType)
             }
         }
 
-        val limits = if (request.timeoutMs != null || request.maxInstructions != null) {
+        val effectiveOverlap = dsl?.overlapPolicy ?: request.overlapPolicy
+        val effectiveMaxConcurrent = dsl?.maxConcurrentRuns ?: request.maxConcurrentRuns
+        val effectiveEnabled = dsl?.enabled ?: request.enabled
+        val effectiveTimeoutMs = dsl?.timeoutMs ?: request.timeoutMs
+        val effectiveMaxInstructions = dsl?.maxInstructions ?: request.maxInstructions
+        val effectiveBindings = dsl?.defaultBindings?.takeIf { it.isNotEmpty() }
+            ?: request.defaultBindings
+
+        val limits = if (effectiveTimeoutMs != null || effectiveMaxInstructions != null) {
             try {
                 ScriptLimits(
-                    maxInstructions = request.maxInstructions,
-                    timeout = request.timeoutMs?.let { Duration.ofMillis(it) }
+                    maxInstructions = effectiveMaxInstructions,
+                    timeout = effectiveTimeoutMs?.let { Duration.ofMillis(it) }
                 )
             } catch (ex: IllegalArgumentException) {
                 throw ExecutionException(
@@ -265,17 +302,21 @@ class WorkflowController(
         val metadata = LinkedHashMap<String, String>()
         metadata["sourceCode"] = request.sourceCode ?: request.script
         metadata["updatedAt"] = Instant.now().toString()
+        metadata["hasDsl"] = inspection.hasDsl.toString()
+        if (dsl != null && dsl.steps.isNotEmpty()) {
+            metadata["dslSteps"] = dsl.steps.joinToString(STEP_DELIMITER)
+        }
 
         return TaskDefinition(
             id = id,
-            name = request.name.trim(),
+            name = effectiveName,
             script = request.script,
             trigger = trigger,
-            overlapPolicy = request.overlapPolicy,
-            maxConcurrentRuns = request.maxConcurrentRuns,
-            enabled = request.enabled,
+            overlapPolicy = effectiveOverlap,
+            maxConcurrentRuns = effectiveMaxConcurrent,
+            enabled = effectiveEnabled,
             limits = limits,
-            defaultBindings = request.defaultBindings,
+            defaultBindings = effectiveBindings,
             metadata = metadata
         )
     }
@@ -321,6 +362,11 @@ class WorkflowController(
                 eventType = t.eventType
             )
         }
+        val hasDsl = definition.metadata["hasDsl"]?.toBoolean() ?: false
+        val steps = definition.metadata["dslSteps"]
+            ?.split(STEP_DELIMITER)
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
         return WorkflowDefinitionResponse(
             id = definition.id,
             name = definition.name,
@@ -333,7 +379,13 @@ class WorkflowController(
             timeoutMs = definition.limits?.timeout?.toMillis(),
             maxInstructions = definition.limits?.maxInstructions,
             defaultBindings = definition.defaultBindings,
-            updatedAt = definition.metadata["updatedAt"]
+            updatedAt = definition.metadata["updatedAt"],
+            hasDsl = hasDsl,
+            steps = steps
         )
+    }
+
+    companion object {
+        private const val STEP_DELIMITER = "\u001F"
     }
 }
