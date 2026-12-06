@@ -59,6 +59,28 @@ data class WorkflowRuntimeDtsResponse(
 )
 
 /**
+ * 工作流密钥元数据（不包含明文值）。
+ */
+data class WorkflowSecretItemDto(
+    val name: String,
+    val updatedAt: String? = null
+)
+
+/**
+ * 工作流密钥列表响应体。
+ */
+data class WorkflowSecretListResponse(
+    val items: List<WorkflowSecretItemDto>
+)
+
+/**
+ * 新增或更新工作流密钥请求体。
+ */
+data class PutWorkflowSecretRequest(
+    val value: String
+)
+
+/**
  * 创建或更新工作流任务请求体。
  */
 data class SaveWorkflowRequest(

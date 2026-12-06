@@ -14,5 +14,8 @@ enum class SecretChannelSpec(
     val keyPath: String
 ) {
     /** 持久化数据库配置（连接密码等凭据）的加密通道 */
-    DATABASE("database", "secrets/channels/database.key");
+    DATABASE("database", "secrets/channels/database.key"),
+
+    /** 持久化工作流脚本密钥库（API Token、Webhook 密钥等）的加密通道 */
+    WORKFLOW_SECRETS("workflow-secrets", "secrets/channels/workflow-secrets.key");
 }

@@ -14,7 +14,11 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowEventPublishResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowLaunchResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
+import com.mewrix.flowloom.core.execution.dto.PutWorkflowSecretRequest
 import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
+import com.mewrix.flowloom.core.execution.dto.WorkflowSecretItemDto
+import com.mewrix.flowloom.core.execution.dto.WorkflowSecretListResponse
+import com.mewrix.flowloom.core.execution.host.WorkflowSecretService
 import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
@@ -48,6 +52,7 @@ class WorkflowController(
     private val executionEngine: ExecutionEngine,
     private val workflowDslRuntime: WorkflowDslRuntime,
     private val workflowDtsProvider: WorkflowDtsProvider,
+    private val workflowSecretService: WorkflowSecretService,
     private val apiResponseFactory: ApiResponseFactory
 ) {
 
@@ -55,6 +60,28 @@ class WorkflowController(
     @GetMapping("/runtime/dts")
     fun getRuntimeDts(): ResponseEntity<ApiResponse<WorkflowRuntimeDtsResponse>> =
         okNoStore(workflowDtsProvider.buildRuntimeDts())
+
+    /** 列出已配置的工作流密钥元数据（仅名称与更新时间，绝不返回明文值） */
+    @GetMapping("/secrets")
+    fun listSecrets(): ResponseEntity<ApiResponse<WorkflowSecretListResponse>> =
+        okNoStore(WorkflowSecretListResponse(workflowSecretService.listSecrets()))
+
+    /** 新增或覆盖指定名称的工作流密钥 */
+    @PutMapping("/secrets/{name}")
+    fun putSecret(
+        @PathVariable name: String,
+        @RequestBody request: PutWorkflowSecretRequest
+    ): ResponseEntity<ApiResponse<WorkflowSecretItemDto>> =
+        okNoStore(workflowSecretService.putSecret(name, request.value))
+
+    /** 删除指定名称的工作流密钥 */
+    @DeleteMapping("/secrets/{name}")
+    fun deleteSecret(
+        @PathVariable name: String
+    ): ResponseEntity<ApiResponse<Unit>> {
+        workflowSecretService.deleteSecret(name)
+        return okNoStore(Unit)
+    }
 
     @GetMapping
     fun listWorkflows(): ResponseEntity<ApiResponse<WorkflowListResponse>> {
@@ -198,7 +225,8 @@ class WorkflowController(
     fun handleExecutionException(ex: ExecutionException): ResponseEntity<ApiResponse<Unit>> {
         val status = when (ex.errorCode) {
             ExecutionErrorCode.TASK_NOT_FOUND,
-            ExecutionErrorCode.RUN_NOT_FOUND -> HttpStatus.NOT_FOUND
+            ExecutionErrorCode.RUN_NOT_FOUND,
+            ExecutionErrorCode.SECRET_NOT_FOUND -> HttpStatus.NOT_FOUND
 
             ExecutionErrorCode.TASK_ALREADY_EXISTS,
             ExecutionErrorCode.TASK_ALREADY_RUNNING -> HttpStatus.CONFLICT
@@ -208,7 +236,8 @@ class WorkflowController(
             ExecutionErrorCode.TASK_DISABLED,
             ExecutionErrorCode.EVENT_CHAIN_DEPTH_EXCEEDED,
             ExecutionErrorCode.INVALID_TRIGGER,
-            ExecutionErrorCode.INVALID_SCRIPT -> HttpStatus.BAD_REQUEST
+            ExecutionErrorCode.INVALID_SCRIPT,
+            ExecutionErrorCode.INVALID_SECRET -> HttpStatus.BAD_REQUEST
         }
         return ResponseEntity.status(status)
             .cacheControl(CacheControl.noStore())

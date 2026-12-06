@@ -16,7 +16,9 @@ enum class ExecutionErrorCode(
     EVENT_CHAIN_DEPTH_EXCEEDED("execution.event-chain-depth-exceeded"),
     RUN_NOT_FOUND("execution.run-not-found"),
     INVALID_TRIGGER("execution.invalid-trigger"),
-    INVALID_SCRIPT("execution.invalid-script");
+    INVALID_SCRIPT("execution.invalid-script"),
+    INVALID_SECRET("execution.invalid-secret"),
+    SECRET_NOT_FOUND("execution.secret-not-found");
 
     override fun getCode(): String = name
 
