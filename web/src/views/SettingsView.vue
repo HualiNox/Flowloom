@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
  * 控制台系统设置路由视图。
- * 提供管理员头像上传/移除，以及管理员账号重置（用户名与密码变更，成功后清除本地会话并引导重新登录）。
+ * 提供系统基本信息（实例 ID、访问地址、运行阶段）、管理员头像上传/移除，
+ * 以及管理员账号重置（用户名与密码变更，成功后清除本地会话并引导重新登录）。
  */
 
-import {RefreshCw} from '@lucide/vue';
+import {Check, Copy, RefreshCw} from '@lucide/vue';
 import {onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
@@ -30,6 +31,7 @@ import {ROUTE_NAMES} from '@/router/routes';
 const {t} = useI18n();
 const router = useRouter();
 const {
+  bootstrapStatus,
   adminUsername,
   hasAdminAvatar,
   adminAvatarUrl,
@@ -43,6 +45,7 @@ const {topbarActionsTarget, loggingOut} = useConsoleShell();
 const loadingAccount = ref<boolean>(false);
 const currentUsername = ref<string>(adminUsername.value ?? '');
 const loadError = ref<string | null>(null);
+const copiedInstanceId = ref<boolean>(false);
 
 const uploadingAvatar = ref<boolean>(false);
 const deletingAvatar = ref<boolean>(false);
@@ -52,6 +55,7 @@ const submitting = ref<boolean>(false);
 const submitError = ref<string | null>(null);
 
 let fetchAbortController: AbortController | null = null;
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
 function abortFetch(): void {
   if (fetchAbortController) {
@@ -70,6 +74,26 @@ function clearAvatarError(): void {
 
 function handleAvatarValidationError(message: string): void {
   avatarError.value = message;
+}
+
+async function copyInstanceId(): Promise<void> {
+  const instanceId = bootstrapStatus.value?.instanceId;
+  if (!instanceId) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(instanceId);
+    copiedInstanceId.value = true;
+    if (copyResetTimer !== null) {
+      clearTimeout(copyResetTimer);
+    }
+    copyResetTimer = setTimeout(() => {
+      copiedInstanceId.value = false;
+      copyResetTimer = null;
+    }, 1500);
+  } catch {
+    // 忽略剪贴板权限拒绝
+  }
 }
 
 function resolveAvatarError(
@@ -154,8 +178,8 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 加载当前管理员用户名与头像状态用于表单预填并同步侧边栏账号展示。 */
-async function loadAccount(): Promise<void> {
+/** 加载当前管理员账号信息并同步系统实例状态。 */
+async function loadAccount(includeStatus = false): Promise<void> {
   if (loadingAccount.value) {
     return;
   }
@@ -167,7 +191,12 @@ async function loadAccount(): Promise<void> {
   loadError.value = null;
 
   try {
-    const account = await getAdminAccount(controller.signal);
+    const [account] = await Promise.all([
+      getAdminAccount(controller.signal),
+      includeStatus || !bootstrapStatus.value
+        ? refreshStatus().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
     if (controller.signal.aborted) {
       return;
     }
@@ -271,11 +300,15 @@ async function handleResetSubmit(
 }
 
 onMounted(() => {
-  void loadAccount();
+  void loadAccount(false);
 });
 
 onUnmounted(() => {
   abortFetch();
+  if (copyResetTimer !== null) {
+    clearTimeout(copyResetTimer);
+    copyResetTimer = null;
+  }
 });
 </script>
 
@@ -289,7 +322,7 @@ onUnmounted(() => {
         :disabled="
           submitting || uploadingAvatar || deletingAvatar || loggingOut
         "
-        @click="loadAccount"
+        @click="loadAccount(true)"
       >
         <RefreshCw v-if="!loadingAccount" :size="14" aria-hidden="true" />
         <span>{{ t('settings.refreshAction') }}</span>
@@ -307,6 +340,77 @@ onUnmounted(() => {
         {{ loadError }}
       </FlAlert>
     </Transition>
+
+    <!-- 系统基本信息卡片 -->
+    <FlCard v-if="bootstrapStatus" padding="lg" :elevated="false">
+      <template #header>
+        <div class="settings-card__heading">
+          <h2 class="settings-card__title">
+            {{ t('settings.systemInfo.title') }}
+          </h2>
+          <p class="settings-card__subtitle">
+            {{ t('settings.systemInfo.subtitle') }}
+          </p>
+        </div>
+      </template>
+
+      <dl class="sys-info-list">
+        <div class="sys-info-row">
+          <dt class="sys-info-row__label">
+            {{ t('session.instanceIdLabel') }}
+          </dt>
+          <dd class="sys-info-row__value">
+            <code class="sys-info-row__code">
+              {{ bootstrapStatus.instanceId }}
+            </code>
+            <button
+              type="button"
+              class="sys-info-copy-btn"
+              :title="t('settings.systemInfo.copyId')"
+              @click="copyInstanceId"
+            >
+              <Check v-if="copiedInstanceId" :size="12" aria-hidden="true" />
+              <Copy v-else :size="12" aria-hidden="true" />
+              <span>
+                {{
+                  copiedInstanceId
+                    ? t('settings.systemInfo.copied')
+                    : t('workflows.steps.copy')
+                }}
+              </span>
+            </button>
+          </dd>
+        </div>
+
+        <div class="sys-info-row">
+          <dt class="sys-info-row__label">
+            {{ t('session.instanceUrlLabel') }}
+          </dt>
+          <dd class="sys-info-row__value">
+            <code v-if="bootstrapStatus.instanceUrl" class="sys-info-row__code">
+              {{ bootstrapStatus.instanceUrl }}
+            </code>
+            <span v-else class="sys-info-row__muted">
+              {{ t('settings.systemInfo.notConfigured') }}
+            </span>
+          </dd>
+        </div>
+
+        <div class="sys-info-row">
+          <dt class="sys-info-row__label">
+            {{ t('session.phaseLabel') }}
+          </dt>
+          <dd class="sys-info-row__value">
+            <span class="sys-info-phase">
+              <span class="sys-info-phase__dot" aria-hidden="true" />
+              <code class="sys-info-row__code">
+                {{ bootstrapStatus.phase }}
+              </code>
+            </span>
+          </dd>
+        </div>
+      </dl>
+    </FlCard>
 
     <AdminAvatarCard
       :avatar-url="adminAvatarUrl"
@@ -348,41 +452,140 @@ onUnmounted(() => {
 .settings-view {
   display: flex;
   flex-direction: column;
-  gap: var(--fl-space-6);
+  gap: var(--fl-space-4);
 }
 
 .settings-view__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--fl-space-4);
+  gap: var(--fl-space-3);
   flex-wrap: wrap;
 }
 
 .settings-view__title {
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
 }
 
 .settings-card__heading {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .settings-card__title {
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   color: var(--fl-fg-primary);
 }
 
 .settings-card__subtitle {
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--fl-fg-secondary);
   max-width: 600px;
+}
+
+/* 系统基本信息键值列表 */
+.sys-info-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--fl-border-subtle);
+  border-radius: var(--fl-radius-md);
+  overflow: hidden;
+}
+
+.sys-info-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--fl-border-subtle);
+}
+
+.sys-info-row:last-child {
+  border-bottom: none;
+}
+
+.sys-info-row__label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fl-fg-muted);
+}
+
+.sys-info-row__value {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sys-info-row__code {
+  font-family: var(--fl-font-mono);
+  font-size: 12.5px;
+  color: var(--fl-fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sys-info-row__muted {
+  font-size: 12.5px;
+  color: var(--fl-fg-muted);
+}
+
+.sys-info-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sys-info-phase__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--fl-radius-full);
+  background-color: var(--fl-status-ok);
+  flex-shrink: 0;
+}
+
+.sys-info-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background-color: var(--fl-bg-subtle);
+  color: var(--fl-fg-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    color var(--fl-transition-fast),
+    border-color var(--fl-transition-fast),
+    background-color var(--fl-transition-fast);
+}
+
+.sys-info-copy-btn:hover {
+  color: var(--fl-fg-primary);
+  border-color: var(--fl-border-strong);
+  background-color: var(--fl-bg-surface);
+}
+
+@media (max-width: 640px) {
+  .sys-info-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
 }
 </style>
