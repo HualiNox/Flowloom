@@ -85,6 +85,7 @@ export interface WorkflowDslMetadataDto {
   id?: string | null;
   name?: string | null;
   agentId?: string | null;
+  agentTags?: string[];
   trigger?: WorkflowTriggerDto | null;
   overlapPolicy?: OverlapPolicy | null;
   maxConcurrentRuns?: number | null;
@@ -111,6 +112,7 @@ export interface WorkflowDefinition {
   script: string;
   sourceCode: string;
   agentId?: string | null;
+  agentTags?: string[];
   trigger: WorkflowTriggerDto;
   overlapPolicy: OverlapPolicy;
   maxConcurrentRuns: number | null;
@@ -130,6 +132,7 @@ export interface ExecutionRun {
   message?: string | null;
   agentId?: string | null;
   agentHostname?: string | null;
+  agentTags?: string[];
   triggerSource: TriggerSource;
   status: ExecutionStatus;
   startedAt: string;
@@ -189,6 +192,7 @@ export interface SaveWorkflowRequest {
   script: string;
   sourceCode?: string;
   agentId?: string | null;
+  agentTags?: string[];
   trigger: WorkflowTriggerDto;
   overlapPolicy?: OverlapPolicy;
   maxConcurrentRuns?: number | null;
@@ -201,6 +205,7 @@ export interface SaveWorkflowRequest {
 export interface RunWorkflowRequest {
   bindings?: Record<string, unknown>;
   agentId?: string | null;
+  agentTags?: string[];
   message?: string | null;
   async?: boolean;
 }

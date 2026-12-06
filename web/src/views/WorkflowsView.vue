@@ -18,6 +18,7 @@ import {
   Search,
   Server,
   Square,
+  Tag,
   Workflow,
   X,
   XCircle,
@@ -194,6 +195,7 @@ const AGENT_ERROR_KEYS = new Set<string>([
   WORKFLOW_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED,
   WORKFLOW_ERROR_CODE.AGENT_NOT_FOUND,
   WORKFLOW_ERROR_CODE.AGENT_OFFLINE,
+  WORKFLOW_ERROR_CODE.NO_MATCHING_AGENT,
   WORKFLOW_ERROR_CODE.AGENT_EXECUTION_DISPATCH_FAILED,
   WORKFLOW_ERROR_CODE.AGENT_DISCONNECTED,
 ]);
@@ -262,11 +264,21 @@ function getStepCount(item: WorkflowSummary): number {
   return outline.steps.length;
 }
 
+function isTagRoutedPipeline(item: WorkflowSummary): boolean {
+  return (
+    !item.definition.agentId?.trim() &&
+    (item.definition.agentTags?.length ?? 0) > 0
+  );
+}
+
 function resolvePipelineAgentLabel(item: WorkflowSummary): string {
   const explicitId = item.definition.agentId?.trim();
   if (explicitId) {
     const matched = cachedAgents.value.find((a) => a.id === explicitId);
     return matched?.hostname || explicitId.slice(0, 10);
+  }
+  if (item.definition.agentTags && item.definition.agentTags.length > 0) {
+    return item.definition.agentTags.join(', ');
   }
   if (defaultAgent.value) {
     return `${defaultAgent.value.hostname || defaultAgent.value.id.slice(0, 10)}`;
@@ -345,6 +357,7 @@ async function handleSubmitNewBuild(payload: NewBuildPayload): Promise<void> {
       async: true,
       message: payload.message,
       agentId: payload.agentId,
+      agentTags: payload.agentTags,
       bindings: payload.bindings,
     });
     newBuildTarget.value = null;
@@ -679,8 +692,12 @@ onUnmounted(() => {
               </span>
             </span>
 
-            <span class="bk-sub-chip">
-              <Server :size="11" aria-hidden="true" />
+            <span
+              class="bk-sub-chip"
+              :class="{'bk-sub-chip--queue': isTagRoutedPipeline(item)}"
+            >
+              <Tag v-if="isTagRoutedPipeline(item)" :size="11" aria-hidden="true" />
+              <Server v-else :size="11" aria-hidden="true" />
               <span class="bk-mono">{{ resolvePipelineAgentLabel(item) }}</span>
             </span>
 
@@ -797,6 +814,7 @@ onUnmounted(() => {
       :open="newBuildTarget !== null"
       :workflow-name="newBuildTarget?.definition.name ?? ''"
       :default-agent-id="newBuildTarget?.definition.agentId ?? null"
+      :default-agent-tags="newBuildTarget?.definition.agentTags ?? []"
       :agents="cachedAgents"
       :submitting="submittingBuild"
       :error-message="modalError"
@@ -1385,5 +1403,9 @@ onUnmounted(() => {
   .bk-pipeline-card__right {
     justify-content: space-between;
   }
+}
+
+.bk-sub-chip--queue {
+  color: var(--fl-accent);
 }
 </style>

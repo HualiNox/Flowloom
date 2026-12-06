@@ -15,6 +15,7 @@ import {
   Server,
   Slash,
   Square,
+  Tag,
   XCircle,
 } from '@lucide/vue';
 import {computed, ref} from 'vue';
@@ -339,6 +340,15 @@ function isRunActive(run: ExecutionRun): boolean {
         </div>
 
         <div class="bk-build-row__meta">
+          <span
+            v-if="run.agentTags && run.agentTags.length > 0"
+            class="bk-meta-chip bk-meta-chip--queue"
+            :title="run.agentTags.join(', ')"
+          >
+            <Tag :size="11" aria-hidden="true" />
+            <span class="bk-mono">{{ run.agentTags.join(', ') }}</span>
+          </span>
+
           <span class="bk-meta-chip" :title="run.agentId || undefined">
             <Server :size="12" aria-hidden="true" />
             <span class="bk-mono">{{ resolveAgent(run) }}</span>
@@ -750,5 +760,9 @@ function isRunActive(run: ExecutionRun): boolean {
     padding-left: 23px;
     flex-wrap: wrap;
   }
+}
+
+.bk-meta-chip--queue {
+  color: var(--fl-accent);
 }
 </style>

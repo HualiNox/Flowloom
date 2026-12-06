@@ -20,6 +20,7 @@ import {
   Server,
   ShieldAlert,
   SlidersHorizontal,
+  Tag,
   Trash2,
   X,
 } from '@lucide/vue';
@@ -57,6 +58,7 @@ import FlButton from '@/components/base/FlButton.vue';
 import FlCheckbox from '@/components/base/FlCheckbox.vue';
 import FlInput from '@/components/base/FlInput.vue';
 import FlSelect, {type FlSelectOption} from '@/components/base/FlSelect.vue';
+import AgentTagSelector from '@/components/workflow/AgentTagSelector.vue';
 import BuildDetailPanel from '@/components/workflow/BuildDetailPanel.vue';
 import BuildsListPanel from '@/components/workflow/BuildsListPanel.vue';
 import NewBuildModal, {
@@ -107,7 +109,9 @@ const activeTab = ref<WorkspaceTabKey>('builds');
 
 const formId = ref<string>('');
 const formName = ref<string>('');
+const formRoutingMode = ref<'device' | 'tags'>('device');
 const formAgentId = ref<string>('');
+const formAgentTags = ref<string[]>([]);
 const formTriggerType = ref<WorkflowTriggerType>('MANUAL');
 const formEveryMs = ref<string>('2000');
 const formCronExpression = ref<string>('0 */5 * * * *');
@@ -181,7 +185,14 @@ const agentOptions = computed<FlSelectOption[]>(() => {
   return options;
 });
 
+const isTagRouted = computed<boolean>(
+  () => formRoutingMode.value === 'tags' && formAgentTags.value.length > 0,
+);
+
 const resolvedAgentChip = computed<string>(() => {
+  if (formRoutingMode.value === 'tags' && formAgentTags.value.length > 0) {
+    return formAgentTags.value.join(', ');
+  }
   const trimmed = formAgentId.value.trim();
   if (trimmed) {
     const matched = cachedAgents.value.find((a) => a.id === trimmed);
@@ -266,6 +277,7 @@ const AGENT_ERROR_KEYS = new Set<string>([
   WORKFLOW_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED,
   WORKFLOW_ERROR_CODE.AGENT_NOT_FOUND,
   WORKFLOW_ERROR_CODE.AGENT_OFFLINE,
+  WORKFLOW_ERROR_CODE.NO_MATCHING_AGENT,
   WORKFLOW_ERROR_CODE.AGENT_EXECUTION_DISPATCH_FAILED,
   WORKFLOW_ERROR_CODE.AGENT_DISCONNECTED,
 ]);
@@ -318,7 +330,13 @@ function applyDslMetadataToForm(dsl: WorkflowDslMetadataDto): void {
     formName.value = dsl.name;
   }
   if (dsl.agentId !== undefined && dsl.agentId !== null) {
+    formRoutingMode.value = 'device';
     formAgentId.value = dsl.agentId;
+    formAgentTags.value = [];
+  } else if (dsl.agentTags && dsl.agentTags.length > 0) {
+    formRoutingMode.value = 'tags';
+    formAgentId.value = '';
+    formAgentTags.value = [...dsl.agentTags];
   }
   if (dsl.trigger) {
     applyTriggerToForm(dsl.trigger);
@@ -341,7 +359,17 @@ function applySummaryToForm(item: WorkflowSummary): void {
   isNewDraft.value = false;
   formId.value = item.definition.id;
   formName.value = item.definition.name;
-  formAgentId.value = item.definition.agentId ?? '';
+  const defAgentId = item.definition.agentId?.trim() ?? '';
+  const defAgentTags = item.definition.agentTags ?? [];
+  if (!defAgentId && defAgentTags.length > 0) {
+    formRoutingMode.value = 'tags';
+    formAgentId.value = '';
+    formAgentTags.value = [...defAgentTags];
+  } else {
+    formRoutingMode.value = 'device';
+    formAgentId.value = defAgentId;
+    formAgentTags.value = [];
+  }
   applyTriggerToForm(item.definition.trigger);
   formOverlapPolicy.value = item.definition.overlapPolicy;
   formTimeoutMs.value =
@@ -360,7 +388,9 @@ function applyTemplate(key: WorkflowTemplateKey): void {
   const preset = WORKFLOW_TEMPLATES[key];
   formId.value = preset.id;
   formName.value = preset.name;
+  formRoutingMode.value = 'device';
   formAgentId.value = '';
+  formAgentTags.value = [];
   formTriggerType.value = preset.triggerType;
   formEveryMs.value = preset.everyMs ?? '2000';
   formCronExpression.value = preset.cronExpression ?? '0 */5 * * * *';
@@ -646,12 +676,15 @@ async function handleSave(): Promise<void> {
     const parsedTimeout = formTimeoutMs.value.trim()
       ? Number.parseInt(formTimeoutMs.value.trim(), 10)
       : null;
+    const useTagQueue =
+      formRoutingMode.value === 'tags' && formAgentTags.value.length > 0;
     const payload: SaveWorkflowRequest = {
       id: formId.value.trim() || undefined,
       name: formName.value.trim() || formId.value.trim() || 'Untitled Pipeline',
       script: js,
       sourceCode: formCode.value,
-      agentId: formAgentId.value.trim() || null,
+      agentId: useTagQueue ? null : formAgentId.value.trim() || null,
+      agentTags: useTagQueue ? [...formAgentTags.value] : [],
       trigger: buildTriggerDto(),
       overlapPolicy: formOverlapPolicy.value,
       enabled: formEnabled.value,
@@ -727,6 +760,7 @@ async function handleSubmitNewBuild(payload: NewBuildPayload): Promise<void> {
       async: true,
       message: payload.message,
       agentId: payload.agentId,
+      agentTags: payload.agentTags,
       bindings: payload.bindings,
     });
     newBuildOpen.value = false;
@@ -749,10 +783,13 @@ async function handleRebuild(sourceRun: ExecutionRun): Promise<void> {
   rebuildingRunId.value = sourceRun.runId;
   errorBanner.value = null;
   try {
+    const useSourceTags =
+      sourceRun.agentTags && sourceRun.agentTags.length > 0;
     const run = await runWorkflow(loadedWorkflowId.value, {
       async: true,
       message: sourceRun.message ?? undefined,
-      agentId: sourceRun.agentId ?? undefined,
+      agentId: useSourceTags ? undefined : (sourceRun.agentId ?? undefined),
+      agentTags: useSourceTags ? [...sourceRun.agentTags!] : undefined,
     });
     upsertRunInList(run);
     selectBuild(run.runId);
@@ -898,8 +935,12 @@ onUnmounted(() => {
         </div>
 
         <div class="bk-pipe-header__meta">
-          <span class="bk-header-chip">
-            <Server :size="12" aria-hidden="true" />
+          <span
+            class="bk-header-chip"
+            :class="{'bk-header-chip--queue': isTagRouted}"
+          >
+            <Tag v-if="isTagRouted" :size="12" aria-hidden="true" />
+            <Server v-else :size="12" aria-hidden="true" />
             <span class="bk-mono">{{ resolvedAgentChip }}</span>
           </span>
 
@@ -1186,10 +1227,48 @@ onUnmounted(() => {
             </div>
 
             <div class="bk-field bk-field--full">
-              <label class="bk-field__label">
-                {{ t('workflows.form.agentLabel') }}
-              </label>
-              <FlSelect v-model="formAgentId" :options="agentOptions" />
+              <div class="bk-field__header-row">
+                <label class="bk-field__label">
+                  {{ t('workflows.form.agentLabel') }}
+                </label>
+
+                <div class="bk-seg" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    :aria-selected="formRoutingMode === 'device'"
+                    class="bk-seg__btn"
+                    :class="{'bk-seg__btn--active': formRoutingMode === 'device'}"
+                    @click="formRoutingMode = 'device'"
+                  >
+                    <Server :size="11" aria-hidden="true" />
+                    <span>{{ t('workflows.buildkite.routing.modeDevice') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    :aria-selected="formRoutingMode === 'tags'"
+                    class="bk-seg__btn"
+                    :class="{'bk-seg__btn--active': formRoutingMode === 'tags'}"
+                    @click="formRoutingMode = 'tags'"
+                  >
+                    <Tag :size="11" aria-hidden="true" />
+                    <span>{{ t('workflows.buildkite.routing.modeTags') }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <FlSelect
+                v-if="formRoutingMode === 'device'"
+                v-model="formAgentId"
+                :options="agentOptions"
+              />
+
+              <AgentTagSelector
+                v-else
+                v-model="formAgentTags"
+                :agents="cachedAgents"
+              />
             </div>
           </div>
         </div>
@@ -1324,7 +1403,8 @@ onUnmounted(() => {
     <NewBuildModal
       :open="newBuildOpen"
       :workflow-name="formName || loadedWorkflowId || ''"
-      :default-agent-id="formAgentId || null"
+      :default-agent-id="formRoutingMode === 'device' ? formAgentId || null : null"
+      :default-agent-tags="formRoutingMode === 'tags' ? formAgentTags : []"
       :agents="cachedAgents"
       :submitting="submittingBuild"
       :error-message="newBuildError"
@@ -1819,5 +1899,51 @@ onUnmounted(() => {
   .bk-form-grid {
     grid-template-columns: 1fr;
   }
+}
+.bk-header-chip--queue {
+  border-color: var(--fl-accent);
+  color: var(--fl-accent);
+}
+
+.bk-field__header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bk-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background: var(--fl-bg-subtle);
+}
+
+.bk-seg__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: calc(var(--fl-radius-sm) - 2px);
+  background: transparent;
+  color: var(--fl-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.bk-seg__btn:hover {
+  color: var(--fl-fg-primary);
+}
+
+.bk-seg__btn--active {
+  background: var(--fl-bg-surface);
+  color: var(--fl-fg-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 </style>

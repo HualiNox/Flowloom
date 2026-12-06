@@ -23,6 +23,7 @@ import {
   Server,
   Slash,
   Square,
+  Tag,
   Terminal,
   XCircle,
 } from '@lucide/vue';
@@ -548,6 +549,19 @@ onUnmounted(() => {
           <Server :size="12" aria-hidden="true" />
           <span class="bk-build-meta__label">{{ t('workflows.runMeta.agent') }}:</span>
           <span class="bk-build-meta__val bk-mono">{{ agentLabel }}</span>
+        </span>
+
+        <span
+          v-if="run.agentTags && run.agentTags.length > 0"
+          class="bk-build-meta__item bk-build-meta__item--queue"
+        >
+          <Tag :size="12" aria-hidden="true" />
+          <span class="bk-build-meta__label">
+            {{ t('workflows.buildkite.routing.queueLabel') }}:
+          </span>
+          <span class="bk-build-meta__val bk-mono">
+            {{ run.agentTags.join(', ') }}
+          </span>
         </span>
 
         <span class="bk-build-meta__item">
@@ -1139,5 +1153,9 @@ onUnmounted(() => {
   to {
     transform: rotate(360deg);
   }
+}
+
+.bk-build-meta__item--queue {
+  color: var(--fl-accent);
 }
 </style>

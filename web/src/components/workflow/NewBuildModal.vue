@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
  * Buildkite 风格「新建运行（New Build）」模态弹窗：
- * 支持填写本次构建备注（message）、临时覆写执行设备（agentId）与自定义 JSON 运行参数（bindings），
- * 提交后以异步模式派发并由父视图直接切入实时 SSE 构建详情。
+ * 支持填写本次构建备注（message）、按「指定设备（agentId）」或「标签队列（agentTags）」路由执行、
+ * 以及自定义 JSON 运行参数（bindings）；提交后以异步模式派发并由父视图直接切入实时 SSE 构建详情。
  */
 
-import {ChevronDown, ChevronRight, Play, Server, X} from '@lucide/vue';
+import {ChevronDown, ChevronRight, Play, Server, Tag, X} from '@lucide/vue';
 import {computed, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import type {AgentItem} from '@/api/agent/types';
@@ -13,17 +13,22 @@ import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlInput from '@/components/base/FlInput.vue';
 import FlSelect, {type FlSelectOption} from '@/components/base/FlSelect.vue';
+import AgentTagSelector from '@/components/workflow/AgentTagSelector.vue';
 
 export interface NewBuildPayload {
   message?: string;
   agentId?: string;
+  agentTags?: string[];
   bindings?: Record<string, unknown>;
 }
+
+type RoutingMode = 'device' | 'tags';
 
 interface Props {
   open: boolean;
   workflowName: string;
   defaultAgentId?: string | null;
+  defaultAgentTags?: readonly string[];
   agents: readonly AgentItem[];
   submitting?: boolean;
   errorMessage?: string | null;
@@ -31,6 +36,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   defaultAgentId: null,
+  defaultAgentTags: () => [],
   submitting: false,
   errorMessage: null,
 });
@@ -43,7 +49,10 @@ const emit = defineEmits<{
 const {t} = useI18n();
 
 const message = ref<string>('');
+const routingMode = ref<RoutingMode>('device');
 const selectedAgentId = ref<string>('');
+const selectedAgentTags = ref<string[]>([]);
+const routingError = ref<string | null>(null);
 const showParams = ref<boolean>(false);
 const paramsJson = ref<string>('{}');
 const jsonError = ref<string | null>(null);
@@ -53,7 +62,24 @@ watch(
   (isOpen) => {
     if (isOpen) {
       message.value = '';
-      selectedAgentId.value = props.defaultAgentId?.trim() ?? '';
+      const presetId = props.defaultAgentId?.trim() ?? '';
+      const presetTags = (props.defaultAgentTags ?? [])
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+      if (presetId) {
+        routingMode.value = 'device';
+        selectedAgentId.value = presetId;
+        selectedAgentTags.value = [];
+      } else if (presetTags.length > 0) {
+        routingMode.value = 'tags';
+        selectedAgentId.value = '';
+        selectedAgentTags.value = presetTags;
+      } else {
+        routingMode.value = 'device';
+        selectedAgentId.value = '';
+        selectedAgentTags.value = [];
+      }
+      routingError.value = null;
       showParams.value = false;
       paramsJson.value = '{}';
       jsonError.value = null;
@@ -95,8 +121,20 @@ const agentOptions = computed<FlSelectOption[]>(() => {
   return opts;
 });
 
+function switchRoutingMode(mode: RoutingMode): void {
+  routingMode.value = mode;
+  routingError.value = null;
+}
+
 function handleSubmit(): void {
   jsonError.value = null;
+  routingError.value = null;
+
+  if (routingMode.value === 'tags' && selectedAgentTags.value.length === 0) {
+    routingError.value = t('workflows.buildkite.routing.tagsRequired');
+    return;
+  }
+
   let bindings: Record<string, unknown> | undefined;
   const trimmedJson = paramsJson.value.trim();
   if (showParams.value && trimmedJson && trimmedJson !== '{}') {
@@ -115,6 +153,15 @@ function handleSubmit(): void {
       jsonError.value = t('workflows.buildkite.newBuild.paramsJsonError');
       return;
     }
+  }
+
+  if (routingMode.value === 'tags') {
+    emit('submit', {
+      message: message.value.trim() || undefined,
+      agentTags: [...selectedAgentTags.value],
+      bindings,
+    });
+    return;
   }
 
   emit('submit', {
@@ -180,15 +227,62 @@ function handleBackdropClick(event: MouseEvent): void {
             </div>
 
             <div class="bk-field">
-              <label class="bk-field__label bk-field__label--icon">
-                <Server :size="13" aria-hidden="true" />
-                <span>{{ t('workflows.buildkite.newBuild.agentLabel') }}</span>
-              </label>
+              <div class="bk-field__header-row">
+                <label class="bk-field__label bk-field__label--icon">
+                  <Tag
+                    v-if="routingMode === 'tags'"
+                    :size="13"
+                    aria-hidden="true"
+                  />
+                  <Server v-else :size="13" aria-hidden="true" />
+                  <span>{{ t('workflows.buildkite.newBuild.agentLabel') }}</span>
+                </label>
+
+                <div class="bk-seg" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    :aria-selected="routingMode === 'device'"
+                    class="bk-seg__btn"
+                    :class="{'bk-seg__btn--active': routingMode === 'device'}"
+                    :disabled="submitting"
+                    @click="switchRoutingMode('device')"
+                  >
+                    <Server :size="11" aria-hidden="true" />
+                    <span>{{ t('workflows.buildkite.routing.modeDevice') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    :aria-selected="routingMode === 'tags'"
+                    class="bk-seg__btn"
+                    :class="{'bk-seg__btn--active': routingMode === 'tags'}"
+                    :disabled="submitting"
+                    @click="switchRoutingMode('tags')"
+                  >
+                    <Tag :size="11" aria-hidden="true" />
+                    <span>{{ t('workflows.buildkite.routing.modeTags') }}</span>
+                  </button>
+                </div>
+              </div>
+
               <FlSelect
+                v-if="routingMode === 'device'"
                 v-model="selectedAgentId"
                 :options="agentOptions"
                 :disabled="submitting"
               />
+
+              <AgentTagSelector
+                v-else
+                v-model="selectedAgentTags"
+                :agents="agents"
+                :disabled="submitting"
+              />
+
+              <p v-if="routingError" class="bk-field__error">
+                {{ routingError }}
+              </p>
             </div>
 
             <div class="bk-field">
@@ -260,7 +354,7 @@ function handleBackdropClick(event: MouseEvent): void {
 
 .bk-modal {
   width: 100%;
-  max-width: 480px;
+  max-width: 500px;
   border-radius: var(--fl-radius-lg);
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-surface);
@@ -321,6 +415,13 @@ function handleBackdropClick(event: MouseEvent): void {
   gap: 6px;
 }
 
+.bk-field__header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .bk-field__label {
   font-size: 12px;
   font-weight: 500;
@@ -331,6 +432,41 @@ function handleBackdropClick(event: MouseEvent): void {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.bk-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background: var(--fl-bg-subtle);
+}
+
+.bk-seg__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: calc(var(--fl-radius-sm) - 2px);
+  background: transparent;
+  color: var(--fl-fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.bk-seg__btn:hover:not(:disabled) {
+  color: var(--fl-fg-primary);
+}
+
+.bk-seg__btn--active {
+  background: var(--fl-bg-surface);
+  color: var(--fl-fg-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .bk-params-toggle {
