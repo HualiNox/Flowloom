@@ -47,8 +47,10 @@ interface WorkflowContext {
   readonly chainDepth: number;
   readonly event: FlowloomExecutionEvent | null;
   readonly params: Record<string, unknown>;
-  /** 生效的普通环境变量（支持 `ctx.env.FOO` 与 `ctx.env.get('FOO', 'default')`） */
+  /** 生效的常规环境变量（支持 `ctx.env.FOO` 与 `ctx.env.get('FOO', 'default')`） */
   readonly env: WorkflowEnv;
+  /** 运行时内置环境变量（支持 `ctx.runtimeEnv.FLOWLOOM_RUN_ID` 与 `ctx.runtimeEnv.get(...)`） */
+  readonly runtimeEnv: WorkflowRuntimeEnv;
   readonly steps: Readonly<Record<string, unknown>>;
   readonly log: WorkflowLogger;
   emit(eventType: string, payload?: Record<string, unknown>): number;

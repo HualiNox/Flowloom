@@ -1105,7 +1105,7 @@ class ExecutionEngine private constructor(
                         sourceName = "${definition.id}.js",
                         timeoutMs = effectiveTimeoutMs,
                         maxInstructions = effectiveMaxInstructions,
-                        execution = buildExecutionBinding(execContext),
+                        execution = buildExecutionBinding(execContext, definition.name, resolvedHostname),
                         params = paramsMap,
                         bindings = plainBindings,
                         env = effectiveEnv,
@@ -1468,13 +1468,19 @@ class ExecutionEngine private constructor(
         return result
     }
 
-    private fun buildExecutionBinding(context: ExecutionContext): Map<String, Any?> {
+    private fun buildExecutionBinding(
+        context: ExecutionContext,
+        workflowName: String,
+        agentHostname: String?
+    ): Map<String, Any?> {
         return mapOf(
             "runId" to context.runId,
             "taskId" to context.taskId,
+            "workflowName" to workflowName,
             "runNumber" to context.runNumber,
             "message" to context.message,
             "agentId" to context.agentId,
+            "agentHostname" to agentHostname,
             "agentTags" to context.agentTags,
             "triggerSource" to context.triggerSource.name,
             "chainDepth" to context.chainDepth,

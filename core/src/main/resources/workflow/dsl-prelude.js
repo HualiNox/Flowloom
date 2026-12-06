@@ -2,6 +2,7 @@
   var mode = global.__flowloomDslMode || 'execute';
   var runtimeParams = global.__flowloomParams || {};
   var rawEnv = global.__flowloomEnv && typeof global.__flowloomEnv === 'object' ? global.__flowloomEnv : {};
+  var rawRuntimeEnv = global.__flowloomRuntimeEnv && typeof global.__flowloomRuntimeEnv === 'object' ? global.__flowloomRuntimeEnv : {};
   var captureSpec = typeof global.__flowloomCaptureSpec === 'function' ? global.__flowloomCaptureSpec : null;
   var stepBeginFn = typeof global.__flowloomStepBegin === 'function' ? global.__flowloomStepBegin : null;
   var stepEndFn = typeof global.__flowloomStepEnd === 'function' ? global.__flowloomStepEnd : null;
@@ -24,6 +25,7 @@
   try { delete global.__flowloomDslMode; } catch (e) {}
   try { delete global.__flowloomParams; } catch (e) {}
   try { delete global.__flowloomEnv; } catch (e) {}
+  try { delete global.__flowloomRuntimeEnv; } catch (e) {}
   try { delete global.__flowloomCaptureSpec; } catch (e) {}
   try { delete global.__flowloomStepBegin; } catch (e) {}
   try { delete global.__flowloomStepEnd; } catch (e) {}
@@ -33,58 +35,64 @@
   try { delete global.__flowloomTargetStepIndex; } catch (e) {}
   try { delete global.__flowloomStepOutputs; } catch (e) {}
 
-  var envObj = {};
-  var envKeys = Object.keys(rawEnv);
-  for (var ei = 0; ei < envKeys.length; ei++) {
-    var ek = envKeys[ei];
-    if (ek === 'get' || ek === 'has' || ek === 'all') {
-      continue;
+  function buildFrozenEnv(sourceMap) {
+    var target = {};
+    var keys = Object.keys(sourceMap);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === 'get' || k === 'has' || k === 'all') {
+        continue;
+      }
+      var v = sourceMap[k];
+      target[k] = v === undefined || v === null ? '' : String(v);
     }
-    var ev = rawEnv[ek];
-    envObj[ek] = ev === undefined || ev === null ? '' : String(ev);
-  }
-  Object.defineProperty(envObj, 'get', {
-    value: function (key, defaultValue) {
-      if (typeof key !== 'string' || !key || key === 'get' || key === 'has' || key === 'all') {
+    Object.defineProperty(target, 'get', {
+      value: function (key, defaultValue) {
+        if (typeof key !== 'string' || !key || key === 'get' || key === 'has' || key === 'all') {
+          return defaultValue;
+        }
+        if (Object.prototype.hasOwnProperty.call(target, key)) {
+          return target[key];
+        }
         return defaultValue;
-      }
-      if (Object.prototype.hasOwnProperty.call(envObj, key)) {
-        return envObj[key];
-      }
-      return defaultValue;
-    },
-    enumerable: false,
-    writable: false,
-    configurable: false
-  });
-  Object.defineProperty(envObj, 'has', {
-    value: function (key) {
-      return typeof key === 'string' &&
-        key !== '' &&
-        key !== 'get' &&
-        key !== 'has' &&
-        key !== 'all' &&
-        Object.prototype.hasOwnProperty.call(envObj, key);
-    },
-    enumerable: false,
-    writable: false,
-    configurable: false
-  });
-  Object.defineProperty(envObj, 'all', {
-    value: function () {
-      var copy = {};
-      var ks = Object.keys(envObj);
-      for (var i = 0; i < ks.length; i++) {
-        copy[ks[i]] = envObj[ks[i]];
-      }
-      return copy;
-    },
-    enumerable: false,
-    writable: false,
-    configurable: false
-  });
-  Object.freeze(envObj);
+      },
+      enumerable: false,
+      writable: false,
+      configurable: false
+    });
+    Object.defineProperty(target, 'has', {
+      value: function (key) {
+        return typeof key === 'string' &&
+          key !== '' &&
+          key !== 'get' &&
+          key !== 'has' &&
+          key !== 'all' &&
+          Object.prototype.hasOwnProperty.call(target, key);
+      },
+      enumerable: false,
+      writable: false,
+      configurable: false
+    });
+    Object.defineProperty(target, 'all', {
+      value: function () {
+        var copy = {};
+        var ks = Object.keys(target);
+        for (var j = 0; j < ks.length; j++) {
+          copy[ks[j]] = target[ks[j]];
+        }
+        return copy;
+      },
+      enumerable: false,
+      writable: false,
+      configurable: false
+    });
+    return Object.freeze(target);
+  }
+
+  var envObj = buildFrozenEnv(rawEnv);
+  var runtimeEnvObj = buildFrozenEnv(rawRuntimeEnv);
   Object.defineProperty(global, 'env', { value: envObj, enumerable: false, writable: false, configurable: false });
+  Object.defineProperty(global, 'runtimeEnv', { value: runtimeEnvObj, enumerable: false, writable: false, configurable: false });
 
   var CANCEL_SENTINEL = '__FLOWLOOM_CANCELLED__';
   var TIMEOUT_SENTINEL = '__FLOWLOOM_TIMEOUT__';
@@ -797,6 +805,7 @@
       event: execMeta.event,
       params: mergedParams,
       env: envObj,
+      runtimeEnv: runtimeEnvObj,
       steps: stepOutputs,
       log: consoleObj,
       emit: function (eventType, payload) {
