@@ -8,6 +8,17 @@ export interface LoginRequest {
   readonly password: string;
 }
 
+/** POST /api/v1/auth/login 登录成功响应体，对应 LoginResponse。 */
+export interface LoginResponse {
+  readonly token: string;
+}
+
+/** POST /api/v1/auth/ws-ticket 一次性 WebSocket 握手票据响应体，对应 WsTicketResponse。 */
+export interface WsTicketResponse {
+  readonly ticket: string;
+  readonly expiresInSeconds: number;
+}
+
 /** GET /api/v1/auth/account 管理员账户信息响应体，对应 AdminAccountResponse。 */
 export interface AdminAccountResponse {
   readonly username: string;

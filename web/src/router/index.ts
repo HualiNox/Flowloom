@@ -1,9 +1,14 @@
 /**
  * 应用路由定义与会话/引导阶段守卫。
  * 控制台路由统一挂载在持久化父布局 ConsoleLayout 下，确保侧栏与顶栏在页面切换时不重绘不闪白。
+ * 使用 Hash 路由兼容 GitHub Pages 等纯静态托管场景，避免子路径刷新 404。
  */
 
-import {createRouter, createWebHistory, type RouteRecordRaw} from 'vue-router';
+import {
+  createRouter,
+  createWebHashHistory,
+  type RouteRecordRaw,
+} from 'vue-router';
 import {useAuthSession} from '@/composables/useAuthSession';
 import type {ConsoleNavKey} from '@/composables/useConsoleShell';
 import ConsoleLayout from '@/layouts/ConsoleLayout.vue';
@@ -127,7 +132,7 @@ const routes: RouteRecordRaw[] = [
 ];
 
 export const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHashHistory(import.meta.env.BASE_URL),
   routes,
   scrollBehavior(_to, _from, savedPosition) {
     if (savedPosition) {
@@ -137,7 +142,7 @@ export const router = createRouter({
   },
 });
 
-// 首次导航前探测会话 Cookie，并按登录状态与引导阶段拦截或跳转
+// 首次导航前探测会话（Bearer Token 或 Cookie），并按登录状态与引导阶段拦截或跳转
 router.beforeEach(async (to) => {
   const {ensureSessionChecked, isAuthenticated, isInitialized} =
     useAuthSession();

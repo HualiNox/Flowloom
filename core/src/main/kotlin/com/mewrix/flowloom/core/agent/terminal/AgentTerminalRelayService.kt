@@ -12,6 +12,7 @@ import org.springframework.context.event.EventListener
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import org.springframework.web.socket.CloseStatus
+import org.springframework.web.socket.PingMessage
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import tools.jackson.databind.ObjectMapper
@@ -41,7 +42,9 @@ class AgentTerminalRelayService(
         private const val MIN_ROWS = 4
         private const val MAX_ROWS = 200
         private val OPEN_TIMEOUT = Duration.ofSeconds(10)
+        private val KEEPALIVE_TIMEOUT = Duration.ofSeconds(75)
 
+        private val CLOSE_KEEPALIVE_TIMEOUT = CloseStatus(4002, "KEEPALIVE_TIMEOUT")
         private val CLOSE_AGENT_OFFLINE = CloseStatus(4409, "AGENT_OFFLINE")
         private val CLOSE_TERMINAL_ERROR = CloseStatus(4400, "TERMINAL_ERROR")
         private val CLOSE_UNAUTHORIZED = CloseStatus(4401, "UNAUTHORIZED")
@@ -66,6 +69,28 @@ class AgentTerminalRelayService(
 
         @Volatile
         var state: SessionState = SessionState.OPENING
+
+        @Volatile
+        var lastActivityAt: Instant = createdAt
+            private set
+
+        fun touch() {
+            lastActivityAt = Instant.now()
+        }
+
+        fun sendPing(): Boolean {
+            synchronized(sendLock) {
+                if (!browserSession.isOpen) {
+                    return false
+                }
+                return try {
+                    browserSession.sendMessage(PingMessage())
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
 
         fun sendToBrowser(payload: String): Boolean {
             synchronized(sendLock) {
@@ -173,6 +198,7 @@ class AgentTerminalRelayService(
 
     fun handleBrowserInput(browserWsId: String, dataB64: String?) {
         val relay = findActiveByBrowser(browserWsId) ?: return
+        relay.touch()
         if (!ensureAdminSessionValid(relay)) {
             return
         }
@@ -208,6 +234,7 @@ class AgentTerminalRelayService(
 
     fun handleBrowserResize(browserWsId: String, cols: Int?, rows: Int?) {
         val relay = findActiveByBrowser(browserWsId) ?: return
+        relay.touch()
         if (!ensureAdminSessionValid(relay)) {
             return
         }
@@ -232,10 +259,15 @@ class AgentTerminalRelayService(
 
     fun handleBrowserPing(browserWsId: String) {
         val relay = findActiveByBrowser(browserWsId) ?: return
+        relay.touch()
         if (!ensureAdminSessionValid(relay)) {
             return
         }
         sendToBrowser(relay, TerminalServerFrame(type = "pong", sessionId = relay.sessionId))
+    }
+
+    fun handleBrowserPong(browserWsId: String) {
+        findActiveByBrowser(browserWsId)?.touch()
     }
 
     fun closeFromBrowser(browserWsId: String, reason: String = "browser_closed") {
@@ -276,6 +308,7 @@ class AgentTerminalRelayService(
         }
 
         if (ok) {
+            relay.touch()
             relay.state = SessionState.OPEN
             sendToBrowser(relay, TerminalServerFrame(type = "ready", sessionId = sessionId))
             log.info("Remote login terminal opened: agentId={}, sessionId={}", agentId, sessionId)
@@ -310,6 +343,7 @@ class AgentTerminalRelayService(
             return
         }
 
+        relay.touch()
         if (!sendToBrowser(relay, TerminalServerFrame(type = "output", sessionId = sessionId, dataB64 = dataB64))) {
             closeFromBrowser(relay.browserSession.id, "browser_write_failed")
         }
@@ -364,6 +398,35 @@ class AgentTerminalRelayService(
         }
     }
 
+    @Scheduled(fixedDelay = 25_000, initialDelay = 25_000)
+    fun maintainOpenSessions() {
+        val now = Instant.now()
+        for (relay in sessionsById.values) {
+            if (relay.state != SessionState.OPEN) {
+                continue
+            }
+            if (!relay.browserSession.isOpen) {
+                closeFromBrowser(relay.browserSession.id, "browser_closed")
+                continue
+            }
+            if (!ensureAdminSessionValid(relay)) {
+                continue
+            }
+            if (Duration.between(relay.lastActivityAt, now) > KEEPALIVE_TIMEOUT) {
+                log.info(
+                    "Closing stale terminal WebSocket session due to keepalive timeout: agentId={}, sessionId={}",
+                    relay.agentId,
+                    relay.sessionId
+                )
+                terminateByKeepaliveTimeout(relay)
+                continue
+            }
+            if (!relay.sendPing()) {
+                closeFromBrowser(relay.browserSession.id, "browser_ping_failed")
+            }
+        }
+    }
+
     @Scheduled(fixedDelay = 5_000, initialDelay = 5_000)
     fun cleanUpStaleOpeningSessions() {
         val now = Instant.now()
@@ -404,6 +467,16 @@ class AgentTerminalRelayService(
         relay.closeBrowserQuietly(CLOSE_UNAUTHORIZED)
         sendTerminalCloseToAgent(relay.agentId, relay.agentWsSessionId, relay.sessionId, "admin_unauthorized")
         return false
+    }
+
+    private fun terminateByKeepaliveTimeout(relay: RelaySession) {
+        removeSession(relay.sessionId)
+        if (relay.state == SessionState.CLOSED) {
+            return
+        }
+        relay.state = SessionState.CLOSED
+        relay.closeBrowserQuietly(CLOSE_KEEPALIVE_TIMEOUT)
+        sendTerminalCloseToAgent(relay.agentId, relay.agentWsSessionId, relay.sessionId, "keepalive_timeout")
     }
 
     private fun terminateByAgentDisconnect(relay: RelaySession, reason: String) {

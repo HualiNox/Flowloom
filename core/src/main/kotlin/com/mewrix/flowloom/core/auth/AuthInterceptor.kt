@@ -13,7 +13,7 @@ import tools.jackson.databind.ObjectMapper
 /**
  * 管理员会话鉴权拦截器（由 [com.mewrix.flowloom.core.common.http.WebMvcConfig] 显式挂载）。
  *
- * - 未标注 [PublicEndpoint] 的控制器/接口默认校验管理员会话 Cookie，未登录返回 401；
+ * - 未标注 [PublicEndpoint] 的控制器/接口默认校验管理员会话（`Authorization: Bearer` 或会话 Cookie），未登录返回 401；
  * - `/api/v1/agent/...` 路由组在 MVC 拦截器配置中整组排除，由 Agent 签名过滤器或 WS 握手拦截器独立鉴权。
  */
 @Component
@@ -33,7 +33,7 @@ class AuthInterceptor(
             return true
         }
 
-        val authenticated = sessionCookieManager.read(request)
+        val authenticated = sessionCookieManager.resolveToken(request)
             ?.let(sessionService::validateSession)
             ?: false
 

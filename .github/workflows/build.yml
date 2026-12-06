@@ -8,17 +8,17 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: '是否发布 GitHub Release'
+        description: '是否发布 GitHub Release、Docker 镜像并部署 GitHub Pages（基于 CHANGELOG 生成变更说明并上传产物）'
         type: boolean
         required: true
         default: false
       prerelease:
-        description: '是否标记为 Pre-release'
+        description: '是否标记为 Pre-release（仅在发布时生效）'
         type: boolean
         required: false
         default: false
       draft:
-        description: '是否创建为 Draft Release'
+        description: '是否创建为 Draft Release（仅在发布时生效）'
         type: boolean
         required: false
         default: false
@@ -36,7 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      major_minor: ${{ steps.meta.outputs.major_minor }}
       is_release: ${{ steps.meta.outputs.is_release }}
+      owner: ${{ steps.meta.outputs.owner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -47,6 +49,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
           import json
           import os
@@ -91,9 +94,15 @@ jobs:
               if not pattern.search(changelog):
                   sys.exit(f"发布校验失败：CHANGELOG.md 中未找到版本 v{core_ver} 的变更章节")
 
+          parts = core_ver.split(".")
+          major_minor = ".".join(parts[:2]) if len(parts) >= 2 else core_ver
+          owner = os.environ.get("REPO_OWNER", "").strip().lower()
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version={core_ver}\n")
+              out.write(f"major_minor={major_minor}\n")
               out.write(f"is_release={'true' if is_release else 'false'}\n")
+              out.write(f"owner={owner}\n")
 
   core:
     name: Core (Kotlin / Gradle)
@@ -246,6 +255,74 @@ jobs:
           path: dist/flowloom-agent-*
           if-no-files-found: error
 
+  docker:
+    name: Docker (${{ matrix.component }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: core
+            context: ./core
+            file: ./core/Dockerfile
+            image_name: flowloom-core
+            release_platforms: linux/amd64,linux/arm64
+          - component: web
+            context: ./web
+            file: ./web/Dockerfile
+            image_name: flowloom-web
+            release_platforms: linux/amd64,linux/arm64
+          - component: agent
+            context: ./agent
+            file: ./agent/Dockerfile
+            image_name: flowloom-agent
+            release_platforms: linux/amd64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup QEMU
+        if: needs.prepare.outputs.is_release == 'true'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        if: needs.prepare.outputs.is_release == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ needs.prepare.outputs.owner }}/${{ matrix.image_name }}
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.version }},enable=${{ needs.prepare.outputs.is_release == 'true' }}
+            type=raw,value=${{ needs.prepare.outputs.major_minor }},enable=${{ needs.prepare.outputs.is_release == 'true' && !inputs.prerelease }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.is_release == 'true' && !inputs.prerelease }}
+            type=sha,prefix=sha-,enable=${{ needs.prepare.outputs.is_release == 'true' }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ needs.prepare.outputs.is_release == 'true' && matrix.release_platforms || 'linux/amd64' }}
+          push: ${{ needs.prepare.outputs.is_release == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=docker-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.component }}
+
   release:
     name: Publish GitHub Release
     needs:
@@ -253,6 +330,7 @@ jobs:
       - core
       - web
       - agent
+      - docker
     if: needs.prepare.outputs.is_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -313,3 +391,54 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           files: release-assets/*
           fail_on_unmatched_files: true
+
+  pages:
+    name: Deploy GitHub Pages
+    needs:
+      - prepare
+      - release
+    if: needs.prepare.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build Web for GitHub Pages
+        working-directory: web
+        env:
+          VITE_PUBLIC_BASE: ${{ steps.pages.outputs.base_path }}
+        run: npm run build
+
+      - name: Add .nojekyll marker
+        run: touch web/dist/.nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

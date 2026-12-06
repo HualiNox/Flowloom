@@ -9,6 +9,7 @@ import com.mewrix.flowloom.core.auth.SessionService
 import com.mewrix.flowloom.core.bootstrap.instance.InstanceService
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
+import com.mewrix.flowloom.core.common.http.CorsProperties
 import com.mewrix.flowloom.core.common.http.ErrorCode
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
@@ -28,8 +29,8 @@ import java.net.URI
  * 浏览器管理端远程终端 WebSocket 握手拦截器。
  *
  * 在升级前校验：
- * - 管理员会话 Cookie 有效；
- * - 请求 Origin 符合同源 / 实例访问地址 / 本地开发回环白名单（防 CSWSH）；
+ * - 管理员会话凭证有效（`Authorization: Bearer`、会话 Cookie 或一次性 `?ticket=...`）；
+ * - 请求 Origin 符合同源 / 实例访问地址 / 本地开发回环 / CORS 白名单（防 CSWSH）；
  * - 路径参数 `{agentId}` 格式合法且设备已存在。
  */
 @Component
@@ -37,6 +38,7 @@ class AdminTerminalWsHandshakeInterceptor(
     private val sessionCookieManager: SessionCookieManager,
     private val sessionService: SessionService,
     private val instanceService: InstanceService,
+    private val corsProperties: CorsProperties,
     private val agentService: AgentService,
     private val agentMapper: AgentMapper,
     private val apiResponseFactory: ApiResponseFactory,
@@ -70,15 +72,15 @@ class AdminTerminalWsHandshakeInterceptor(
             return false
         }
 
-        val sessionId = sessionCookieManager.read(servletRequest)
-        if (sessionId == null || !sessionService.validateSession(sessionId)) {
-            reject(response, HttpStatus.UNAUTHORIZED, AuthErrorCode.UNAUTHORIZED)
-            return false
-        }
-
         if (!isAllowedOrigin(request)) {
             log.warn("Rejected terminal WebSocket handshake due to disallowed Origin: {}", request.headers.origin)
             reject(response, HttpStatus.FORBIDDEN, AuthErrorCode.UNAUTHORIZED)
+            return false
+        }
+
+        val sessionId = resolveAuthenticatedSessionId(servletRequest)
+        if (sessionId == null) {
+            reject(response, HttpStatus.UNAUTHORIZED, AuthErrorCode.UNAUTHORIZED)
             return false
         }
 
@@ -126,6 +128,15 @@ class AdminTerminalWsHandshakeInterceptor(
         }
     }
 
+    private fun resolveAuthenticatedSessionId(servletRequest: jakarta.servlet.http.HttpServletRequest): String? {
+        val headerOrCookieToken = sessionCookieManager.resolveToken(servletRequest)
+        if (headerOrCookieToken != null && sessionService.validateSession(headerOrCookieToken)) {
+            return headerOrCookieToken
+        }
+        val ticket = servletRequest.getParameter("ticket")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return sessionService.consumeWsTicket(ticket)
+    }
+
     private fun isAllowedOrigin(request: ServerHttpRequest): Boolean {
         val rawOrigin = request.headers.origin?.trim()?.takeIf { it.isNotEmpty() } ?: return true
         val originUri = runCatching { URI.create(rawOrigin) }.getOrNull() ?: return false
@@ -139,13 +150,13 @@ class AdminTerminalWsHandshakeInterceptor(
             return true
         }
 
-        val instanceHost = instanceService.snapshot().url
-            ?.let { runCatching { URI.create(it).host?.lowercase() }.getOrNull() }
+        val instanceUrl = instanceService.snapshot().url
+        val instanceHost = instanceUrl?.let { runCatching { URI.create(it).host?.lowercase() }.getOrNull() }
         if (instanceHost != null && originHost == instanceHost) {
             return true
         }
 
-        return false
+        return corsProperties.buildCorsConfiguration(instanceUrl).checkOrigin(rawOrigin) != null
     }
 
     private fun reject(response: ServerHttpResponse, status: HttpStatus, errorCode: ErrorCode) {

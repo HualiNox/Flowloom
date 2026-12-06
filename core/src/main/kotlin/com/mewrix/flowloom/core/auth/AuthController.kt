@@ -3,6 +3,8 @@ package com.mewrix.flowloom.core.auth
 import com.mewrix.flowloom.core.auth.dto.request.LoginRequest
 import com.mewrix.flowloom.core.auth.dto.request.ResetAdminAccountRequest
 import com.mewrix.flowloom.core.auth.dto.response.AdminAccountResponse
+import com.mewrix.flowloom.core.auth.dto.response.LoginResponse
+import com.mewrix.flowloom.core.auth.dto.response.WsTicketResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
@@ -36,22 +38,47 @@ class AuthController(
         @RequestBody body: LoginRequest,
         request: HttpServletRequest,
         response: HttpServletResponse
-    ): ResponseEntity<ApiResponse<Nothing>> {
-        val sessionId = authService.login(body.username, body.password, sessionCookieManager.read(request))
+    ): ResponseEntity<ApiResponse<LoginResponse>> {
+        val sessionId = authService.login(body.username, body.password, sessionCookieManager.resolveToken(request))
             ?: return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
+                .cacheControl(CacheControl.noStore())
                 .body(apiResponseFactory.error(AuthErrorCode.INVALID_CREDENTIALS))
 
         sessionCookieManager.write(response, sessionId)
-        return ResponseEntity.ok(apiResponseFactory.success(null))
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(LoginResponse(token = sessionId)))
     }
 
     @PublicEndpoint
     @PostMapping("/logout")
     fun logout(request: HttpServletRequest, response: HttpServletResponse): ApiResponse<Nothing> {
-        sessionCookieManager.read(request)?.let(sessionService::removeSession)
+        sessionCookieManager.resolveToken(request)?.let(sessionService::removeSession)
         sessionCookieManager.clear(response)
         return apiResponseFactory.success(null)
+    }
+
+    /**
+     * 签发一次性短效 WebSocket 握手票据（供无法设置 Authorization 请求头的浏览器 WS 连接使用）。
+     */
+    @PostMapping("/ws-ticket")
+    fun createWsTicket(request: HttpServletRequest): ResponseEntity<ApiResponse<WsTicketResponse>> {
+        val sessionId = sessionCookieManager.resolveToken(request)
+            ?: return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.error(AuthErrorCode.UNAUTHORIZED))
+
+        val issued = sessionService.createWsTicket(sessionId)
+            ?: return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.error(AuthErrorCode.UNAUTHORIZED))
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(WsTicketResponse(issued.ticket, issued.expiresInSeconds)))
     }
 
     /**

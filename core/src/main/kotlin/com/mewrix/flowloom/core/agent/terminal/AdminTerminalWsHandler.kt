@@ -3,6 +3,7 @@ package com.mewrix.flowloom.core.agent.terminal
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import org.springframework.web.socket.CloseStatus
+import org.springframework.web.socket.PongMessage
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import org.springframework.web.socket.handler.TextWebSocketHandler
@@ -51,6 +52,10 @@ class AdminTerminalWsHandler(
             "resize" -> relayService.handleBrowserResize(session.id, frame.cols, frame.rows)
             "ping" -> relayService.handleBrowserPing(session.id)
         }
+    }
+
+    override fun handlePongMessage(session: WebSocketSession, message: PongMessage) {
+        relayService.handleBrowserPong(session.id)
     }
 
     override fun handleTransportError(session: WebSocketSession, exception: Throwable) {

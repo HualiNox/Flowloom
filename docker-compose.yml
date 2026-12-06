@@ -1,0 +1,34 @@
+# Flowloom Core 通用 Docker Compose 编排模板
+#
+# 仅启动 Flowloom Core 控制端（数据库类型/连接与 Agent 注册均通过控制台引导配置）：
+#   docker compose up -d
+
+services:
+  core:
+    image: ${FLOWLOOM_CORE_IMAGE:-ghcr.io/hualinox/flowloom-core:latest}
+    build:
+      context: ./core
+      dockerfile: Dockerfile
+    container_name: flowloom-core
+    restart: unless-stopped
+    ports:
+      - "${FLOWLOOM_CORE_PORT:-8080}:8080"
+    volumes:
+      - flowloom_core_data:/data
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      FLOWLOOM_LAUNCH_HOME: /data
+      SERVER_PORT: 8080
+      JAVA_OPTS: ${FLOWLOOM_JAVA_OPTS:--Xms256m -Xmx512m}
+      FLOWLOOM_SESSION_TIMEOUT: ${FLOWLOOM_SESSION_TIMEOUT:-30m}
+      FLOWLOOM_SESSION_SECURE_COOKIE: ${FLOWLOOM_SESSION_SECURE_COOKIE:-false}
+      FLOWLOOM_EXECUTION_MAX_CONCURRENT_RUNS: ${FLOWLOOM_EXECUTION_MAX_CONCURRENT_RUNS:-64}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/bootstrap/status"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  flowloom_core_data:

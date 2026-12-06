@@ -9,7 +9,16 @@ export default defineConfig(({command, mode}) => {
     env.VITE_API_PROXY_TARGET || 'http://localhost:8080'
   ).replace(/\/+$/, '');
 
+  const rawPublicBase = (env.VITE_PUBLIC_BASE || '/').trim();
+  const publicBase = rawPublicBase
+    ? `${rawPublicBase.startsWith('/') ? '' : '/'}${rawPublicBase.replace(/\/+$/, '')}/`.replace(
+        /\/{2,}/g,
+        '/',
+      )
+    : '/';
+
   return {
+    base: publicBase,
     plugins: [vue()],
     define: {
       // 开发模式下将默认代理目标透传给前端，用于实例访问地址表单默认填充

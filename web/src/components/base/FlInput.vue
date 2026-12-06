@@ -30,6 +30,8 @@ interface FlInputProps {
   id?: string;
   /** 原生表单字段名。 */
   name?: string;
+  /** 关联的 datalist 元素 id，用于提供历史输入建议。 */
+  list?: string;
 }
 
 const props = withDefaults(defineProps<FlInputProps>(), {
@@ -44,10 +46,12 @@ const props = withDefaults(defineProps<FlInputProps>(), {
   required: false,
   id: undefined,
   name: undefined,
+  list: undefined,
 });
 
 const emit = defineEmits<{
   'update:modelValue': [value: string];
+  blur: [event: FocusEvent];
 }>();
 
 const generatedId = useId();
@@ -99,12 +103,14 @@ function handleInput(event: Event): void {
         :value="props.modelValue"
         :placeholder="props.placeholder"
         :autocomplete="props.autocomplete"
+        :list="props.list"
         :disabled="props.disabled"
         :required="props.required"
         :aria-invalid="Boolean(props.error)"
         :aria-describedby="describedBy"
         class="fl-input"
         @input="handleInput"
+        @blur="emit('blur', $event)"
       />
 
       <span v-if="$slots.suffix" class="fl-input-wrap__affix">
