@@ -30,6 +30,7 @@ use crate::config::{AgentConfig, ConfigError, normalize_core_url};
 use crate::device::{DeviceMetadata, SystemMonitor};
 use crate::identity::{DeviceIdentity, IdentityError};
 use crate::terminal::TerminalManager;
+use crate::workflow::WorkflowManager;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
@@ -94,7 +95,7 @@ struct DaemonState {
     /// 当前活跃的加密 WS 隧道发送句柄；未建连或已断开时为 `None`，此时心跳自动降级至 HTTP。
     active_ws: RwLock<Option<ActiveWsHandle>>,
     /// 递增生成 WS 帧关联 ID。
-    next_frame_id: AtomicU64,
+    next_frame_id: Arc<AtomicU64>,
 }
 
 impl DaemonState {
@@ -107,7 +108,7 @@ impl DaemonState {
             heartbeat_notify: Notify::new(),
             ws_generation_tx,
             active_ws: RwLock::new(None),
-            next_frame_id: AtomicU64::new(1),
+            next_frame_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -512,7 +513,7 @@ async fn run_ws_session(
     mut crypto: WsCryptoSession,
     outbound_tx: mpsc::Sender<WsOutboundMessage>,
     mut outbound_rx: mpsc::Receiver<WsOutboundMessage>,
-    _state: &DaemonState,
+    state: &DaemonState,
     shutdown_rx: &mut watch::Receiver<bool>,
     ws_gen_rx: &mut watch::Receiver<u64>,
 ) -> WsSessionExit {
@@ -527,6 +528,7 @@ async fn run_ws_session(
     let mut pending_acks: HashMap<String, oneshot::Sender<Result<WsServerFrame, ApiError>>> =
         HashMap::new();
     let terminal_manager = TerminalManager::new();
+    let workflow_manager = WorkflowManager::new();
     let mut exit_reason = WsSessionExit::Disconnected;
 
     loop {
@@ -649,6 +651,21 @@ async fn run_ws_session(
                                                     terminal_manager.close_session(session_id).await;
                                                 }
                                             }
+                                            "workflow_execute" => {
+                                                workflow_manager
+                                                    .execute(
+                                                        frame,
+                                                        outbound_tx.clone(),
+                                                        Arc::clone(&state.next_frame_id),
+                                                    )
+                                                    .await;
+                                            }
+                                            "workflow_cancel" => {
+                                                if let Some(run_id) = frame.run_id.as_deref() {
+                                                    tracing::info!(run_id = %run_id, reason = ?frame.reason, "received workflow_cancel frame");
+                                                    workflow_manager.cancel(run_id).await;
+                                                }
+                                            }
                                             _ => {
                                                 if let Some(id) = frame.id.as_deref()
                                                     && let Some(tx) = pending_acks.remove(id)
@@ -709,6 +726,7 @@ async fn run_ws_session(
     }
 
     terminal_manager.close_all().await;
+    workflow_manager.cancel_all().await;
     drop(pending_acks);
     exit_reason
 }

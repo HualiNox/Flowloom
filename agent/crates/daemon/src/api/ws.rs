@@ -78,6 +78,45 @@ pub(crate) enum WsClientFrame<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<&'a str>,
     },
+    WorkflowStep {
+        #[serde(rename = "runId")]
+        run_id: &'a str,
+        #[serde(rename = "stepPhase")]
+        step_phase: &'a str,
+        #[serde(rename = "stepIndex")]
+        step_index: i32,
+        #[serde(rename = "stepName")]
+        step_name: &'a str,
+        #[serde(rename = "stepStatus", skip_serializing_if = "Option::is_none")]
+        step_status: Option<&'a str>,
+        attempts: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<&'a serde_json::Value>,
+        #[serde(rename = "errorMessage", skip_serializing_if = "Option::is_none")]
+        error_message: Option<&'a str>,
+    },
+    WorkflowHostCall {
+        id: &'a str,
+        #[serde(rename = "runId")]
+        run_id: &'a str,
+        target: &'a str,
+        method: &'a str,
+        args: &'a [serde_json::Value],
+    },
+    WorkflowResult {
+        #[serde(rename = "runId")]
+        run_id: &'a str,
+        status: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<&'a serde_json::Value>,
+        logs: &'a [serde_json::Value],
+        #[serde(rename = "durationMs")]
+        duration_ms: u64,
+        #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
+        error_code: Option<&'a str>,
+        #[serde(rename = "errorMessage", skip_serializing_if = "Option::is_none")]
+        error_message: Option<&'a str>,
+    },
 }
 
 impl<'a> WsClientFrame<'a> {
@@ -101,6 +140,8 @@ pub(crate) struct WsServerFrame {
     pub(crate) id: Option<String>,
     pub(crate) ok: Option<bool>,
     pub(crate) code: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) data: Option<serde_json::Value>,
     #[serde(rename = "sessionId")]
     pub(crate) session_id: Option<String>,
     pub(crate) cols: Option<u16>,
@@ -108,6 +149,23 @@ pub(crate) struct WsServerFrame {
     #[serde(rename = "dataB64")]
     pub(crate) data_b64: Option<String>,
     pub(crate) reason: Option<String>,
+    #[serde(rename = "runId")]
+    pub(crate) run_id: Option<String>,
+    #[serde(rename = "taskId")]
+    pub(crate) task_id: Option<String>,
+    pub(crate) script: Option<String>,
+    pub(crate) prelude: Option<String>,
+    #[serde(rename = "sourceName")]
+    pub(crate) source_name: Option<String>,
+    #[serde(rename = "timeoutMs")]
+    pub(crate) timeout_ms: Option<u64>,
+    #[serde(rename = "maxInstructions")]
+    pub(crate) max_instructions: Option<u64>,
+    pub(crate) execution: Option<serde_json::Value>,
+    pub(crate) params: Option<serde_json::Value>,
+    pub(crate) bindings: Option<serde_json::Value>,
+    #[serde(rename = "enabledHosts")]
+    pub(crate) enabled_hosts: Option<Vec<String>>,
 }
 
 /// 单条 WebSocket 会话的双向 AES-256-GCM 帧加密上下文。

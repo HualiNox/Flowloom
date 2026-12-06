@@ -7,6 +7,7 @@ mod device;
 mod identity;
 mod server;
 mod terminal;
+mod workflow;
 
 pub use api::{ApiError, HeartbeatOutcome, register_with_core, send_heartbeat_or_update};
 pub use cli::{Args, CliError};
