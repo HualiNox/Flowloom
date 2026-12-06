@@ -291,9 +291,11 @@ jobs:
             | sudo tar -xz -C /usr/local/bin nfpm
           chmod +x agent/packaging/linux/scripts/*.sh
           mkdir -p dist
-          nfpm package -f agent/packaging/linux/nfpm.yaml -p deb -t dist/
-          nfpm package -f agent/packaging/linux/nfpm.yaml -p rpm -t dist/
-          nfpm package -f agent/packaging/linux/nfpm.yaml -p archlinux -t dist/
+          nfpm_cfg="${RUNNER_TEMP:-/tmp}/nfpm.yaml"
+          envsubst '${NFPM_ARCH} ${VERSION} ${AGENT_BIN_DIR}' < agent/packaging/linux/nfpm.yaml > "${nfpm_cfg}"
+          nfpm package -f "${nfpm_cfg}" -p deb -t dist/
+          nfpm package -f "${nfpm_cfg}" -p rpm -t dist/
+          nfpm package -f "${nfpm_cfg}" -p archlinux -t dist/
 
       - name: Package Agent binaries & MSI installer (Windows)
         if: needs.prepare.outputs.is_release == 'true' && matrix.archive == 'zip'
@@ -315,7 +317,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: artifact-agent-${{ matrix.target }}
-          path: dist/flowloom-agent-*
+          path: dist/flowloom-agent*
           if-no-files-found: error
 
   docker:
