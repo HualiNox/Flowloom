@@ -41,6 +41,19 @@ export interface WorkflowTriggerDto {
   eventType?: string | null;
 }
 
+export interface WorkflowDslMetadataDto {
+  id?: string | null;
+  name?: string | null;
+  trigger?: WorkflowTriggerDto | null;
+  overlapPolicy?: OverlapPolicy | null;
+  maxConcurrentRuns?: number | null;
+  enabled?: boolean | null;
+  timeoutMs?: number | null;
+  maxInstructions?: number | null;
+  defaultBindings: Record<string, unknown>;
+  steps: string[];
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;
@@ -54,6 +67,8 @@ export interface WorkflowDefinition {
   maxInstructions: number | null;
   defaultBindings: Record<string, unknown>;
   updatedAt?: string | null;
+  hasDsl?: boolean;
+  steps?: string[];
 }
 
 export interface ExecutionRun {
@@ -126,6 +141,8 @@ export interface ValidateWorkflowScriptResponse {
   errorMessage?: string | null;
   line?: number | null;
   column?: number | null;
+  hasDsl?: boolean;
+  dsl?: WorkflowDslMetadataDto | null;
 }
 
 export interface PublishWorkflowEventResponse {

@@ -273,12 +273,15 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     enabledTag: 'Enabled',
     pausedTag: 'Paused',
     runningTag: 'Running',
+    dslTag: 'DSL',
+    dslSyncedHint: 'defineWorkflow(...) synced with configuration panel',
+    dslStepsCount: '{count} steps',
     totalRunsLabel: '{count} runs',
     templatesTitle: 'Templates',
     templates: {
-      basic: 'Basic Script',
+      basic: 'Pipeline',
       polling: 'Interval Poll',
-      event: 'Event Listener',
+      event: 'Event Flow',
     },
     consoleCollapse: 'Collapse console',
     consoleExpand: 'Expand console',
@@ -325,10 +328,12 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     },
     editorTitle: 'TypeScript Script Editor',
     editorHint:
-      'Transpiled to ES6 before validation and execution inside the Core Rhino sandbox',
+      'Supports defineWorkflow(...) DSL; transpiled to ES6 for Core sandbox execution',
     tsDiagnosticsError:
       'Fix TypeScript diagnostics before deploying or running.',
     validationPassed: 'Script passed TypeScript and Core sandbox validation.',
+    validationDslPassed:
+      'Workflow DSL validated ({steps} step(s)) and synced with configuration.',
     validationFailed: 'Validation failed: {message}',
     saveSuccess: 'Deployed to Core execution engine.',
     eventPanel: {
@@ -477,7 +482,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       hostPlaceholder: 'e.g. 127.0.0.1 or db.internal',
       hostRequired: 'Please enter the database host.',
       hostInvalid:
-        'Host must not contain whitespace or special delimiters (/ ? & # \\\\ @).',
+        'Host must not contain whitespace or special delimiters (/ ? & # \\\\\\\\ @).',
       portLabel: 'Port',
       portInvalid: 'Port must be an integer between 1 and 65535.',
       databaseLabel: 'Database Name',

@@ -2,7 +2,7 @@
 /**
  * 工作流编排与执行控制台视图（IDE 双栏架构）。
  * 左侧整合「工作流列表」与「工作流配置」，居中主工作区聚焦 Monaco TypeScript 编辑器与底部输出控制台，
- * 对接 Core `/api/v1/workflows` 管理、校验、触发与运行监控接口。
+ * 对接 Core `/api/v1/workflows` 管理、DSL 静态解析校验、触发与运行监控接口。
  */
 
 import {
@@ -45,6 +45,7 @@ import type {
   ExecutionRun,
   OverlapPolicy,
   SaveWorkflowRequest,
+  WorkflowDslMetadataDto,
   WorkflowSummary,
   WorkflowTriggerDto,
   WorkflowTriggerType,
@@ -63,50 +64,102 @@ import type {ScriptDiagnosticItem} from '@/utils/monacoSetup';
 
 const POLL_INTERVAL_MS = 1500;
 
-const BASIC_TEMPLATE = `// Flowloom TypeScript 脚本示例（保存或运行时会自动转译为 ES6 并在 Core 沙箱执行）
-interface HealthReport {
+const BASIC_TEMPLATE = `// Flowloom 声明式工作流 DSL 示例（校验或部署时自动同步触发器、策略与步骤到 Core）
+interface ProbeSnapshot {
   runId: string;
   source: string;
   checkedAt: number;
-  ok: boolean;
+  healthy: boolean;
 }
 
-const report: HealthReport = {
-  runId: execution.runId,
-  source: execution.triggerSource,
-  checkedAt: Date.now(),
-  ok: true,
-};
-
-console.info('Workflow executed:', report.runId);
-report;
-`;
-
-const POLLING_TEMPLATE = `// 高频轮询示例：返回稳定状态字符串，Core 自动比对 outputChanged 与 lastChangedAt
-const secBucket = Math.floor(Date.now() / 5000);
-const status = secBucket % 2 === 0 ? 'STEADY' : 'ACTIVE';
-
-console.log('Poll tick', execution.taskId, status);
-({
-  bucket: secBucket,
-  status,
+defineWorkflow({
+  name: 'Health Pipeline',
+  trigger: trigger.manual(),
+  overlap: 'SKIP',
+  steps: [
+    step('collect', (ctx): ProbeSnapshot => {
+      const snapshot: ProbeSnapshot = {
+        runId: ctx.runId,
+        source: ctx.triggerSource,
+        checkedAt: Date.now(),
+        healthy: true,
+      };
+      ctx.log.info('Collected snapshot:', snapshot.runId);
+      return snapshot;
+    }),
+    step('summarize', (ctx, prev: ProbeSnapshot) => {
+      return {
+        ...prev,
+        summary: 'OK @ ' + new Date(prev.checkedAt).toISOString(),
+        stepCount: Object.keys(ctx.steps).length,
+      };
+    }),
+  ],
 });
 `;
 
-const EVENT_TEMPLATE = `// 事件响应示例：可通过顶部“发布事件”向总线发送事件触发本任务
-const eventInfo = execution.event;
-if (!eventInfo) {
-  console.warn('No event payload on manual run');
-  ({ triggered: false });
-} else {
-  console.info('Received event:', eventInfo.eventType, JSON.stringify(eventInfo.payload));
-  ({
-    triggered: true,
-    eventType: eventInfo.eventType,
-    payload: eventInfo.payload,
-    depth: execution.chainDepth,
-  });
+const POLLING_TEMPLATE = `// 高频轮询 DSL 示例：使用 run(ctx) 单函数模式，Core 自动比对 outputChanged 与 lastChangedAt
+defineWorkflow({
+  id: 'health-poll',
+  name: 'Health Poll',
+  trigger: trigger.interval(2000),
+  overlap: 'SKIP',
+  enabled: true,
+  run(ctx) {
+    const secBucket = Math.floor(Date.now() / 5000);
+    const status = secBucket % 2 === 0 ? 'STEADY' : 'ACTIVE';
+
+    ctx.log.info('Poll tick', ctx.taskId, status);
+    return {
+      bucket: secBucket,
+      status,
+    };
+  },
+});
+`;
+
+const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过顶部“发布事件”发送 device.alert 事件触发本流水线
+interface AlertInspection {
+  triggered: boolean;
+  severity: string;
+  eventType?: string;
+  payload?: Record<string, unknown>;
 }
+
+defineWorkflow({
+  id: 'event-handler',
+  name: 'Event Handler',
+  trigger: trigger.event('device.alert'),
+  overlap: 'ALLOW_PARALLEL',
+  steps: [
+    step('inspect', (ctx): AlertInspection => {
+      if (!ctx.event) {
+        ctx.log.warn('No event payload on manual run');
+        return { triggered: false, severity: 'none' };
+      }
+      const level = String(ctx.event.payload.level || 'info');
+      ctx.log.info('Received event:', ctx.event.eventType, JSON.stringify(ctx.event.payload));
+      return {
+        triggered: true,
+        severity: level,
+        eventType: ctx.event.eventType,
+        payload: ctx.event.payload,
+      };
+    }),
+    step(
+      'notify',
+      (ctx, prev: AlertInspection) => {
+        ctx.log.warn('Escalating warning alert at chainDepth:', ctx.chainDepth);
+        return {
+          escalated: true,
+          eventType: prev.eventType,
+          severity: prev.severity,
+        };
+      },
+      { when: (_ctx, prev: AlertInspection) => prev.triggered && prev.severity === 'warn' },
+    ),
+  ],
+});
 `;
 
 const {t} = useI18n();
@@ -130,9 +183,9 @@ const selectedId = ref<string | null>(null);
 const isNewDraft = ref<boolean>(false);
 
 const formId = ref<string>('');
-const formName = ref<string>('hello-workflow');
+const formName = ref<string>('Health Pipeline');
 const formTriggerType = ref<WorkflowTriggerType>('MANUAL');
-const formEveryMs = ref<string>('1000');
+const formEveryMs = ref<string>('2000');
 const formCronExpression = ref<string>('0 */5 * * * *');
 const formEventType = ref<string>('device.alert');
 const formOverlapPolicy = ref<OverlapPolicy>('SKIP');
@@ -140,6 +193,9 @@ const formTimeoutMs = ref<string>('');
 const formEnabled = ref<boolean>(true);
 const formCode = ref<string>(BASIC_TEMPLATE);
 const editorKey = ref<string>('draft-init');
+
+const activeHasDsl = ref<boolean>(true);
+const activeDslSteps = ref<string[]>(['collect', 'summarize']);
 
 const tsDiagnostics = ref<ScriptDiagnosticItem[]>([]);
 const historyRuns = ref<ExecutionRun[]>([]);
@@ -256,7 +312,45 @@ function resolveErrorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function applySummaryToForm(summary: WorkflowSummary): void {
+function applyTriggerToForm(trigger: WorkflowTriggerDto): void {
+  formTriggerType.value = trigger.type;
+  if (trigger.type === 'INTERVAL') {
+    formEveryMs.value = trigger.everyMs ? String(trigger.everyMs) : '1000';
+  } else if (trigger.type === 'CRON') {
+    formCronExpression.value = trigger.cronExpression ?? '0 */5 * * * *';
+  } else if (trigger.type === 'EVENT') {
+    formEventType.value = trigger.eventType ?? 'device.alert';
+  }
+}
+
+function applyDslToForm(dsl: WorkflowDslMetadataDto): void {
+  activeHasDsl.value = true;
+  activeDslSteps.value = [...(dsl.steps ?? [])];
+
+  if (isNewDraft.value && dsl.id) {
+    formId.value = dsl.id;
+  }
+  if (dsl.name) {
+    formName.value = dsl.name;
+  }
+  if (dsl.trigger) {
+    applyTriggerToForm(dsl.trigger);
+  }
+  if (dsl.overlapPolicy) {
+    formOverlapPolicy.value = dsl.overlapPolicy;
+  }
+  if (dsl.enabled !== null && dsl.enabled !== undefined) {
+    formEnabled.value = dsl.enabled;
+  }
+  if (dsl.timeoutMs !== null && dsl.timeoutMs !== undefined) {
+    formTimeoutMs.value = String(dsl.timeoutMs);
+  }
+}
+
+function applySummaryToForm(
+  summary: WorkflowSummary,
+  options: {preserveEditor?: boolean} = {},
+): void {
   const def = summary.definition;
   isNewDraft.value = false;
   selectedId.value = def.id;
@@ -264,15 +358,17 @@ function applySummaryToForm(summary: WorkflowSummary): void {
 
   formId.value = def.id;
   formName.value = def.name;
-  formTriggerType.value = def.trigger.type;
-  formEveryMs.value = def.trigger.everyMs ? String(def.trigger.everyMs) : '1000';
-  formCronExpression.value = def.trigger.cronExpression ?? '0 */5 * * * *';
-  formEventType.value = def.trigger.eventType ?? 'device.alert';
+  applyTriggerToForm(def.trigger);
   formOverlapPolicy.value = def.overlapPolicy;
   formTimeoutMs.value = def.timeoutMs ? String(def.timeoutMs) : '';
   formEnabled.value = def.enabled;
-  formCode.value = def.sourceCode || def.script;
-  editorKey.value = def.id;
+  activeHasDsl.value = Boolean(def.hasDsl);
+  activeDslSteps.value = [...(def.steps ?? [])];
+
+  if (!options.preserveEditor) {
+    formCode.value = def.sourceCode || def.script;
+    editorKey.value = def.id;
+  }
 
   inspectedRun.value = summary.snapshot.lastRun ?? null;
 }
@@ -291,10 +387,12 @@ function startNewDraft(preset: 'basic' | 'polling' | 'event' = 'basic'): void {
     formId.value = 'health-poll';
     formName.value = 'Health Poll';
     formTriggerType.value = 'INTERVAL';
-    formEveryMs.value = '1000';
+    formEveryMs.value = '2000';
     formOverlapPolicy.value = 'SKIP';
     formEnabled.value = true;
     formCode.value = POLLING_TEMPLATE;
+    activeHasDsl.value = true;
+    activeDslSteps.value = [];
   } else if (preset === 'event') {
     formId.value = 'event-handler';
     formName.value = 'Event Handler';
@@ -303,13 +401,17 @@ function startNewDraft(preset: 'basic' | 'polling' | 'event' = 'basic'): void {
     formOverlapPolicy.value = 'ALLOW_PARALLEL';
     formEnabled.value = true;
     formCode.value = EVENT_TEMPLATE;
+    activeHasDsl.value = true;
+    activeDslSteps.value = ['inspect', 'notify'];
   } else {
     formId.value = '';
-    formName.value = 'New Workflow';
+    formName.value = 'Health Pipeline';
     formTriggerType.value = 'MANUAL';
     formOverlapPolicy.value = 'SKIP';
     formEnabled.value = true;
     formCode.value = BASIC_TEMPLATE;
+    activeHasDsl.value = true;
+    activeDslSteps.value = ['collect', 'summarize'];
   }
 
   formTimeoutMs.value = '';
@@ -466,7 +568,16 @@ async function handleValidate(): Promise<void> {
       `${formId.value.trim() || 'workflow'}.js`,
     );
     if (res.valid) {
-      infoBanner.value = t('workflows.validationPassed');
+      if (res.hasDsl && res.dsl) {
+        applyDslToForm(res.dsl);
+        infoBanner.value = t('workflows.validationDslPassed', {
+          steps: res.dsl.steps.length,
+        });
+      } else {
+        activeHasDsl.value = false;
+        activeDslSteps.value = [];
+        infoBanner.value = t('workflows.validationPassed');
+      }
     } else {
       errorBanner.value = t('workflows.validationFailed', {
         message: res.errorMessage ?? 'Syntax error',
@@ -524,9 +635,7 @@ async function persistWorkflow(silentSuccess = false): Promise<WorkflowSummary |
     );
   }
 
-  isNewDraft.value = false;
-  selectedId.value = saved.definition.id;
-  formId.value = saved.definition.id;
+  applySummaryToForm(saved, {preserveEditor: true});
 
   if (!silentSuccess) {
     infoBanner.value = t('workflows.saveSuccess');
@@ -851,6 +960,12 @@ onUnmounted(() => {
                     item.definition.name
                   }}</span>
                   <span
+                    v-if="item.definition.hasDsl"
+                    class="wf-dsl-pill"
+                  >
+                    {{ t('workflows.dslTag') }}
+                  </span>
+                  <span
                     v-if="item.snapshot.lastRun"
                     :class="[
                       'wf-mini-status',
@@ -868,6 +983,14 @@ onUnmounted(() => {
                   <code>{{ item.definition.id }}</code>
                   <span>·</span>
                   <span>{{ formatTriggerBadge(item.definition.trigger) }}</span>
+                  <template v-if="item.definition.steps && item.definition.steps.length > 0">
+                    <span>·</span>
+                    <span>{{
+                      t('workflows.dslStepsCount', {
+                        count: item.definition.steps.length,
+                      })
+                    }}</span>
+                  </template>
                   <span class="wf-task-item__runs">
                     {{
                       t('workflows.totalRunsLabel', {
@@ -913,13 +1036,36 @@ onUnmounted(() => {
         <!-- 左侧下半部分：当前工作流配置表单 -->
         <section class="wf-rail-config-section">
           <div class="wf-rail-header wf-rail-header--config">
-            <span class="wf-rail-title">{{ t('workflows.configTitle') }}</span>
+            <div class="wf-rail-header__left">
+              <span class="wf-rail-title">{{ t('workflows.configTitle') }}</span>
+              <span v-if="activeHasDsl" class="wf-dsl-pill">
+                {{ t('workflows.dslTag') }}
+              </span>
+            </div>
             <FlBadge variant="outline">
               <template v-if="isNewDraft">{{
                 t('workflows.unsavedTag')
               }}</template>
               <code v-else>{{ selectedId }}</code>
             </FlBadge>
+          </div>
+
+          <div v-if="activeHasDsl" class="wf-dsl-summary">
+            <span class="wf-dsl-summary__hint">{{
+              t('workflows.dslSyncedHint')
+            }}</span>
+            <div
+              v-if="activeDslSteps.length > 0"
+              class="wf-dsl-summary__steps"
+            >
+              <span
+                v-for="(stepName, idx) in activeDslSteps"
+                :key="`${stepName}-${idx}`"
+                class="wf-dsl-step-chip"
+              >
+                {{ idx + 1 }}. {{ stepName }}
+              </span>
+            </div>
           </div>
 
           <div class="wf-config-form">
@@ -1038,6 +1184,13 @@ onUnmounted(() => {
             <code class="wf-toolbar__id">{{
               isNewDraft ? t('workflows.unsavedTag') : selectedId
             }}</code>
+            <FlBadge v-if="activeHasDsl" variant="outline">
+              {{
+                activeDslSteps.length > 0
+                  ? `${t('workflows.dslTag')} · ${t('workflows.dslStepsCount', {count: activeDslSteps.length})}`
+                  : t('workflows.dslTag')
+              }}
+            </FlBadge>
             <FlBadge
               v-if="selectedSummary && selectedSummary.snapshot.activeRuns > 0"
               variant="solid"
@@ -1524,6 +1677,51 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 500;
   color: var(--fl-fg-secondary);
+}
+
+.wf-dsl-pill {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background-color: var(--fl-bg-subtle);
+  font-family: var(--fl-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--fl-fg-secondary);
+}
+
+.wf-dsl-summary {
+  padding: 6px 8px;
+  border-radius: var(--fl-radius-md);
+  border: 1px solid var(--fl-border-subtle);
+  background-color: var(--fl-bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wf-dsl-summary__hint {
+  font-size: 11px;
+  color: var(--fl-fg-muted);
+  line-height: 1.35;
+}
+
+.wf-dsl-summary__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wf-dsl-step-chip {
+  padding: 1px 6px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-subtle);
+  background-color: var(--fl-bg-surface);
+  font-family: var(--fl-font-mono);
+  font-size: 10.5px;
+  color: var(--fl-fg-primary);
 }
 
 .wf-icon-text-btn {
