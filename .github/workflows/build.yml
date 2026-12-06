@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: '是否发布 GitHub Release 与 Docker 镜像（基于 CHANGELOG 生成变更说明并上传产物）'
+        description: '是否发布 GitHub Release、Docker 镜像并部署 GitHub Pages（基于 CHANGELOG 生成变更说明并上传产物）'
         type: boolean
         required: true
         default: false
@@ -391,3 +391,54 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           files: release-assets/*
           fail_on_unmatched_files: true
+
+  pages:
+    name: Deploy GitHub Pages
+    needs:
+      - prepare
+      - release
+    if: needs.prepare.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build Web for GitHub Pages
+        working-directory: web
+        env:
+          VITE_PUBLIC_BASE: ${{ steps.pages.outputs.base_path }}
+        run: npm run build
+
+      - name: Add .nojekyll marker
+        run: touch web/dist/.nojekyll
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
