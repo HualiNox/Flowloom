@@ -1,33 +1,48 @@
 <script setup lang="ts">
 /**
- * 工作流目录总览视图（Workflows Catalog）。
- * 采用高对比度工程控制台骨架：汇总指标条 + 搜索筛选与模板快捷入口 + 流程拓扑预览数据表，
- * 支持单行直接触发运行，点击工作流行进入专属工作流详情页（/workflows/:workflowId）。
+ * Buildkite 风格流水线总览视图（Pipelines Dashboard）：
+ * - 顶部 4 格高对比工程指标条（总流水线、启用数、实时运行、历史成功率）；
+ * - 工具栏（名称/ID 搜索 + 状态筛选 + 模板快捷创建）；
+ * - 流水线卡片列表：左侧状态指示 + 名称/ID/触发器/目标设备，中部最近一次构建摘要（#构建号、备注、状态与耗时，点击直达该构建），
+ *   右侧 25 根柱状构建历史 Sparkline（点击任意柱条直达对应构建）与「新建运行（New Build）」按钮。
  */
 
 import {
-  ArrowRight,
-  CalendarClock,
+  CheckCircle2,
+  ChevronRight,
   Clock,
+  Loader2,
   Play,
   Plus,
-  Radio,
   RefreshCw,
   Search,
+  Server,
+  Square,
   Workflow,
   X,
+  XCircle,
 } from '@lucide/vue';
 import {computed, onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
+import {listAgents} from '@/api/agent/agentApi';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
 import {WORKFLOW_ERROR_CODE} from '@/api/workflow/errorCodes';
-import type {WorkflowSummary} from '@/api/workflow/types';
+import type {
+  ExecutionRun,
+  ExecutionStatus,
+  WorkflowSummary,
+} from '@/api/workflow/types';
 import {listWorkflows, runWorkflow} from '@/api/workflow/workflowApi';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
+import BuildHistorySparkline from '@/components/workflow/BuildHistorySparkline.vue';
+import NewBuildModal, {
+  type NewBuildPayload,
+} from '@/components/workflow/NewBuildModal.vue';
+import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
@@ -35,9 +50,7 @@ import {
   formatDurationCompact,
   formatRunTimestamp,
   formatTriggerLabel,
-  getExecutionStatusTone,
   parseWorkflowOutlineFromSource,
-  WORKFLOW_TEMPLATES,
   type WorkflowTemplateKey,
 } from '@/utils/workflowTemplates';
 
@@ -45,20 +58,23 @@ type CatalogFilterKey = 'all' | 'enabled' | 'paused' | 'failed';
 
 const {t} = useI18n();
 const router = useRouter();
+const {cachedAgents, cacheAgentList} = useAgentsCache();
 const {refreshStatus, clearLocalSession} = useAuthSession();
 const {topbarActionsTarget, loggingOut} = useConsoleShell();
 
 const workflows = ref<WorkflowSummary[]>([]);
 const loading = ref<boolean>(true);
 const refreshing = ref<boolean>(false);
-const runningRowId = ref<string | null>(null);
 
 const searchQuery = ref<string>('');
 const activeFilter = ref<CatalogFilterKey>('all');
 
-
 const errorBanner = ref<string | null>(null);
 const infoBanner = ref<string | null>(null);
+
+const newBuildTarget = ref<WorkflowSummary | null>(null);
+const submittingBuild = ref<boolean>(false);
+const modalError = ref<string | null>(null);
 
 let abortController: AbortController | null = null;
 let livePollTimer: ReturnType<typeof setInterval> | null = null;
@@ -109,6 +125,10 @@ const successRateText = computed<string>(() => {
   const pct = (succeededRunsCount.value / finished) * 100;
   return `${pct.toFixed(pct === 100 ? 0 : 1)}%`;
 });
+
+const defaultAgent = computed(
+  () => cachedAgents.value.find((a) => a.isDefault) ?? null,
+);
 
 const filteredWorkflows = computed<WorkflowSummary[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -225,38 +245,77 @@ async function fetchWorkflows(options: {silent?: boolean} = {}): Promise<void> {
   }
 }
 
-function getPipelineSteps(item: WorkflowSummary): string[] {
+async function refreshAgentsQuietly(): Promise<void> {
+  try {
+    const res = await listAgents();
+    cacheAgentList(res.agents);
+  } catch {
+    // 忽略静默拉取失败
+  }
+}
+
+function getStepCount(item: WorkflowSummary): number {
   const outline = parseWorkflowOutlineFromSource(
     item.definition.sourceCode || item.definition.script,
     item.definition.steps,
   );
-  return outline.steps.map((s) => s.name);
+  return outline.steps.length;
 }
 
-function healthSucceededPercent(item: WorkflowSummary): number {
-  const finished = item.snapshot.succeededRuns + item.snapshot.failedRuns;
-  if (finished === 0) {
-    return 0;
+function resolvePipelineAgentLabel(item: WorkflowSummary): string {
+  const explicitId = item.definition.agentId?.trim();
+  if (explicitId) {
+    const matched = cachedAgents.value.find((a) => a.id === explicitId);
+    return matched?.hostname || explicitId.slice(0, 10);
   }
-  return Math.round((item.snapshot.succeededRuns / finished) * 100);
-}
-
-function healthFailedPercent(item: WorkflowSummary): number {
-  const finished = item.snapshot.succeededRuns + item.snapshot.failedRuns;
-  if (finished === 0) {
-    return 0;
+  if (defaultAgent.value) {
+    return `${defaultAgent.value.hostname || defaultAgent.value.id.slice(0, 10)}`;
   }
-  return Math.round((item.snapshot.failedRuns / finished) * 100);
+  return t('workflows.form.agentDefaultUnset');
 }
 
-async function openWorkflowDetail(
+function statusTone(
+  status?: ExecutionStatus | null,
+): 'ok' | 'info' | 'error' | 'neutral' {
+  switch (status) {
+    case 'SUCCEEDED':
+      return 'ok';
+    case 'RUNNING':
+    case 'PENDING':
+      return 'info';
+    case 'FAILED':
+    case 'TIMEOUT':
+      return 'error';
+    default:
+      return 'neutral';
+  }
+}
+
+function latestRunMessage(run: ExecutionRun): string {
+  const msg = run.message?.trim();
+  if (msg) {
+    return msg;
+  }
+  return t('workflows.buildkite.defaultBuildMessage', {
+    source: t(`workflows.sourceLabels.${run.triggerSource}`),
+  });
+}
+
+async function openPipeline(
   workflowId: string,
-  tab?: 'overview' | 'runs' | 'code' | 'settings',
+  options?: {tab?: 'builds' | 'code' | 'settings'; runId?: string},
 ): Promise<void> {
+  const query: Record<string, string> = {};
+  if (options?.tab) {
+    query.tab = options.tab;
+  }
+  if (options?.runId) {
+    query.runId = options.runId;
+  }
   await router.push({
     name: ROUTE_NAMES.WORKFLOW_DETAIL,
     params: {workflowId},
-    query: tab ? {tab} : undefined,
+    query: Object.keys(query).length > 0 ? query : undefined,
   });
 }
 
@@ -267,40 +326,39 @@ async function openNewWorkflow(template?: WorkflowTemplateKey): Promise<void> {
   });
 }
 
-async function handleQuickRun(
-  event: MouseEvent,
-  item: WorkflowSummary,
-): Promise<void> {
+function openNewBuildDialog(event: MouseEvent, item: WorkflowSummary): void {
   event.stopPropagation();
-  if (runningRowId.value) {
+  modalError.value = null;
+  newBuildTarget.value = item;
+  void refreshAgentsQuietly();
+}
+
+async function handleSubmitNewBuild(payload: NewBuildPayload): Promise<void> {
+  const target = newBuildTarget.value;
+  if (!target || submittingBuild.value) {
     return;
   }
-  const id = item.definition.id;
-  runningRowId.value = id;
-  errorBanner.value = null;
-  infoBanner.value = null;
-
+  submittingBuild.value = true;
+  modalError.value = null;
   try {
-    const run = await runWorkflow(id, {async: false});
-    await fetchWorkflows({silent: true});
-    if (run.status === 'FAILED' || run.status === 'TIMEOUT') {
-      errorBanner.value =
-        run.errorMessage ||
-        t('workflows.catalog.quickRunFailed', {name: item.definition.name});
-    } else {
-      infoBanner.value = t('workflows.catalog.quickRunDone', {
-        name: item.definition.name,
-        status: t(`workflows.statusLabels.${run.status}`),
-        duration: formatDurationCompact(run.durationMs),
-      });
-    }
+    const run = await runWorkflow(target.definition.id, {
+      async: true,
+      message: payload.message,
+      agentId: payload.agentId,
+      bindings: payload.bindings,
+    });
+    newBuildTarget.value = null;
+    await openPipeline(target.definition.id, {
+      tab: 'builds',
+      runId: run.runId,
+    });
   } catch (error) {
     if (await handleApiAuthError(error)) {
       return;
     }
-    errorBanner.value = resolveErrorText(error, 'Execution failed');
+    modalError.value = resolveErrorText(error, 'Execution failed');
   } finally {
-    runningRowId.value = null;
+    submittingBuild.value = false;
   }
 }
 
@@ -311,6 +369,7 @@ function resetFilters(): void {
 
 onMounted(() => {
   void fetchWorkflows();
+  void refreshAgentsQuietly();
   livePollTimer = setInterval(() => {
     if (activeRunsCount.value > 0) {
       void fetchWorkflows({silent: true});
@@ -328,7 +387,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="wf-catalog">
+  <div class="bk-catalog">
     <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
       <FlButton
         variant="secondary"
@@ -352,10 +411,10 @@ onUnmounted(() => {
       </FlButton>
     </Teleport>
 
-    <header class="wf-catalog__header">
+    <header class="bk-catalog__header">
       <div>
-        <h1 class="wf-catalog__title">{{ t('workflows.title') }}</h1>
-        <p class="wf-catalog__subtitle">
+        <h1 class="bk-catalog__title">{{ t('workflows.title') }}</h1>
+        <p class="bk-catalog__subtitle">
           {{ t('workflows.catalog.subtitle') }}
         </p>
       </div>
@@ -363,11 +422,11 @@ onUnmounted(() => {
 
     <Transition name="fl-fade-slide">
       <FlAlert v-if="errorBanner" variant="error">
-        <div class="wf-alert-row">
+        <div class="bk-alert-row">
           <span>{{ errorBanner }}</span>
           <button
             type="button"
-            class="wf-icon-btn"
+            class="bk-icon-btn"
             :aria-label="t('workflows.closeAlert')"
             @click="errorBanner = null"
           >
@@ -379,11 +438,11 @@ onUnmounted(() => {
 
     <Transition name="fl-fade-slide">
       <FlAlert v-if="infoBanner" variant="success">
-        <div class="wf-alert-row">
+        <div class="bk-alert-row">
           <span>{{ infoBanner }}</span>
           <button
             type="button"
-            class="wf-icon-btn"
+            class="bk-icon-btn"
             :aria-label="t('workflows.closeAlert')"
             @click="infoBanner = null"
           >
@@ -393,65 +452,65 @@ onUnmounted(() => {
       </FlAlert>
     </Transition>
 
-    <!-- 顶部 4 格高对比度汇总指标条 -->
-    <section class="wf-summary-strip" aria-label="Workflow summary">
-      <div class="wf-summary-cell">
-        <span class="wf-summary-cell__label">
+    <!-- 顶部 4 格汇总指标条 -->
+    <section class="bk-metrics-strip" aria-label="Pipeline metrics">
+      <div class="bk-metric-cell">
+        <span class="bk-metric-cell__label">
           {{ t('workflows.catalog.metricTotal') }}
         </span>
-        <div class="wf-summary-cell__row">
-          <span class="wf-summary-cell__value">{{ workflows.length }}</span>
-          <span class="wf-summary-cell__sub">
+        <div class="bk-metric-cell__row">
+          <span class="bk-metric-cell__value">{{ workflows.length }}</span>
+          <span class="bk-metric-cell__sub">
             {{ t('workflows.catalog.pausedSub', {count: pausedCount}) }}
           </span>
         </div>
       </div>
 
-      <div class="wf-summary-cell">
-        <span class="wf-summary-cell__label">
+      <div class="bk-metric-cell">
+        <span class="bk-metric-cell__label">
           {{ t('workflows.catalog.metricEnabled') }}
         </span>
-        <div class="wf-summary-cell__row">
+        <div class="bk-metric-cell__row">
           <span
-            :class="[
-              'wf-dot',
-              enabledCount > 0 ? 'wf-dot--ok' : 'wf-dot--neutral',
-            ]"
+            class="bk-dot"
+            :class="enabledCount > 0 ? 'bk-dot--ok' : 'bk-dot--neutral'"
             aria-hidden="true"
           />
-          <span class="wf-summary-cell__value">
+          <span class="bk-metric-cell__value">
             {{ enabledCount }}
-            <span class="wf-summary-cell__denom">/ {{ workflows.length }}</span>
+            <span class="bk-metric-cell__denom">/ {{ workflows.length }}</span>
           </span>
         </div>
       </div>
 
-      <div class="wf-summary-cell">
-        <span class="wf-summary-cell__label">
+      <div class="bk-metric-cell">
+        <span class="bk-metric-cell__label">
           {{ t('workflows.catalog.metricActiveRuns') }}
         </span>
-        <div class="wf-summary-cell__row">
+        <div class="bk-metric-cell__row">
           <span
-            :class="[
-              'wf-dot',
-              activeRunsCount > 0 ? 'wf-dot--info wf-dot--pulse' : 'wf-dot--neutral',
-            ]"
+            class="bk-dot"
+            :class="
+              activeRunsCount > 0
+                ? 'bk-dot--info bk-dot--pulse'
+                : 'bk-dot--neutral'
+            "
             aria-hidden="true"
           />
-          <span class="wf-summary-cell__value">{{ activeRunsCount }}</span>
-          <span class="wf-summary-cell__sub">
+          <span class="bk-metric-cell__value">{{ activeRunsCount }}</span>
+          <span class="bk-metric-cell__sub">
             {{ t('workflows.totalRunsLabel', {count: totalRunsCount}) }}
           </span>
         </div>
       </div>
 
-      <div class="wf-summary-cell">
-        <span class="wf-summary-cell__label">
+      <div class="bk-metric-cell">
+        <span class="bk-metric-cell__label">
           {{ t('workflows.catalog.metricSuccessRate') }}
         </span>
-        <div class="wf-summary-cell__row">
-          <span class="wf-summary-cell__value">{{ successRateText }}</span>
-          <span class="wf-summary-cell__sub">
+        <div class="bk-metric-cell__row">
+          <span class="bk-metric-cell__value">{{ successRateText }}</span>
+          <span class="bk-metric-cell__sub">
             {{
               totalRunsCount > 0
                 ? t('dashboard.metrics.runsBreakdown', {
@@ -465,94 +524,79 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 筛选工具栏与模板快捷入口 -->
-    <section class="wf-toolbar">
-      <div class="wf-toolbar__left">
-        <div class="wf-search">
-          <Search :size="14" class="wf-search__icon" aria-hidden="true" />
+    <!-- 搜索、筛选与快捷模板栏 -->
+    <section class="bk-toolbar">
+      <div class="bk-toolbar__left">
+        <div class="bk-search">
+          <Search :size="14" class="bk-search__icon" aria-hidden="true" />
           <input
             v-model="searchQuery"
             type="search"
-            class="wf-search__input"
+            class="bk-search__input"
             :placeholder="t('workflows.catalog.searchPlaceholder')"
           />
         </div>
 
-        <div class="wf-filter-group" role="tablist">
+        <div class="bk-filter-group" role="tablist">
           <button
             type="button"
             role="tab"
             :aria-selected="activeFilter === 'all'"
-            :class="[
-              'wf-filter-btn',
-              {'wf-filter-btn--active': activeFilter === 'all'},
-            ]"
+            class="bk-filter-btn"
+            :class="{'bk-filter-btn--active': activeFilter === 'all'}"
             @click="activeFilter = 'all'"
           >
             <span>{{ t('workflows.catalog.filterAll') }}</span>
-            <span class="wf-filter-btn__count">{{ workflows.length }}</span>
+            <span class="bk-filter-btn__count">{{ workflows.length }}</span>
           </button>
 
           <button
             type="button"
             role="tab"
             :aria-selected="activeFilter === 'enabled'"
-            :class="[
-              'wf-filter-btn',
-              {'wf-filter-btn--active': activeFilter === 'enabled'},
-            ]"
+            class="bk-filter-btn"
+            :class="{'bk-filter-btn--active': activeFilter === 'enabled'}"
             @click="activeFilter = 'enabled'"
           >
             <span>{{ t('workflows.catalog.filterEnabled') }}</span>
-            <span class="wf-filter-btn__count">{{ enabledCount }}</span>
+            <span class="bk-filter-btn__count">{{ enabledCount }}</span>
           </button>
 
           <button
             type="button"
             role="tab"
             :aria-selected="activeFilter === 'paused'"
-            :class="[
-              'wf-filter-btn',
-              {'wf-filter-btn--active': activeFilter === 'paused'},
-            ]"
+            class="bk-filter-btn"
+            :class="{'bk-filter-btn--active': activeFilter === 'paused'}"
             @click="activeFilter = 'paused'"
           >
             <span>{{ t('workflows.catalog.filterPaused') }}</span>
-            <span class="wf-filter-btn__count">{{ pausedCount }}</span>
+            <span class="bk-filter-btn__count">{{ pausedCount }}</span>
           </button>
 
           <button
             type="button"
             role="tab"
             :aria-selected="activeFilter === 'failed'"
-            :class="[
-              'wf-filter-btn',
-              {'wf-filter-btn--active': activeFilter === 'failed'},
-            ]"
+            class="bk-filter-btn"
+            :class="{'bk-filter-btn--active': activeFilter === 'failed'}"
             @click="activeFilter = 'failed'"
           >
             <span>{{ t('workflows.catalog.filterFailed') }}</span>
-            <span
-              :class="[
-                'wf-filter-btn__count',
-                {'wf-filter-btn__count--error': failedWorkflowsCount > 0},
-              ]"
-            >
-              {{ failedWorkflowsCount }}
-            </span>
+            <span class="bk-filter-btn__count">{{ failedWorkflowsCount }}</span>
           </button>
         </div>
       </div>
 
-      <div class="wf-toolbar__templates">
-        <span class="wf-toolbar__templates-label">
-          {{ t('workflows.templatesTitle') }}:
-        </span>
+      <div class="bk-toolbar__templates">
+        <span class="bk-toolbar__tpl-label">{{
+          t('workflows.templatesTitle')
+        }}</span>
         <button
           v-for="tplKey in templateOrder"
           :key="tplKey"
           type="button"
-          class="wf-tpl-pill"
+          class="bk-tpl-chip"
           @click="openNewWorkflow(tplKey)"
         >
           <Plus :size="11" aria-hidden="true" />
@@ -561,334 +605,244 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 主内容区：加载态 / 空态（含模板引导卡片）/ 工作流拓扑数据表 -->
-    <section class="wf-table-panel">
-      <div v-if="loading && workflows.length === 0" class="wf-empty-box">
-        <span class="wf-empty-box__desc">{{ t('workflows.loadingList') }}</span>
-      </div>
+    <!-- 加载 / 空态 -->
+    <div v-if="loading" class="bk-empty-panel">
+      <Loader2 :size="18" class="bk-spin" aria-hidden="true" />
+      <span>{{ t('workflows.loadingList') }}</span>
+    </div>
 
-      <div v-else-if="workflows.length === 0" class="wf-empty-box">
-        <div class="wf-empty-box__icon">
-          <Workflow :size="22" aria-hidden="true" />
-        </div>
-        <h2 class="wf-empty-box__title">{{ t('workflows.emptyTitle') }}</h2>
-        <p class="wf-empty-box__desc">{{ t('workflows.emptyDescription') }}</p>
-
-        <div class="wf-starter-grid">
-          <button
-            v-for="tplKey in templateOrder"
-            :key="tplKey"
-            type="button"
-            class="wf-starter-card"
-            @click="openNewWorkflow(tplKey)"
-          >
-            <div class="wf-starter-card__head">
-              <span class="wf-starter-card__name">
-                {{ t(`workflows.templates.${tplKey}`) }}
-              </span>
-              <code class="wf-mono-chip">
-                {{ WORKFLOW_TEMPLATES[tplKey].triggerType }}
-              </code>
-            </div>
-            <div class="wf-starter-card__chain">
-              <template v-if="WORKFLOW_TEMPLATES[tplKey].steps.length > 0">
-                <template
-                  v-for="(stepName, idx) in WORKFLOW_TEMPLATES[tplKey].steps"
-                  :key="stepName"
-                >
-                  <span v-if="idx > 0" class="wf-step-arrow">→</span>
-                  <span class="wf-step-chip">{{ stepName }}</span>
-                </template>
-              </template>
-              <span v-else class="wf-step-chip">run(ctx)</span>
-            </div>
-            <span class="wf-starter-card__cta">
-              <span>{{ t('workflows.catalog.useTemplate') }}</span>
-              <ArrowRight :size="12" aria-hidden="true" />
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <div v-else-if="filteredWorkflows.length === 0" class="wf-empty-box">
-        <p class="wf-empty-box__desc">{{ t('workflows.catalog.noMatches') }}</p>
-        <FlButton variant="secondary" size="sm" @click="resetFilters">
-          {{ t('workflows.catalog.resetFilters') }}
+    <div v-else-if="workflows.length === 0" class="bk-empty-panel">
+      <Workflow :size="26" class="bk-empty-panel__icon" aria-hidden="true" />
+      <h2 class="bk-empty-panel__title">{{ t('workflows.emptyTitle') }}</h2>
+      <p class="bk-empty-panel__desc">{{ t('workflows.emptyDescription') }}</p>
+      <div class="bk-empty-panel__actions">
+        <FlButton variant="primary" size="sm" @click="openNewWorkflow('basic')">
+          <Plus :size="13" aria-hidden="true" />
+          <span>{{ t('workflows.newAction') }}</span>
         </FlButton>
       </div>
+    </div>
 
-      <div v-else class="wf-table-wrap">
-        <table class="wf-table">
-          <thead>
-            <tr>
-              <th>{{ t('workflows.catalog.colWorkflow') }}</th>
-              <th>{{ t('workflows.catalog.colPipeline') }}</th>
-              <th class="wf-col--hide-md">
-                {{ t('workflows.catalog.colTrigger') }}
-              </th>
-              <th>{{ t('workflows.catalog.colLatestRun') }}</th>
-              <th class="wf-col--hide-sm wf-col--right">
-                {{ t('workflows.catalog.colHealth') }}
-              </th>
-              <th class="wf-col--right">
-                {{ t('workflows.catalog.colActions') }}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="item in filteredWorkflows"
-              :key="item.definition.id"
-              class="wf-table__row"
-              @click="openWorkflowDetail(item.definition.id)"
+    <div v-else-if="filteredWorkflows.length === 0" class="bk-empty-panel">
+      <p class="bk-empty-panel__desc">{{ t('workflows.catalog.noMatches') }}</p>
+      <FlButton variant="secondary" size="sm" @click="resetFilters">
+        {{ t('workflows.catalog.resetFilters') }}
+      </FlButton>
+    </div>
+
+    <!-- Buildkite 风格流水线卡片列表 -->
+    <section v-else class="bk-pipeline-list" aria-label="Pipelines">
+      <article
+        v-for="item in filteredWorkflows"
+        :key="item.definition.id"
+        class="bk-pipeline-card"
+        :class="`bk-pipeline-card--${statusTone(item.snapshot.lastRun?.status)}`"
+        @click="openPipeline(item.definition.id)"
+      >
+        <!-- 左列：流水线标识与元信息 -->
+        <div class="bk-pipeline-card__identity">
+          <div class="bk-pipeline-card__title-row">
+            <span
+              class="bk-status-dot"
+              :class="`bk-status-dot--${statusTone(item.snapshot.lastRun?.status)}`"
+              aria-hidden="true"
+            />
+            <span class="bk-pipeline-card__name">
+              {{ item.definition.name }}
+            </span>
+            <code class="bk-pipeline-card__id">{{ item.definition.id }}</code>
+            <span
+              v-if="!item.definition.enabled"
+              class="bk-state-pill bk-state-pill--paused"
             >
-              <!-- 工作流名称与状态 -->
-              <td>
-                <div class="wf-name-cell">
-                  <span
-                    :class="[
-                      'wf-dot',
-                      item.snapshot.activeRuns > 0
-                        ? 'wf-dot--info wf-dot--pulse'
-                        : item.definition.enabled
-                          ? 'wf-dot--ok'
-                          : 'wf-dot--neutral',
-                    ]"
-                    :title="
-                      item.snapshot.activeRuns > 0
-                        ? t('workflows.runningTag')
-                        : item.definition.enabled
-                          ? t('workflows.enabledTag')
-                          : t('workflows.pausedTag')
-                    "
-                  />
-                  <div class="wf-name-cell__meta">
-                    <div class="wf-name-cell__top">
-                      <span class="wf-name-cell__name">
-                        {{ item.definition.name }}
-                      </span>
-                      <span
-                        v-if="item.definition.hasDsl"
-                        class="wf-dsl-badge"
-                      >
-                        {{ t('workflows.dslTag') }}
-                      </span>
-                      <span
-                        v-if="!item.definition.enabled"
-                        class="wf-paused-badge"
-                      >
-                        {{ t('workflows.pausedTag') }}
-                      </span>
-                    </div>
-                    <code class="wf-name-cell__id">
-                      {{ item.definition.id }}
-                    </code>
-                  </div>
-                </div>
-              </td>
+              {{ t('workflows.pausedTag') }}
+            </span>
+            <span
+              v-if="item.snapshot.activeRuns > 0"
+              class="bk-state-pill bk-state-pill--running"
+            >
+              <Loader2 :size="10" class="bk-spin" aria-hidden="true" />
+              <span>{{ item.snapshot.activeRuns }}</span>
+            </span>
+          </div>
 
-              <!-- 流水线步骤链预览 -->
-              <td>
-                <div class="wf-chain">
-                  <template v-if="getPipelineSteps(item).length > 0">
-                    <template
-                      v-for="(stepName, idx) in getPipelineSteps(item).slice(
-                        0,
-                        3,
-                      )"
-                      :key="`${item.definition.id}-${idx}-${stepName}`"
-                    >
-                      <span v-if="idx > 0" class="wf-step-arrow">→</span>
-                      <span class="wf-step-chip">{{ stepName }}</span>
-                    </template>
-                    <span
-                      v-if="getPipelineSteps(item).length > 3"
-                      class="wf-step-more"
-                    >
-                      +{{ getPipelineSteps(item).length - 3 }}
-                    </span>
-                  </template>
-                  <span v-else class="wf-step-chip wf-step-chip--fn">
-                    run(ctx)
-                  </span>
-                </div>
-              </td>
+          <div class="bk-pipeline-card__sub-row">
+            <span class="bk-sub-chip">
+              <Clock :size="11" aria-hidden="true" />
+              <span>
+                {{
+                  formatTriggerLabel(
+                    item.definition.trigger,
+                    t('workflows.triggers.MANUAL'),
+                  )
+                }}
+              </span>
+            </span>
 
-              <!-- 触发器 -->
-              <td class="wf-col--hide-md">
-                <span class="wf-trigger-cell">
-                  <Clock
-                    v-if="item.definition.trigger.type === 'INTERVAL'"
-                    :size="13"
-                    aria-hidden="true"
-                  />
-                  <CalendarClock
-                    v-else-if="item.definition.trigger.type === 'CRON'"
-                    :size="13"
-                    aria-hidden="true"
-                  />
-                  <Radio
-                    v-else-if="item.definition.trigger.type === 'EVENT'"
-                    :size="13"
-                    aria-hidden="true"
-                  />
-                  <Play v-else :size="12" aria-hidden="true" />
-                  <code class="wf-trigger-cell__text">
-                    {{
-                      formatTriggerLabel(
-                        item.definition.trigger,
-                        t('workflows.triggers.MANUAL'),
-                      )
-                    }}
-                  </code>
-                </span>
-              </td>
+            <span class="bk-sub-chip">
+              <Server :size="11" aria-hidden="true" />
+              <span class="bk-mono">{{ resolvePipelineAgentLabel(item) }}</span>
+            </span>
 
-              <!-- 最近运行 -->
-              <td>
-                <div v-if="item.snapshot.lastRun" class="wf-lastrun">
-                  <span
-                    :class="[
-                      'wf-status-pill',
-                      `wf-status-pill--${getExecutionStatusTone(item.snapshot.lastRun.status)}`,
-                    ]"
-                  >
-                    {{
-                      t(`workflows.statusLabels.${item.snapshot.lastRun.status}`)
-                    }}
-                  </span>
-                  <span class="wf-lastrun__meta">
-                    {{ formatDurationCompact(item.snapshot.lastRun.durationMs) }}
-                    ·
-                    {{ formatRunTimestamp(item.snapshot.lastRun.startedAt) }}
-                  </span>
-                </div>
-                <span v-else class="wf-cell-muted">
-                  {{ t('dashboard.workflowsPanel.neverRun') }}
-                </span>
-              </td>
+            <span v-if="getStepCount(item) > 0" class="bk-sub-chip">
+              {{ t('workflows.dslStepsCount', {count: getStepCount(item)}) }}
+            </span>
 
-              <!-- 运行统计与健康条 -->
-              <td class="wf-col--hide-sm wf-col--right">
-                <div class="wf-health-cell">
-                  <div class="wf-health-cell__nums">
-                    <span class="wf-health-cell__total">
-                      {{ item.snapshot.totalRuns }}
-                    </span>
-                    <span
-                      v-if="item.snapshot.totalRuns > 0"
-                      class="wf-health-cell__split"
-                    >
-                      <span class="wf-num-ok">
-                        {{ item.snapshot.succeededRuns }}
-                      </span>
-                      /
-                      <span
-                        :class="{
-                          'wf-num-err': item.snapshot.failedRuns > 0,
-                        }"
-                      >
-                        {{ item.snapshot.failedRuns }}
-                      </span>
-                    </span>
-                  </div>
-                  <div
-                    v-if="
-                      item.snapshot.succeededRuns + item.snapshot.failedRuns > 0
-                    "
-                    class="wf-health-bar"
-                    aria-hidden="true"
-                  >
-                    <span
-                      class="wf-health-bar__ok"
-                      :style="{width: `${healthSucceededPercent(item)}%`}"
-                    />
-                    <span
-                      class="wf-health-bar__err"
-                      :style="{width: `${healthFailedPercent(item)}%`}"
-                    />
-                  </div>
-                </div>
-              </td>
+            <span class="bk-sub-chip bk-sub-chip--muted">
+              {{
+                t('workflows.buildkite.buildsCountMeta', {
+                  count: item.snapshot.totalRuns,
+                })
+              }}
+            </span>
+          </div>
+        </div>
 
-              <!-- 操作列 -->
-              <td class="wf-col--right" @click.stop>
-                <div class="wf-row-actions">
-                  <FlButton
-                    variant="secondary"
-                    size="sm"
-                    :loading="runningRowId === item.definition.id"
-                    :disabled="
-                      runningRowId !== null &&
-                      runningRowId !== item.definition.id
-                    "
-                    @click="handleQuickRun($event, item)"
-                  >
-                    <Play
-                      v-if="runningRowId !== item.definition.id"
-                      :size="12"
-                      aria-hidden="true"
-                    />
-                    <span>{{ t('workflows.actions.runSync') }}</span>
-                  </FlButton>
+        <!-- 中列：最近一次构建摘要（点击直达构建详情） -->
+        <div class="bk-pipeline-card__latest">
+          <button
+            v-if="item.snapshot.lastRun"
+            type="button"
+            class="bk-latest-btn"
+            @click.stop="
+              openPipeline(item.definition.id, {
+                tab: 'builds',
+                runId: item.snapshot.lastRun.runId,
+              })
+            "
+          >
+            <div class="bk-latest-btn__top">
+              <span
+                class="bk-latest-icon"
+                :class="`bk-latest-icon--${statusTone(item.snapshot.lastRun.status)}`"
+              >
+                <Loader2
+                  v-if="
+                    item.snapshot.lastRun.status === 'RUNNING' ||
+                    item.snapshot.lastRun.status === 'PENDING'
+                  "
+                  :size="13"
+                  class="bk-spin"
+                  aria-hidden="true"
+                />
+                <CheckCircle2
+                  v-else-if="item.snapshot.lastRun.status === 'SUCCEEDED'"
+                  :size="13"
+                  aria-hidden="true"
+                />
+                <XCircle
+                  v-else-if="
+                    item.snapshot.lastRun.status === 'FAILED' ||
+                    item.snapshot.lastRun.status === 'TIMEOUT'
+                  "
+                  :size="13"
+                  aria-hidden="true"
+                />
+                <Square v-else :size="11" aria-hidden="true" />
+              </span>
+              <span class="bk-latest-num">
+                #{{ item.snapshot.lastRun.runNumber || '—' }}
+              </span>
+              <span class="bk-latest-msg">
+                {{ latestRunMessage(item.snapshot.lastRun) }}
+              </span>
+            </div>
+            <div class="bk-latest-btn__meta">
+              <span class="bk-mono">
+                {{ formatDurationCompact(item.snapshot.lastRun.durationMs) }}
+              </span>
+              <span>·</span>
+              <span>
+                {{ formatRunTimestamp(item.snapshot.lastRun.startedAt) }}
+              </span>
+            </div>
+          </button>
 
-                  <button
-                    type="button"
-                    class="wf-open-btn"
-                    :title="t('workflows.catalog.openAction')"
-                    @click="openWorkflowDetail(item.definition.id)"
-                  >
-                    <span>{{ t('workflows.catalog.openAction') }}</span>
-                    <ArrowRight :size="13" aria-hidden="true" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+          <span v-else class="bk-latest-empty">
+            {{ t('workflows.buildkite.latestBuildEmpty') }}
+          </span>
+        </div>
+
+        <!-- 右列：Buildkite 25 根构建历史 Sparkline + 新建运行按钮 -->
+        <div class="bk-pipeline-card__right">
+          <BuildHistorySparkline
+            :runs="item.snapshot.recentRuns ?? []"
+            :max-bars="25"
+            @select-run="
+              (runId) =>
+                openPipeline(item.definition.id, {tab: 'builds', runId})
+            "
+          />
+
+          <FlButton
+            variant="secondary"
+            size="sm"
+            :disabled="!item.definition.enabled"
+            @click="openNewBuildDialog($event, item)"
+          >
+            <Play :size="12" aria-hidden="true" />
+            <span>{{ t('workflows.buildkite.newBuildAction') }}</span>
+          </FlButton>
+
+          <ChevronRight
+            :size="15"
+            class="bk-pipeline-card__chevron"
+            aria-hidden="true"
+          />
+        </div>
+      </article>
     </section>
+
+    <NewBuildModal
+      :open="newBuildTarget !== null"
+      :workflow-name="newBuildTarget?.definition.name ?? ''"
+      :default-agent-id="newBuildTarget?.definition.agentId ?? null"
+      :agents="cachedAgents"
+      :submitting="submittingBuild"
+      :error-message="modalError"
+      @close="newBuildTarget = null"
+      @submit="handleSubmitNewBuild"
+    />
   </div>
 </template>
 
 <style scoped>
-.wf-catalog {
+.bk-catalog {
   display: flex;
   flex-direction: column;
-  gap: var(--fl-space-4);
+  gap: 16px;
 }
 
-.wf-catalog__header {
+.bk-catalog__header {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: var(--fl-space-3);
-  flex-wrap: wrap;
+  gap: 12px;
 }
 
-.wf-catalog__title {
+.bk-catalog__title {
+  margin: 0;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
-  line-height: 1.25;
 }
 
-.wf-catalog__subtitle {
-  margin-top: 2px;
+.bk-catalog__subtitle {
+  margin: 4px 0 0;
   font-size: 13px;
   color: var(--fl-fg-muted);
 }
 
-.wf-alert-row {
+.bk-alert-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--fl-space-3);
+  gap: 12px;
   width: 100%;
 }
 
-.wf-icon-btn {
+.bk-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -899,136 +853,147 @@ onUnmounted(() => {
   background: transparent;
   color: inherit;
   cursor: pointer;
-  opacity: 0.75;
 }
 
-.wf-icon-btn:hover {
-  opacity: 1;
-  background-color: var(--fl-bg-hover);
-}
-
-/* 顶部 4 格汇总指标条 */
-.wf-summary-strip {
+.bk-metrics-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--fl-border-subtle);
   border-radius: var(--fl-radius-lg);
-  background-color: var(--fl-bg-surface);
-  box-shadow: var(--fl-shadow-card);
+  background: var(--fl-bg-surface);
   overflow: hidden;
+  box-shadow: var(--fl-shadow-card);
 }
 
-.wf-summary-cell {
-  padding: 12px 16px;
+.bk-metric-cell {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
+  padding: 13px 16px;
   border-right: 1px solid var(--fl-border-subtle);
 }
 
-.wf-summary-cell:last-child {
+.bk-metric-cell:last-child {
   border-right: none;
 }
 
-.wf-summary-cell__label {
-  font-size: 11.5px;
+.bk-metric-cell__label {
+  font-size: 11px;
   font-weight: 600;
-  color: var(--fl-fg-muted);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
+  color: var(--fl-fg-muted);
 }
 
-.wf-summary-cell__row {
+.bk-metric-cell__row {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
-.wf-summary-cell__value {
+.bk-metric-cell__value {
+  font-family: var(--fl-font-mono);
   font-size: 20px;
   font-weight: 700;
   color: var(--fl-fg-primary);
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
 }
 
-.wf-summary-cell__denom {
+.bk-metric-cell__denom {
   font-size: 13px;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
 
-.wf-summary-cell__sub {
+.bk-metric-cell__sub {
   font-size: 12px;
   color: var(--fl-fg-muted);
-  font-variant-numeric: tabular-nums;
 }
 
-/* 工具栏 */
-.wf-toolbar {
+.bk-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--fl-radius-full);
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.bk-dot--ok {
+  background: var(--fl-status-ok);
+}
+
+.bk-dot--info {
+  background: var(--fl-status-info);
+}
+
+.bk-dot--neutral {
+  background: var(--fl-border-default);
+}
+
+.bk-dot--pulse {
+  animation: bk-pulse 1.5s ease-in-out infinite;
+}
+
+.bk-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--fl-space-3);
   flex-wrap: wrap;
+  gap: 10px;
 }
 
-.wf-toolbar__left {
+.bk-toolbar__left {
   display: flex;
   align-items: center;
-  gap: 10px;
   flex-wrap: wrap;
-  flex: 1 1 auto;
+  gap: 10px;
 }
 
-.wf-search {
-  position: relative;
-  width: 240px;
-  max-width: 100%;
-}
-
-.wf-search__icon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--fl-fg-muted);
-  pointer-events: none;
-}
-
-.wf-search__input {
-  width: 100%;
+.bk-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
   height: 32px;
-  padding: 0 10px 0 30px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
-  background-color: var(--fl-bg-surface);
-  color: var(--fl-fg-primary);
-  font-size: 13px;
-  transition: border-color var(--fl-transition-fast);
+  background: var(--fl-bg-surface);
+  min-width: 220px;
 }
 
-.wf-search__input:focus {
-  outline: none;
+.bk-search:focus-within {
   border-color: var(--fl-accent);
   box-shadow: var(--fl-focus-ring);
 }
 
-.wf-filter-group {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-surface);
-  gap: 2px;
+.bk-search__icon {
+  color: var(--fl-fg-muted);
+  flex-shrink: 0;
 }
 
-.wf-filter-btn {
+.bk-search__input {
+  border: none;
+  background: transparent;
+  color: var(--fl-fg-primary);
+  font-size: 12.5px;
+  width: 100%;
+  outline: none;
+}
+
+.bk-filter-group {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--fl-radius-md);
+  border: 1px solid var(--fl-border-subtle);
+  background: var(--fl-bg-subtle);
+}
+
+.bk-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 26px;
   padding: 0 9px;
   border: none;
@@ -1038,547 +1003,387 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition:
-    background-color var(--fl-transition-fast),
-    color var(--fl-transition-fast);
 }
 
-.wf-filter-btn:hover {
+.bk-filter-btn:hover {
   color: var(--fl-fg-primary);
-  background-color: var(--fl-bg-hover);
 }
 
-.wf-filter-btn--active {
-  background-color: var(--fl-fg-primary);
-  color: var(--fl-bg-surface);
-  font-weight: 600;
+.bk-filter-btn--active {
+  background: var(--fl-bg-surface);
+  color: var(--fl-fg-primary);
+  box-shadow: var(--fl-shadow-card);
 }
 
-.wf-filter-btn--active:hover {
-  background-color: var(--fl-fg-primary);
-  color: var(--fl-bg-surface);
-}
-
-.wf-filter-btn__count {
+.bk-filter-btn__count {
   font-family: var(--fl-font-mono);
   font-size: 11px;
-  opacity: 0.78;
-}
-
-.wf-filter-btn__count--error {
-  color: var(--fl-status-error);
-  opacity: 1;
-}
-
-.wf-filter-btn--active .wf-filter-btn__count--error {
-  color: inherit;
-}
-
-.wf-toolbar__templates {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.wf-toolbar__templates-label {
-  font-size: 12px;
-  font-weight: 500;
   color: var(--fl-fg-muted);
 }
 
-.wf-tpl-pill {
+.bk-toolbar__templates {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bk-toolbar__tpl-label {
+  font-size: 11.5px;
+  color: var(--fl-fg-muted);
+  margin-right: 2px;
+}
+
+.bk-tpl-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
+  height: 26px;
   padding: 0 9px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-default);
-  background-color: var(--fl-bg-surface);
-  color: var(--fl-fg-primary);
-  font-size: 12px;
+  border-radius: var(--fl-radius-full);
+  border: 1px solid var(--fl-border-subtle);
+  background: var(--fl-bg-surface);
+  color: var(--fl-fg-secondary);
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition:
     border-color var(--fl-transition-fast),
-    background-color var(--fl-transition-fast);
+    color var(--fl-transition-fast),
+    background var(--fl-transition-fast);
 }
 
-.wf-tpl-pill:hover {
-  border-color: var(--fl-accent);
+.bk-tpl-chip:hover {
+  border-color: var(--fl-accent-border);
+  background: var(--fl-accent-subtle);
   color: var(--fl-accent);
-  background-color: var(--fl-accent-subtle);
 }
 
-/* 主数据表面板 */
-.wf-table-panel {
+.bk-empty-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 48px 20px;
+  border: 1px dashed var(--fl-border-default);
+  border-radius: var(--fl-radius-lg);
+  background: var(--fl-bg-surface);
+  color: var(--fl-fg-muted);
+  text-align: center;
+}
+
+.bk-empty-panel__icon {
+  color: var(--fl-fg-subtle);
+}
+
+.bk-empty-panel__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fl-fg-primary);
+}
+
+.bk-empty-panel__desc {
+  margin: 0;
+  font-size: 12.5px;
+  max-width: 440px;
+}
+
+.bk-empty-panel__actions {
+  margin-top: 6px;
+}
+
+.bk-pipeline-list {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--fl-border-subtle);
   border-radius: var(--fl-radius-lg);
-  background-color: var(--fl-bg-surface);
-  box-shadow: var(--fl-shadow-card);
+  background: var(--fl-bg-surface);
   overflow: hidden;
+  box-shadow: var(--fl-shadow-card);
 }
 
-.wf-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-}
-
-.wf-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.wf-table thead tr {
-  background-color: var(--fl-bg-subtle);
+.bk-pipeline-card {
+  display: grid;
+  grid-template-columns: minmax(260px, 1.45fr) minmax(200px, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--fl-border-subtle);
+  cursor: pointer;
+  transition: background var(--fl-transition-fast);
 }
 
-.wf-table th {
-  padding: 9px 14px;
-  text-align: left;
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--fl-fg-secondary);
-  white-space: nowrap;
-}
-
-.wf-table td {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--fl-border-subtle);
-  vertical-align: middle;
-}
-
-.wf-table tbody tr:last-child td {
+.bk-pipeline-card:last-child {
   border-bottom: none;
 }
 
-.wf-table__row {
-  cursor: pointer;
-  transition: background-color var(--fl-transition-fast);
+.bk-pipeline-card:hover {
+  background: var(--fl-bg-hover);
 }
 
-.wf-table__row:hover {
-  background-color: var(--fl-bg-hover);
+.bk-pipeline-card--ok {
+  border-left-color: var(--fl-status-ok);
 }
 
-.wf-col--right {
-  text-align: right !important;
+.bk-pipeline-card--error {
+  border-left-color: var(--fl-status-error);
 }
 
-/* 状态点 */
-.wf-dot {
+.bk-pipeline-card--info {
+  border-left-color: var(--fl-status-info);
+}
+
+.bk-pipeline-card--neutral {
+  border-left-color: var(--fl-border-default);
+}
+
+.bk-pipeline-card__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bk-pipeline-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bk-status-dot {
   width: 8px;
   height: 8px;
   border-radius: var(--fl-radius-full);
   flex-shrink: 0;
 }
 
-.wf-dot--ok {
-  background-color: var(--fl-status-ok);
+.bk-status-dot--ok {
+  background: var(--fl-status-ok);
 }
 
-.wf-dot--info {
-  background-color: var(--fl-status-info);
+.bk-status-dot--error {
+  background: var(--fl-status-error);
 }
 
-.wf-dot--neutral {
-  background-color: var(--fl-status-neutral);
+.bk-status-dot--info {
+  background: var(--fl-status-info);
+  animation: bk-pulse 1.5s ease-in-out infinite;
 }
 
-.wf-dot--pulse {
-  box-shadow: 0 0 0 3px var(--fl-status-info-bg);
+.bk-status-dot--neutral {
+  background: var(--fl-border-default);
 }
 
-/* 工作流名列 */
-.wf-name-cell {
+.bk-pipeline-card__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fl-fg-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bk-pipeline-card__id {
+  padding: 1px 6px;
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-bg-subtle);
+  border: 1px solid var(--fl-border-subtle);
+  color: var(--fl-fg-muted);
+  font-family: var(--fl-font-mono);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.bk-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--fl-radius-full);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.bk-state-pill--paused {
+  background: var(--fl-bg-muted);
+  color: var(--fl-fg-muted);
+}
+
+.bk-state-pill--running {
+  background: var(--fl-status-info-bg);
+  color: var(--fl-status-info);
+  border: 1px solid var(--fl-status-info-border);
+}
+
+.bk-pipeline-card__sub-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-  min-width: 180px;
+  padding-left: 16px;
 }
 
-.wf-name-cell__meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.bk-sub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fl-fg-secondary);
+}
+
+.bk-sub-chip--muted {
+  color: var(--fl-fg-muted);
+}
+
+.bk-pipeline-card__latest {
   min-width: 0;
 }
 
-.wf-name-cell__top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.wf-name-cell__name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--fl-fg-primary);
-  white-space: nowrap;
-}
-
-.wf-name-cell__id {
-  font-family: var(--fl-font-mono);
-  font-size: 11.5px;
-  color: var(--fl-fg-muted);
-}
-
-.wf-dsl-badge {
-  padding: 0 5px;
-  border-radius: var(--fl-radius-sm);
-  border: 1px solid var(--fl-accent-border);
-  background-color: var(--fl-accent-subtle);
-  color: var(--fl-accent);
-  font-family: var(--fl-font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-}
-
-.wf-paused-badge {
-  padding: 0 5px;
-  border-radius: var(--fl-radius-sm);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-muted);
-  color: var(--fl-fg-muted);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-}
-
-/* 流水线步骤链 */
-.wf-chain {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-
-.wf-step-chip {
-  display: inline-block;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 2px 7px;
-  border-radius: var(--fl-radius-sm);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
-  color: var(--fl-fg-primary);
-  font-family: var(--fl-font-mono);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.wf-step-chip--fn {
-  color: var(--fl-fg-secondary);
-}
-
-.wf-step-arrow {
-  font-size: 11px;
-  color: var(--fl-fg-subtle);
-  font-weight: 700;
-}
-
-.wf-step-more {
-  padding: 2px 5px;
-  border-radius: var(--fl-radius-sm);
-  background-color: var(--fl-bg-muted);
-  color: var(--fl-fg-secondary);
-  font-family: var(--fl-font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-/* 触发器列 */
-.wf-trigger-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fl-fg-secondary);
-  white-space: nowrap;
-}
-
-.wf-trigger-cell__text {
-  font-family: var(--fl-font-mono);
-  font-size: 12px;
-  color: var(--fl-fg-primary);
-}
-
-/* 最近运行 */
-.wf-lastrun {
+.bk-latest-btn {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 3px;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--fl-radius-md);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--fl-transition-fast),
+    border-color var(--fl-transition-fast);
 }
 
-.wf-status-pill {
+.bk-latest-btn:hover {
+  background: var(--fl-bg-surface);
+  border-color: var(--fl-border-subtle);
+}
+
+.bk-latest-btn__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bk-latest-icon {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
-  border-radius: var(--fl-radius-sm);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 17px;
-  border: 1px solid transparent;
+  flex-shrink: 0;
 }
 
-.wf-status-pill--ok {
-  background-color: var(--fl-status-ok-bg);
-  border-color: var(--fl-status-ok-border);
+.bk-latest-icon--ok {
   color: var(--fl-status-ok);
 }
 
-.wf-status-pill--info {
-  background-color: var(--fl-status-info-bg);
-  border-color: var(--fl-status-info-border);
+.bk-latest-icon--error {
+  color: var(--fl-status-error);
+}
+
+.bk-latest-icon--info {
   color: var(--fl-status-info);
 }
 
-.wf-status-pill--error {
-  background-color: var(--fl-status-error-bg);
-  border-color: var(--fl-status-error-border);
-  color: var(--fl-status-error);
+.bk-latest-icon--neutral {
+  color: var(--fl-status-neutral);
 }
 
-.wf-status-pill--neutral {
-  background-color: var(--fl-bg-muted);
-  border-color: var(--fl-border-subtle);
-  color: var(--fl-fg-secondary);
-}
-
-.wf-lastrun__meta {
+.bk-latest-num {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
-  color: var(--fl-fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.wf-cell-muted {
-  color: var(--fl-fg-muted);
-  font-size: 12.5px;
-}
-
-/* 健康条 */
-.wf-health-cell {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 5px;
-  min-width: 72px;
-}
-
-.wf-health-cell__nums {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.wf-health-cell__total {
-  font-weight: 700;
-  color: var(--fl-fg-primary);
-}
-
-.wf-health-cell__split {
-  font-family: var(--fl-font-mono);
-  font-size: 11px;
-  color: var(--fl-fg-muted);
-}
-
-.wf-num-ok {
-  color: var(--fl-status-ok);
-  font-weight: 600;
-}
-
-.wf-num-err {
-  color: var(--fl-status-error);
-  font-weight: 700;
-}
-
-.wf-health-bar {
-  width: 68px;
-  height: 4px;
-  border-radius: var(--fl-radius-full);
-  background-color: var(--fl-bg-muted);
-  overflow: hidden;
-  display: flex;
-}
-
-.wf-health-bar__ok {
-  height: 100%;
-  background-color: var(--fl-status-ok);
-}
-
-.wf-health-bar__err {
-  height: 100%;
-  background-color: var(--fl-status-error);
-}
-
-/* 行操作按钮 */
-.wf-row-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.wf-open-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--fl-accent);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--fl-transition-fast);
-}
-
-.wf-open-btn:hover {
-  background-color: var(--fl-accent-subtle);
-}
-
-/* 空状态与模板引导卡 */
-.wf-empty-box {
-  padding: 40px 24px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 10px;
-}
-
-.wf-empty-box__icon {
-  width: 44px;
-  height: 44px;
-  border-radius: var(--fl-radius-lg);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
-  color: var(--fl-fg-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.wf-empty-box__title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--fl-fg-primary);
-}
-
-.wf-empty-box__desc {
-  font-size: 13px;
-  color: var(--fl-fg-muted);
-  max-width: 460px;
-}
-
-.wf-starter-grid {
-  margin-top: 12px;
-  width: 100%;
-  max-width: 780px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.wf-starter-card {
-  padding: 14px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-default);
-  background-color: var(--fl-bg-subtle);
-  text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  cursor: pointer;
-  transition:
-    border-color var(--fl-transition-fast),
-    background-color var(--fl-transition-fast);
-}
-
-.wf-starter-card:hover {
-  border-color: var(--fl-accent);
-  background-color: var(--fl-bg-surface);
-}
-
-.wf-starter-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.wf-starter-card__name {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--fl-fg-primary);
-}
-
-.wf-mono-chip {
-  padding: 1px 6px;
-  border-radius: var(--fl-radius-sm);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-surface);
-  font-family: var(--fl-font-mono);
-  font-size: 10.5px;
-  color: var(--fl-fg-secondary);
-}
-
-.wf-starter-card__chain {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.wf-starter-card__cta {
-  margin-top: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--fl-accent);
+  font-weight: 700;
+  color: var(--fl-fg-primary);
+  flex-shrink: 0;
 }
 
-@media (max-width: 960px) {
-  .wf-summary-strip {
+.bk-latest-msg {
+  font-size: 12.5px;
+  color: var(--fl-fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bk-latest-btn__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 19px;
+  font-size: 11px;
+  color: var(--fl-fg-muted);
+}
+
+.bk-latest-empty {
+  font-size: 12px;
+  color: var(--fl-fg-subtle);
+}
+
+.bk-pipeline-card__right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.bk-pipeline-card__chevron {
+  color: var(--fl-fg-subtle);
+}
+
+.bk-mono {
+  font-family: var(--fl-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bk-spin {
+  animation: bk-rotate 1s linear infinite;
+}
+
+@keyframes bk-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bk-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (max-width: 1100px) {
+  .bk-metrics-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .wf-summary-cell:nth-child(2) {
+  .bk-metric-cell:nth-child(2) {
     border-right: none;
   }
 
-  .wf-summary-cell:nth-child(1),
-  .wf-summary-cell:nth-child(2) {
+  .bk-metric-cell:nth-child(1),
+  .bk-metric-cell:nth-child(2) {
     border-bottom: 1px solid var(--fl-border-subtle);
   }
 
-  .wf-col--hide-md {
-    display: none;
-  }
-
-  .wf-starter-grid {
+  .bk-pipeline-card {
     grid-template-columns: 1fr;
+    gap: 10px;
   }
-}
 
-@media (max-width: 680px) {
-  .wf-col--hide-sm {
-    display: none;
+  .bk-pipeline-card__right {
+    justify-content: space-between;
   }
 }
 </style>

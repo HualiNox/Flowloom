@@ -43,6 +43,27 @@ export interface ScriptLogEntry {
   timestamp: string;
 }
 
+export type LogStreamType = 'STDOUT' | 'STDERR' | 'SYSTEM' | 'CONSOLE';
+
+export interface StepLogChunk {
+  seq: number;
+  stepIndex?: number | null;
+  stream: LogStreamType;
+  text: string;
+  timestamp: string;
+}
+
+export interface WorkflowRunLogsResponse {
+  runId: string;
+  chunks: StepLogChunk[];
+  nextSeq: number;
+}
+
+export interface WorkflowRunStreamSnapshotPayload {
+  run: ExecutionRun;
+  logs: StepLogChunk[];
+}
+
 export interface ExecutionEvent {
   eventType: string;
   payload: Record<string, unknown>;
@@ -105,7 +126,10 @@ export interface WorkflowDefinition {
 export interface ExecutionRun {
   runId: string;
   taskId: string;
+  runNumber: number;
+  message?: string | null;
   agentId?: string | null;
+  agentHostname?: string | null;
   triggerSource: TriggerSource;
   status: ExecutionStatus;
   startedAt: string;
@@ -122,6 +146,14 @@ export interface ExecutionRun {
   triggerEvent?: ExecutionEvent | null;
 }
 
+export interface RecentRunSummary {
+  runId: string;
+  runNumber: number;
+  status: ExecutionStatus;
+  durationMs?: number | null;
+  startedAt: string;
+}
+
 export interface TaskSnapshot {
   taskId: string;
   enabled: boolean;
@@ -132,6 +164,7 @@ export interface TaskSnapshot {
   cancelledRuns: number;
   skippedRuns: number;
   lastRun?: ExecutionRun | null;
+  recentRuns?: RecentRunSummary[];
   lastSucceededOutput?: unknown;
   lastChangedOutput?: unknown;
   lastChangedAt?: string | null;
@@ -168,6 +201,7 @@ export interface SaveWorkflowRequest {
 export interface RunWorkflowRequest {
   bindings?: Record<string, unknown>;
   agentId?: string | null;
+  message?: string | null;
   async?: boolean;
 }
 

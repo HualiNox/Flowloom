@@ -9,9 +9,12 @@ import type {
   ExecutionRun,
   RunWorkflowRequest,
   SaveWorkflowRequest,
+  StepLogChunk,
   ValidateWorkflowScriptResponse,
   WorkflowHistoryResponse,
   WorkflowListResponse,
+  WorkflowRunLogsResponse,
+  WorkflowRunStreamSnapshotPayload,
   WorkflowRuntimeDtsResponse,
   WorkflowSummary,
 } from '@/api/workflow/types';
@@ -158,6 +161,127 @@ export async function getWorkflowRun(
     },
   );
   return requireData(response.data, 'workflow run');
+}
+
+export async function getWorkflowRunLogs(
+  runId: string,
+  options?: {
+    afterSeq?: number;
+    stepIndex?: number;
+    signal?: AbortSignal;
+  },
+): Promise<WorkflowRunLogsResponse> {
+  const params = new URLSearchParams();
+  if (options?.afterSeq !== undefined && options.afterSeq > 0) {
+    params.set('afterSeq', String(options.afterSeq));
+  }
+  if (options?.stepIndex !== undefined) {
+    params.set('stepIndex', String(options.stepIndex));
+  }
+  const qs = params.toString();
+  const url = `/api/v1/workflows/runs/${encodeURIComponent(runId)}/logs${qs ? `?${qs}` : ''}`;
+  const response = await apiRequest<WorkflowRunLogsResponse>(url, {
+    method: 'GET',
+    signal: options?.signal,
+  });
+  return requireData(response.data, 'workflow run logs');
+}
+
+export interface WorkflowRunStreamHandlers {
+  onOpen?: () => void;
+  onSnapshot?: (payload: WorkflowRunStreamSnapshotPayload) => void;
+  onStep?: (run: ExecutionRun) => void;
+  onLog?: (chunk: StepLogChunk) => void;
+  onDone?: (run: ExecutionRun) => void;
+  onError?: (event: Event) => void;
+}
+
+/**
+ * 订阅单次工作流运行的 SSE 实时事件流（步骤状态 + 终端日志分片）。
+ * 返回清理函数，调用后立即关闭 EventSource。
+ */
+export function subscribeWorkflowRunStream(
+  runId: string,
+  handlers: WorkflowRunStreamHandlers,
+): () => void {
+  const url = `/api/v1/workflows/runs/${encodeURIComponent(runId)}/stream`;
+  const source = new EventSource(url, {withCredentials: true});
+  let closed = false;
+
+  const close = () => {
+    if (!closed) {
+      closed = true;
+      source.close();
+    }
+  };
+
+  source.onopen = () => {
+    if (!closed) {
+      handlers.onOpen?.();
+    }
+  };
+
+  source.addEventListener('snapshot', (event) => {
+    if (closed) return;
+    try {
+      const payload = JSON.parse(
+        (event as MessageEvent<string>).data,
+      ) as WorkflowRunStreamSnapshotPayload;
+      handlers.onSnapshot?.(payload);
+    } catch {
+      // 忽略异常畸形帧
+    }
+  });
+
+  source.addEventListener('step', (event) => {
+    if (closed) return;
+    try {
+      const payload = JSON.parse(
+        (event as MessageEvent<string>).data,
+      ) as {run: ExecutionRun};
+      if (payload.run) {
+        handlers.onStep?.(payload.run);
+      }
+    } catch {
+      // 忽略异常畸形帧
+    }
+  });
+
+  source.addEventListener('log', (event) => {
+    if (closed) return;
+    try {
+      const chunk = JSON.parse(
+        (event as MessageEvent<string>).data,
+      ) as StepLogChunk;
+      handlers.onLog?.(chunk);
+    } catch {
+      // 忽略异常畸形帧
+    }
+  });
+
+  source.addEventListener('done', (event) => {
+    if (closed) return;
+    try {
+      const payload = JSON.parse(
+        (event as MessageEvent<string>).data,
+      ) as {run: ExecutionRun};
+      if (payload.run) {
+        handlers.onDone?.(payload.run);
+      }
+    } catch {
+      // 忽略异常畸形帧
+    } finally {
+      close();
+    }
+  });
+
+  source.onerror = (event) => {
+    if (!closed) {
+      handlers.onError?.(event);
+    }
+  };
+
+  return close;
 }
 
 export async function cancelWorkflowRun(
