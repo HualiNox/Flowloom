@@ -29,6 +29,7 @@ use crate::cli::{Args, CliError};
 use crate::config::{AgentConfig, ConfigError, normalize_core_url};
 use crate::device::{DeviceMetadata, SystemMonitor};
 use crate::identity::{DeviceIdentity, IdentityError};
+use crate::terminal::TerminalManager;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
@@ -51,16 +52,21 @@ enum DaemonError {
     TaskJoin(String),
 }
 
-struct WsOutboundRequest {
-    id: String,
-    payload: Vec<u8>,
-    reply: oneshot::Sender<Result<WsServerFrame, ApiError>>,
+pub(crate) enum WsOutboundMessage {
+    Rpc {
+        id: String,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Result<WsServerFrame, ApiError>>,
+    },
+    Notify {
+        payload: Vec<u8>,
+    },
 }
 
 #[derive(Clone)]
 struct ActiveWsHandle {
     core_url: String,
-    tx: mpsc::Sender<WsOutboundRequest>,
+    tx: mpsc::Sender<WsOutboundMessage>,
 }
 
 enum WsSessionExit {
@@ -117,8 +123,12 @@ impl DaemonState {
     }
 }
 
-/// `flowloomd` 主启动入口：初始化日志、运行守护进程并映射退出码。
+/// `flowloomd` 主启动入口：若以受控 ConPTY 工作进程模式拉起则直接运行终端桥接，否则启动守护进程。
 pub async fn run() -> ExitCode {
+    if let Some(code) = crate::terminal::run_conpty_worker_if_requested() {
+        return code;
+    }
+
     tracing_subscriber::fmt::init();
 
     match start().await {
@@ -410,7 +420,8 @@ async fn run_ws_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<b
             Ok((stream, crypto)) => {
                 tracing::info!(core_url = %core_url, "WebSocket primary channel connected to Core");
                 let connected_at = tokio::time::Instant::now();
-                let (tx, rx) = mpsc::channel::<WsOutboundRequest>(32);
+                let (tx, rx) = mpsc::channel::<WsOutboundMessage>(256);
+                let outbound_tx = tx.clone();
                 {
                     let mut guard = state.active_ws.write().await;
                     *guard = Some(ActiveWsHandle {
@@ -422,9 +433,16 @@ async fn run_ws_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<b
                 // 建连后立即触发一次心跳，第一时间刷新状态与快照。
                 state.heartbeat_notify.notify_one();
 
-                let exit =
-                    run_ws_session(stream, crypto, rx, &state, &mut shutdown_rx, &mut ws_gen_rx)
-                        .await;
+                let exit = run_ws_session(
+                    stream,
+                    crypto,
+                    outbound_tx,
+                    rx,
+                    &state,
+                    &mut shutdown_rx,
+                    &mut ws_gen_rx,
+                )
+                .await;
 
                 {
                     let mut guard = state.active_ws.write().await;
@@ -492,7 +510,8 @@ async fn run_ws_loop(state: Arc<DaemonState>, mut shutdown_rx: watch::Receiver<b
 async fn run_ws_session(
     mut stream: AgentWsStream,
     mut crypto: WsCryptoSession,
-    mut outbound_rx: mpsc::Receiver<WsOutboundRequest>,
+    outbound_tx: mpsc::Sender<WsOutboundMessage>,
+    mut outbound_rx: mpsc::Receiver<WsOutboundMessage>,
     _state: &DaemonState,
     shutdown_rx: &mut watch::Receiver<bool>,
     ws_gen_rx: &mut watch::Receiver<u64>,
@@ -507,6 +526,7 @@ async fn run_ws_session(
     let mut last_activity = tokio::time::Instant::now();
     let mut pending_acks: HashMap<String, oneshot::Sender<Result<WsServerFrame, ApiError>>> =
         HashMap::new();
+    let terminal_manager = TerminalManager::new();
     let mut exit_reason = WsSessionExit::Disconnected;
 
     loop {
@@ -533,21 +553,38 @@ async fn run_ws_session(
                     break;
                 }
             }
-            maybe_req = outbound_rx.recv() => {
-                let Some(req) = maybe_req else {
+            maybe_msg = outbound_rx.recv() => {
+                let Some(msg) = maybe_msg else {
                     break;
                 };
-                match crypto.encrypt_client_frame(&req.payload) {
-                    Ok(encrypted) => {
-                        if let Err(err) = stream.send(Message::Binary(encrypted.into())).await {
-                            tracing::warn!(error = %err, "failed to send encrypted WS frame");
-                            let _ = req.reply.send(Err(ApiError::WebSocket(err)));
-                            break;
+                match msg {
+                    WsOutboundMessage::Rpc { id, payload, reply } => {
+                        match crypto.encrypt_client_frame(&payload) {
+                            Ok(encrypted) => {
+                                if let Err(err) = stream.send(Message::Binary(encrypted.into())).await {
+                                    tracing::warn!(error = %err, "failed to send encrypted WS frame");
+                                    let _ = reply.send(Err(ApiError::WebSocket(err)));
+                                    break;
+                                }
+                                pending_acks.insert(id, reply);
+                            }
+                            Err(err) => {
+                                let _ = reply.send(Err(err));
+                            }
                         }
-                        pending_acks.insert(req.id, req.reply);
                     }
-                    Err(err) => {
-                        let _ = req.reply.send(Err(err));
+                    WsOutboundMessage::Notify { payload } => {
+                        match crypto.encrypt_client_frame(&payload) {
+                            Ok(encrypted) => {
+                                if let Err(err) = stream.send(Message::Binary(encrypted.into())).await {
+                                    tracing::warn!(error = %err, "failed to send encrypted WS notify frame");
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to encrypt WS notify frame");
+                            }
+                        }
                     }
                 }
             }
@@ -572,13 +609,59 @@ async fn run_ws_session(
                             Ok(plaintext) => {
                                 match serde_json::from_slice::<WsServerFrame>(&plaintext) {
                                     Ok(frame) => {
-                                        if let Some(id) = frame.id.as_deref() {
-                                            if let Some(tx) = pending_acks.remove(id) {
-                                                let _ = tx.send(Ok(frame));
-                                                continue;
+                                        match frame.frame_type.as_str() {
+                                            "terminal_open" => {
+                                                if let Some(session_id) = frame.session_id {
+                                                    let request_id = frame.id.unwrap_or_else(|| session_id.clone());
+                                                    let cols = frame.cols.unwrap_or(100);
+                                                    let rows = frame.rows.unwrap_or(30);
+                                                    terminal_manager
+                                                        .open_session(
+                                                            request_id,
+                                                            session_id,
+                                                            cols,
+                                                            rows,
+                                                            outbound_tx.clone(),
+                                                        )
+                                                        .await;
+                                                }
+                                            }
+                                            "terminal_input" => {
+                                                if let (Some(session_id), Some(data_b64)) = (
+                                                    frame.session_id.as_deref(),
+                                                    frame.data_b64.as_deref(),
+                                                ) {
+                                                    terminal_manager.send_input(session_id, data_b64).await;
+                                                }
+                                            }
+                                            "terminal_resize" => {
+                                                if let (Some(session_id), Some(cols), Some(rows)) = (
+                                                    frame.session_id.as_deref(),
+                                                    frame.cols,
+                                                    frame.rows,
+                                                ) {
+                                                    terminal_manager.resize(session_id, cols, rows).await;
+                                                }
+                                            }
+                                            "terminal_close" => {
+                                                if let Some(session_id) = frame.session_id.as_deref() {
+                                                    tracing::debug!(session_id = %session_id, reason = ?frame.reason, "received terminal_close frame");
+                                                    terminal_manager.close_session(session_id).await;
+                                                }
+                                            }
+                                            _ => {
+                                                if let Some(id) = frame.id.as_deref()
+                                                    && let Some(tx) = pending_acks.remove(id)
+                                                {
+                                                    let _ = tx.send(Ok(frame));
+                                                    continue;
+                                                }
+                                                tracing::debug!(
+                                                    frame_type = %frame.frame_type,
+                                                    "received unsolicited WS frame"
+                                                );
                                             }
                                         }
-                                        tracing::debug!(frame_type = %frame.frame_type, "received unsolicited WS frame");
                                     }
                                     Err(err) => {
                                         tracing::warn!(error = %err, "invalid JSON in decrypted WS frame");
@@ -625,6 +708,7 @@ async fn run_ws_session(
         }
     }
 
+    terminal_manager.close_all().await;
     drop(pending_acks);
     exit_reason
 }
@@ -850,7 +934,7 @@ async fn send_ws_rpc(
     let (reply_tx, reply_rx) = oneshot::channel();
     handle
         .tx
-        .send(WsOutboundRequest {
+        .send(WsOutboundMessage::Rpc {
             id,
             payload,
             reply: reply_tx,

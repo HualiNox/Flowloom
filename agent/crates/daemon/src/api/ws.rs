@@ -54,6 +54,30 @@ pub(crate) enum WsClientFrame<'a> {
         os: &'a str,
         arch: &'a str,
     },
+    TerminalOpened {
+        id: &'a str,
+        #[serde(rename = "sessionId")]
+        session_id: &'a str,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<&'a str>,
+    },
+    TerminalOutput {
+        #[serde(rename = "sessionId")]
+        session_id: &'a str,
+        #[serde(rename = "dataB64")]
+        data_b64: &'a str,
+    },
+    TerminalClosed {
+        #[serde(rename = "sessionId")]
+        session_id: &'a str,
+        #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'a str>,
+    },
 }
 
 impl<'a> WsClientFrame<'a> {
@@ -69,7 +93,7 @@ impl<'a> WsClientFrame<'a> {
     }
 }
 
-/// Core 通过加密 WS 通道返回的 JSON 帧。
+/// Core 通过加密 WS 通道下发的 JSON 帧。
 #[derive(Debug, Deserialize)]
 pub(crate) struct WsServerFrame {
     #[serde(rename = "type")]
@@ -77,6 +101,13 @@ pub(crate) struct WsServerFrame {
     pub(crate) id: Option<String>,
     pub(crate) ok: Option<bool>,
     pub(crate) code: Option<String>,
+    #[serde(rename = "sessionId")]
+    pub(crate) session_id: Option<String>,
+    pub(crate) cols: Option<u16>,
+    pub(crate) rows: Option<u16>,
+    #[serde(rename = "dataB64")]
+    pub(crate) data_b64: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 /// 单条 WebSocket 会话的双向 AES-256-GCM 帧加密上下文。
