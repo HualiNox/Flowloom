@@ -1,6 +1,6 @@
 # Flowloom Core Agent 通信协议与管理接口说明
 
-本文档说明 Flowloom Core 除注册握手（见 [设备注册.md](../agent/设备注册.md)）之外的 Agent 运行态安全通信通道、心跳与系统状态快照上报、设备指纹同步、设备管理后台接口，以及 PostgreSQL 表结构与迁移历史。
+本文档说明 Flowloom Core 除注册握手（见 [设备注册.md](../agent/设备注册.md)）之外的 Agent 运行态安全通信通道、心跳与系统状态快照上报、设备指纹同步、设备管理后台接口，以及数据库表结构与迁移历史。
 
 ---
 
@@ -43,7 +43,7 @@ sequenceDiagram
     autonumber
     participant Agent as Flowloom Agent
     participant Core as Flowloom Core
-    participant DB as PostgreSQL
+    participant DB as Database
 
     Agent->>Core: POST /api/v1/agent/heartbeat<br/>Headers: X-Agent-Id, X-Ephemeral-Pubkey, X-Timestamp, X-Signature<br/>Body: { fingerprint, snapshot }
     Core->>Core: AgentAuthFilter 验签并校验设备已注册
@@ -199,16 +199,18 @@ Core（[`AgentService.computeDeviceFingerprint`](../../core/src/main/kotlin/com/
 
 ## 5. 数据库表结构与 Flyway 迁移历史
 
-Core 数据库迁移脚本位于 `core/src/main/resources/db/migration/postgresql/`：
+Core 为受支持的数据库分别维护迁移脚本，语义与约束完全对齐：
+- PostgreSQL：`core/src/main/resources/db/migration/postgresql/`（原生 `UUID` 与 `TIMESTAMPTZ`）
+- SQLite：`core/src/main/resources/db/migration/sqlite/`（`TEXT` UUID、Unix 毫秒 `INTEGER` 时间戳与 `0`/`1` 布尔值，配合连接级 `PRAGMA foreign_keys = ON`）
 
 | 迁移版本 | 说明 |
 | :--- | :--- |
 | `V1796039186` | 创建 `agent_registration` 表及未核销过期查询部分索引 `idx_agent_registration_pending_expired_at` |
-| `V1796200975` | 将 `agent_registration.token` 重命名为 `token_hash`（`VARCHAR(64)`），改为保存 SHA-256 十六进制摘要 |
+| `V1796200975` | 将 `agent_registration.token` 重命名为 `token_hash`（`VARCHAR(64)` / `TEXT`），改为保存 SHA-256 十六进制摘要 |
 | `V1796212936` | 创建 `agent` 表（`id` 主键与 `created_at`） |
 | `V1796217625` | 为 `agent_registration` 增加 `agent_id`、`challenge` 字段及部分索引 `idx_agent_registration_pending_agent_id` |
 | `V1796277224` | 为 `agent` 表补充 `hostname`、`tag`、`agent_version`、`os`、`arch`、`updated_at` |
-| `V1796278298` | 为 `agent` 表补充设备组合指纹 `fingerprint`（`VARCHAR(64)`） |
+| `V1796278298` | 为 `agent` 表补充设备组合指纹 `fingerprint`（`VARCHAR(64)` / `TEXT`） |
 | `V1796278652` | 为 `agent` 表补充 `last_heartbeat_at` |
 | `V1796289000` | 创建 `agent_snapshot` 表（`agent_id` 主键外键级联删除，保存 CPU、内存、磁盘、进程数、网络收发累计值及速率与 `updated_at`） |
 
