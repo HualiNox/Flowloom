@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,7 +9,7 @@ use boa_engine::{
     Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source,
     js_string,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
@@ -23,6 +23,7 @@ const MAX_LOG_ENTRIES: usize = 200;
 const MAX_LOG_LINE_CHARS: usize = 1024;
 const MAX_STREAMED_LOG_BYTES: usize = 1024 * 1024;
 const MAX_SINGLE_SLEEP_MS: u64 = 30_000;
+const MAX_PARALLEL_DAG_STEPS: usize = 8;
 const HOST_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_SENTINEL: &str = "__FLOWLOOM_CANCELLED__";
 const TIMEOUT_SENTINEL: &str = "__FLOWLOOM_TIMEOUT__";
@@ -56,34 +57,58 @@ struct RunShared {
     cancel_flag: Arc<AtomicBool>,
     deadline: Instant,
     logs: Mutex<Vec<Value>>,
-    current_step_index: AtomicI32,
     streamed_log_bytes: AtomicUsize,
 }
 
+/// 绑定到单个 Boa `Context`（主执行上下文或单个 DAG 并行 Worker 上下文）的隔离作用域，
+/// 确保并行步骤的 `step_index` 日志归属与 fail-fast 取消信号互不串扰。
+#[derive(Clone)]
+struct ContextEnv {
+    shared: Arc<RunShared>,
+    step_scope: Arc<AtomicI32>,
+    effective_cancel: Arc<AtomicBool>,
+}
+
+enum RuntimeMode {
+    Main {
+        spec: Arc<WorkflowRunSpec>,
+    },
+    DagWorker {
+        target_step_index: i32,
+        step_outputs: Value,
+        result_slot: Arc<Mutex<Option<Value>>>,
+    },
+}
+
+struct DagStepNode {
+    index: i32,
+    name: String,
+    depends_on: Vec<String>,
+    continue_on_error: bool,
+}
+
+enum DagWorkerOutcome {
+    Succeeded {
+        output: Value,
+    },
+    Skipped,
+    Failed {
+        attempts: i32,
+        error_message: String,
+        output: Option<Value>,
+        continue_on_error: bool,
+    },
+    Cancelled,
+    TimedOut,
+}
+
+struct DagWorkerReport {
+    pos: usize,
+    outcome: DagWorkerOutcome,
+}
+
 impl RunShared {
-    fn check_active(&self) -> JsResult<()> {
-        if self.cancel_flag.load(Ordering::Relaxed) {
-            return Err(JsError::from_opaque(JsValue::from(js_string!(
-                CANCEL_SENTINEL
-            ))));
-        }
-        if Instant::now() >= self.deadline {
-            return Err(JsError::from_opaque(JsValue::from(js_string!(
-                TIMEOUT_SENTINEL
-            ))));
-        }
-        Ok(())
-    }
-
-    fn set_current_step(&self, step_index: i32) {
-        self.current_step_index.store(step_index, Ordering::Relaxed);
-    }
-
-    fn clear_current_step(&self) {
-        self.current_step_index.store(-1, Ordering::Relaxed);
-    }
-
-    fn emit_log_chunk(&self, stream: &str, text: &str) {
+    fn emit_log_chunk(&self, step_index: Option<i32>, stream: &str, text: &str) {
         if text.is_empty() {
             return;
         }
@@ -106,8 +131,6 @@ impl RunShared {
         if clipped_text.is_empty() {
             return;
         }
-        let raw_idx = self.current_step_index.load(Ordering::Relaxed);
-        let step_index = (raw_idx >= 0).then_some(raw_idx);
         let timestamp = format_utc_now();
         let frame = WsClientFrame::WorkflowLog {
             run_id: &self.run_id,
@@ -121,9 +144,9 @@ impl RunShared {
         }
     }
 
-    fn push_log(&self, level: &str, message: String) {
+    fn push_log(&self, step_index: Option<i32>, level: &str, message: String) {
         let clipped: String = message.chars().take(MAX_LOG_LINE_CHARS).collect();
-        self.emit_log_chunk("console", &format!("[{level}] {clipped}\n"));
+        self.emit_log_chunk(step_index, "console", &format!("[{level}] {clipped}\n"));
 
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_LOG_ENTRIES {
@@ -147,8 +170,23 @@ impl RunShared {
         let _ = self.outbound_tx.try_send(WsOutboundMessage::Notify { payload });
     }
 
-    fn call_core_host(&self, target: &str, method: &str, args: Vec<Value>) -> JsResult<Value> {
-        self.check_active()?;
+    fn call_core_host(
+        &self,
+        target: &str,
+        method: &str,
+        args: Vec<Value>,
+        effective_cancel: &Arc<AtomicBool>,
+    ) -> JsResult<Value> {
+        if effective_cancel.load(Ordering::Relaxed) || self.cancel_flag.load(Ordering::Relaxed) {
+            return Err(JsError::from_opaque(JsValue::from(js_string!(
+                CANCEL_SENTINEL
+            ))));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(JsError::from_opaque(JsValue::from(js_string!(
+                TIMEOUT_SENTINEL
+            ))));
+        }
 
         let call_id = format!(
             "wf-rpc-{}",
@@ -168,6 +206,7 @@ impl RunShared {
         let (reply_tx, mut reply_rx) = oneshot::channel();
         let outbound_tx = self.outbound_tx.clone();
         let cancel_flag = Arc::clone(&self.cancel_flag);
+        let local_cancel = Arc::clone(effective_cancel);
         let deadline = self.deadline;
 
         let rpc_result = self.tokio_handle.block_on(async move {
@@ -184,7 +223,7 @@ impl RunShared {
             let effective_deadline = rpc_deadline.min(deadline);
 
             loop {
-                if cancel_flag.load(Ordering::Relaxed) {
+                if local_cancel.load(Ordering::Relaxed) || cancel_flag.load(Ordering::Relaxed) {
                     return Err(CANCEL_SENTINEL.to_string());
                 }
                 let now = Instant::now();
@@ -228,7 +267,53 @@ impl RunShared {
     }
 }
 
-/// 在独立阻塞线程上使用内嵌纯 Rust Boa ES6 引擎执行工作流脚本。
+impl ContextEnv {
+    fn check_active(&self) -> JsResult<()> {
+        if self.effective_cancel.load(Ordering::Relaxed)
+            || self.shared.cancel_flag.load(Ordering::Relaxed)
+        {
+            return Err(JsError::from_opaque(JsValue::from(js_string!(
+                CANCEL_SENTINEL
+            ))));
+        }
+        if Instant::now() >= self.shared.deadline {
+            return Err(JsError::from_opaque(JsValue::from(js_string!(
+                TIMEOUT_SENTINEL
+            ))));
+        }
+        Ok(())
+    }
+
+    fn current_step_index(&self) -> Option<i32> {
+        let idx = self.step_scope.load(Ordering::Relaxed);
+        (idx >= 0).then_some(idx)
+    }
+
+    fn set_current_step(&self, step_index: i32) {
+        self.step_scope.store(step_index, Ordering::Relaxed);
+    }
+
+    fn clear_current_step(&self) {
+        self.step_scope.store(-1, Ordering::Relaxed);
+    }
+
+    fn emit_log_chunk(&self, stream: &str, text: &str) {
+        self.shared
+            .emit_log_chunk(self.current_step_index(), stream, text);
+    }
+
+    fn push_log(&self, level: &str, message: String) {
+        self.shared
+            .push_log(self.current_step_index(), level, message);
+    }
+
+    fn call_core_host(&self, target: &str, method: &str, args: Vec<Value>) -> JsResult<Value> {
+        self.shared
+            .call_core_host(target, method, args, &self.effective_cancel)
+    }
+}
+
+/// 在独立阻塞线程上使用内嵌纯 Rust Boa ES6 引擎执行工作流脚本（支持多步骤 DAG 真并行调度）。
 pub(crate) fn run_workflow_blocking(
     spec: WorkflowRunSpec,
     tokio_handle: Handle,
@@ -238,6 +323,7 @@ pub(crate) fn run_workflow_blocking(
 ) -> WorkflowExecutionOutcome {
     let started_at = Instant::now();
     let deadline = started_at + Duration::from_millis(spec.timeout_ms.max(100));
+    let spec = Arc::new(spec);
 
     let shared = Arc::new(RunShared {
         run_id: spec.run_id.clone(),
@@ -247,17 +333,25 @@ pub(crate) fn run_workflow_blocking(
         cancel_flag: Arc::clone(&cancel_flag),
         deadline,
         logs: Mutex::new(Vec::new()),
-        current_step_index: AtomicI32::new(-1),
         streamed_log_bytes: AtomicUsize::new(0),
     });
 
-    let mut context = Context::default();
-    context
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(spec.max_instructions.max(1_000));
-    context.runtime_limits_mut().set_recursion_limit(64);
+    let main_env = ContextEnv {
+        shared: Arc::clone(&shared),
+        step_scope: Arc::new(AtomicI32::new(-1)),
+        effective_cancel: Arc::clone(&cancel_flag),
+    };
 
-    if let Err(err) = install_runtime_globals(&mut context, &spec, &shared) {
+    let mut context = build_boa_context(&spec);
+
+    if let Err(err) = install_runtime_globals(
+        &mut context,
+        &spec,
+        &main_env,
+        RuntimeMode::Main {
+            spec: Arc::clone(&spec),
+        },
+    ) {
         return classify_error(err, &shared, started_at);
     }
 
@@ -293,10 +387,20 @@ pub(crate) fn run_workflow_blocking(
     }
 }
 
+fn build_boa_context(spec: &WorkflowRunSpec) -> Context {
+    let mut context = Context::default();
+    context
+        .runtime_limits_mut()
+        .set_loop_iteration_limit(spec.max_instructions.max(1_000));
+    context.runtime_limits_mut().set_recursion_limit(64);
+    context
+}
+
 fn install_runtime_globals(
     context: &mut Context,
     spec: &WorkflowRunSpec,
-    shared: &Arc<RunShared>,
+    env: &ContextEnv,
+    mode: RuntimeMode,
 ) -> JsResult<()> {
     // 1. 注入用户默认/临时 plain bindings（不覆盖内置保留全局对象）
     if let Value::Object(map) = &spec.bindings {
@@ -312,62 +416,497 @@ fn install_runtime_globals(
     // 2. 注入 DSL 运行时元数据与参数
     let execution_val = JsValue::from_json(&spec.execution, context)?;
     context.register_global_property(js_string!("execution"), execution_val, Attribute::READONLY)?;
-    context.register_global_property(
-        js_string!("__flowloomDslMode"),
-        JsValue::from(js_string!("execute")),
-        Attribute::all(),
-    )?;
     let params_val = JsValue::from_json(&spec.params, context)?;
     context.register_global_property(js_string!("__flowloomParams"), params_val, Attribute::all())?;
 
+    match mode {
+        RuntimeMode::Main { spec: spec_arc } => {
+            context.register_global_property(
+                js_string!("__flowloomDslMode"),
+                JsValue::from(js_string!("execute")),
+                Attribute::all(),
+            )?;
+            install_dag_runner_hook(context, spec_arc, Arc::clone(&env.shared))?;
+        }
+        RuntimeMode::DagWorker {
+            target_step_index,
+            step_outputs,
+            result_slot,
+        } => {
+            context.register_global_property(
+                js_string!("__flowloomDslMode"),
+                JsValue::from(js_string!("dag-worker")),
+                Attribute::all(),
+            )?;
+            context.register_global_property(
+                js_string!("__flowloomTargetStepIndex"),
+                JsValue::from(target_step_index),
+                Attribute::all(),
+            )?;
+            let outputs_js = JsValue::from_json(&step_outputs, context)?;
+            context.register_global_property(
+                js_string!("__flowloomStepOutputs"),
+                outputs_js,
+                Attribute::all(),
+            )?;
+            install_dag_worker_result_hook(context, result_slot)?;
+        }
+    }
+
     // 3. 注入 console
-    install_console(context, shared)?;
+    install_console(context, env)?;
 
     // 4. 注入步骤上报、可取消 sleep、以及 Core 编排级联 RPC（emitEvent / triggerTask）
-    install_step_hooks(context, shared)?;
-    install_sleep_hook(context, shared)?;
-    install_core_orchestration_hooks(context, shared)?;
+    install_step_hooks(context, env)?;
+    install_sleep_hook(context, env)?;
+    install_core_orchestration_hooks(context, env)?;
 
     // 5. 注入 Agent 本地 Shell 能力（默认启用，除非明确禁用）
     let shell_enabled = spec.enabled_hosts.is_empty()
         || spec.enabled_hosts.iter().any(|h| h == "shell");
     if shell_enabled {
-        install_shell_api(context, shared)?;
+        install_shell_api(context, env)?;
     }
 
     Ok(())
 }
 
-fn install_console(context: &mut Context, shared: &Arc<RunShared>) -> JsResult<()> {
-    let make_log_fn = |level: &'static str, shared: Arc<RunShared>| -> NativeFunction {
-        // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+fn install_dag_worker_result_hook(
+    context: &mut Context,
+    result_slot: Arc<Mutex<Option<Value>>>,
+) -> JsResult<()> {
+    // SAFETY: 闭包仅捕获纯 Rust Arc<Mutex<Option<Value>>>，不持有任何 Boa GC 对象。
+    let capture_fn = unsafe {
+        NativeFunction::from_closure(move |_this, args, ctx| {
+            let val = js_value_to_json(args.get_or_undefined(0), ctx).unwrap_or(Value::Null);
+            let mut guard = result_slot.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(val);
+            Ok(JsValue::undefined())
+        })
+    };
+    context.register_global_builtin_callable(
+        js_string!("__flowloomDagWorkerResult"),
+        1,
+        capture_fn,
+    )?;
+    Ok(())
+}
+
+fn install_dag_runner_hook(
+    context: &mut Context,
+    spec: Arc<WorkflowRunSpec>,
+    shared: Arc<RunShared>,
+) -> JsResult<()> {
+    // SAFETY: 闭包仅捕获纯 Rust Arc，不持有任何 Boa GC 对象。
+    let run_dag_fn = unsafe {
+        NativeFunction::from_closure(move |_this, args, ctx| {
+            let plan_json = js_value_to_json(args.get_or_undefined(0), ctx).ok_or_else(|| {
+                JsNativeError::typ().with_message("__flowloomRunDag requires a DAG step plan array")
+            })?;
+            let nodes = parse_dag_plan(&plan_json)?;
+            let result_val = execute_dag_steps(&spec, &shared, nodes)?;
+            JsValue::from_json(&result_val, ctx)
+        })
+    };
+    context.register_global_builtin_callable(js_string!("__flowloomRunDag"), 1, run_dag_fn)?;
+    Ok(())
+}
+
+fn parse_dag_plan(plan_json: &Value) -> JsResult<Vec<DagStepNode>> {
+    let arr = plan_json.as_array().ok_or_else(|| {
+        JsNativeError::typ().with_message("DAG step plan must be an array")
+    })?;
+    let mut nodes = Vec::with_capacity(arr.len());
+    for (fallback_idx, item) in arr.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| {
+            JsNativeError::typ().with_message("Each DAG step plan entry must be an object")
+        })?;
+        let index = obj
+            .get("index")
+            .and_then(Value::as_i64)
+            .map(|n| n as i32)
+            .unwrap_or(fallback_idx as i32);
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message("DAG step entry missing valid name")
+            })?;
+        let depends_on = obj
+            .get("dependsOn")
+            .and_then(Value::as_array)
+            .map(|deps| {
+                deps.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let continue_on_error = obj
+            .get("continueOnError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        nodes.push(DagStepNode {
+            index,
+            name,
+            depends_on,
+            continue_on_error,
+        });
+    }
+    Ok(nodes)
+}
+
+/// 基于多线程动态拓扑调度在 Agent 上真正并行执行无依赖冲突的 DAG 步骤。
+/// 每个并行步骤在独立的 Boa `Context` + 独立 `step_scope` 下运行，保证终端流式日志归属零串扰。
+fn execute_dag_steps(
+    spec: &Arc<WorkflowRunSpec>,
+    shared: &Arc<RunShared>,
+    nodes: Vec<DagStepNode>,
+) -> JsResult<Value> {
+    let n = nodes.len();
+    if n == 0 {
+        return Ok(json!({ "failed": false, "outputs": {} }));
+    }
+
+    let mut name_to_pos: HashMap<String, usize> = HashMap::with_capacity(n);
+    for (pos, node) in nodes.iter().enumerate() {
+        name_to_pos.insert(node.name.clone(), pos);
+    }
+
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut remaining_deps: Vec<usize> = vec![0; n];
+    for (pos, node) in nodes.iter().enumerate() {
+        for dep_name in &node.depends_on {
+            if let Some(&dep_pos) = name_to_pos.get(dep_name) {
+                dependents[dep_pos].push(pos);
+                remaining_deps[pos] += 1;
+            }
+        }
+    }
+
+    let mut ready_queue: VecDeque<usize> = VecDeque::new();
+    for (pos, &deg) in remaining_deps.iter().enumerate() {
+        if deg == 0 {
+            ready_queue.push_back(pos);
+        }
+    }
+
+    let dag_cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel::<DagWorkerReport>();
+    let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(n);
+    let mut outputs: Map<String, Value> = Map::new();
+    let mut in_flight: usize = 0;
+    let mut first_failure: Option<(String, i32, String)> = None;
+
+    loop {
+        let externally_stopped =
+            shared.cancel_flag.load(Ordering::Relaxed) || Instant::now() >= shared.deadline;
+        if externally_stopped {
+            dag_cancel.store(true, Ordering::Relaxed);
+        }
+
+        let aborting = externally_stopped || first_failure.is_some();
+
+        while !aborting && in_flight < MAX_PARALLEL_DAG_STEPS {
+            let Some(pos) = ready_queue.pop_front() else {
+                break;
+            };
+            let step_index = nodes[pos].index;
+            let step_name = nodes[pos].name.clone();
+            let continue_on_error = nodes[pos].continue_on_error;
+            let outputs_snapshot = Value::Object(outputs.clone());
+            let worker_spec = Arc::clone(spec);
+            let worker_shared = Arc::clone(shared);
+            let worker_cancel = Arc::clone(&dag_cancel);
+            let worker_tx = tx.clone();
+
+            let spawn_res = std::thread::Builder::new()
+                .name(format!("wf-dag-step-{step_index}"))
+                .spawn(move || {
+                    let outcome = run_dag_worker_step(
+                        &worker_spec,
+                        &worker_shared,
+                        &worker_cancel,
+                        step_index,
+                        &step_name,
+                        continue_on_error,
+                        outputs_snapshot,
+                    );
+                    let _ = worker_tx.send(DagWorkerReport { pos, outcome });
+                });
+
+            match spawn_res {
+                Ok(handle) => {
+                    handles.push(handle);
+                    in_flight += 1;
+                }
+                Err(err) => {
+                    first_failure = Some((
+                        nodes[pos].name.clone(),
+                        1,
+                        format!("Failed to spawn DAG worker thread: {err}"),
+                    ));
+                    dag_cancel.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+
+        if in_flight == 0 {
+            break;
+        }
+
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(report) => {
+                in_flight -= 1;
+                let node_name = nodes[report.pos].name.clone();
+                match report.outcome {
+                    DagWorkerOutcome::Succeeded { output } => {
+                        outputs.insert(node_name, output);
+                        for &dep_pos in &dependents[report.pos] {
+                            remaining_deps[dep_pos] = remaining_deps[dep_pos].saturating_sub(1);
+                            if remaining_deps[dep_pos] == 0
+                                && first_failure.is_none()
+                                && !dag_cancel.load(Ordering::Relaxed)
+                            {
+                                ready_queue.push_back(dep_pos);
+                            }
+                        }
+                    }
+                    DagWorkerOutcome::Skipped => {
+                        for &dep_pos in &dependents[report.pos] {
+                            remaining_deps[dep_pos] = remaining_deps[dep_pos].saturating_sub(1);
+                            if remaining_deps[dep_pos] == 0
+                                && first_failure.is_none()
+                                && !dag_cancel.load(Ordering::Relaxed)
+                            {
+                                ready_queue.push_back(dep_pos);
+                            }
+                        }
+                    }
+                    DagWorkerOutcome::Failed {
+                        attempts,
+                        error_message,
+                        output,
+                        continue_on_error,
+                    } => {
+                        if continue_on_error {
+                            outputs.insert(
+                                node_name,
+                                output.unwrap_or_else(|| json!({ "skippedError": error_message })),
+                            );
+                            for &dep_pos in &dependents[report.pos] {
+                                remaining_deps[dep_pos] =
+                                    remaining_deps[dep_pos].saturating_sub(1);
+                                if remaining_deps[dep_pos] == 0
+                                    && first_failure.is_none()
+                                    && !dag_cancel.load(Ordering::Relaxed)
+                                {
+                                    ready_queue.push_back(dep_pos);
+                                }
+                            }
+                        } else {
+                            if first_failure.is_none() {
+                                first_failure = Some((node_name, attempts, error_message));
+                            }
+                            dag_cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    DagWorkerOutcome::Cancelled | DagWorkerOutcome::TimedOut => {
+                        dag_cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if shared.cancel_flag.load(Ordering::Relaxed) || Instant::now() >= shared.deadline {
+                    dag_cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                break;
+            }
+        }
+    }
+
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    if shared.cancel_flag.load(Ordering::Relaxed) {
+        return Err(JsError::from_opaque(JsValue::from(js_string!(
+            CANCEL_SENTINEL
+        ))));
+    }
+    if Instant::now() >= shared.deadline {
+        return Err(JsError::from_opaque(JsValue::from(js_string!(
+            TIMEOUT_SENTINEL
+        ))));
+    }
+
+    if let Some((failed_step, failed_attempts, error_message)) = first_failure {
+        Ok(json!({
+            "failed": true,
+            "failedStep": failed_step,
+            "failedAttempts": failed_attempts,
+            "errorMessage": error_message,
+            "outputs": Value::Object(outputs),
+        }))
+    } else {
+        Ok(json!({
+            "failed": false,
+            "outputs": Value::Object(outputs),
+        }))
+    }
+}
+
+fn run_dag_worker_step(
+    spec: &Arc<WorkflowRunSpec>,
+    shared: &Arc<RunShared>,
+    dag_cancel: &Arc<AtomicBool>,
+    step_index: i32,
+    step_name: &str,
+    continue_on_error: bool,
+    step_outputs: Value,
+) -> DagWorkerOutcome {
+    let worker_env = ContextEnv {
+        shared: Arc::clone(shared),
+        step_scope: Arc::new(AtomicI32::new(step_index)),
+        effective_cancel: Arc::clone(dag_cancel),
+    };
+    let result_slot = Arc::new(Mutex::new(None));
+    let mut worker_ctx = build_boa_context(spec);
+
+    if let Err(err) = install_runtime_globals(
+        &mut worker_ctx,
+        spec,
+        &worker_env,
+        RuntimeMode::DagWorker {
+            target_step_index: step_index,
+            step_outputs,
+            result_slot: Arc::clone(&result_slot),
+        },
+    ) {
+        return classify_worker_error(err, shared, dag_cancel, continue_on_error);
+    }
+
+    if !spec.prelude.trim().is_empty()
+        && let Err(err) = worker_ctx.eval(Source::from_bytes(spec.prelude.as_bytes()))
+    {
+        return classify_worker_error(err, shared, dag_cancel, continue_on_error);
+    }
+
+    let eval_res = worker_ctx.eval(Source::from_bytes(spec.script.as_bytes()));
+    let captured = result_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+
+    match eval_res {
+        Ok(js_val) => {
+            let outcome_val = captured.or_else(|| js_value_to_json(&js_val, &mut worker_ctx));
+            parse_worker_outcome_json(outcome_val, step_name, continue_on_error)
+        }
+        Err(err) => classify_worker_error(err, shared, dag_cancel, continue_on_error),
+    }
+}
+
+fn classify_worker_error(
+    err: JsError,
+    shared: &RunShared,
+    dag_cancel: &AtomicBool,
+    continue_on_error: bool,
+) -> DagWorkerOutcome {
+    let raw = err.to_string();
+    if shared.cancel_flag.load(Ordering::Relaxed)
+        || dag_cancel.load(Ordering::Relaxed)
+        || raw.contains(CANCEL_SENTINEL)
+    {
+        return DagWorkerOutcome::Cancelled;
+    }
+    if Instant::now() >= shared.deadline || raw.contains(TIMEOUT_SENTINEL) {
+        return DagWorkerOutcome::TimedOut;
+    }
+    DagWorkerOutcome::Failed {
+        attempts: 1,
+        error_message: raw,
+        output: None,
+        continue_on_error,
+    }
+}
+
+fn parse_worker_outcome_json(
+    raw: Option<Value>,
+    step_name: &str,
+    default_continue: bool,
+) -> DagWorkerOutcome {
+    let Some(Value::Object(obj)) = raw else {
+        return DagWorkerOutcome::Failed {
+            attempts: 1,
+            error_message: format!("DAG worker for step [{step_name}] returned empty result"),
+            output: None,
+            continue_on_error: default_continue,
+        };
+    };
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("FAILED");
+    match status {
+        "SUCCEEDED" => DagWorkerOutcome::Succeeded {
+            output: obj.get("output").cloned().unwrap_or(Value::Null),
+        },
+        "SKIPPED" => DagWorkerOutcome::Skipped,
+        _ => DagWorkerOutcome::Failed {
+            attempts: obj
+                .get("attempts")
+                .and_then(Value::as_i64)
+                .map(|v| v as i32)
+                .unwrap_or(1),
+            error_message: obj
+                .get("errorMessage")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("Step [{step_name}] failed")),
+            output: obj.get("output").cloned(),
+            continue_on_error: obj
+                .get("continueOnError")
+                .and_then(Value::as_bool)
+                .unwrap_or(default_continue),
+        },
+    }
+}
+
+fn install_console(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
+    let make_log_fn = |level: &'static str, env: ContextEnv| -> NativeFunction {
+        // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
         unsafe {
             NativeFunction::from_closure(move |_this, args, ctx| {
                 let mut parts = Vec::with_capacity(args.len());
                 for arg in args {
                     parts.push(format_js_arg(arg, ctx));
                 }
-                shared.push_log(level, parts.join(" "));
+                env.push_log(level, parts.join(" "));
                 Ok(JsValue::undefined())
             })
         }
     };
 
     let console_obj = ObjectInitializer::new(context)
-        .function(make_log_fn("DEBUG", Arc::clone(shared)), js_string!("debug"), 0)
-        .function(make_log_fn("INFO", Arc::clone(shared)), js_string!("log"), 0)
-        .function(make_log_fn("INFO", Arc::clone(shared)), js_string!("info"), 0)
-        .function(make_log_fn("WARN", Arc::clone(shared)), js_string!("warn"), 0)
-        .function(make_log_fn("ERROR", Arc::clone(shared)), js_string!("error"), 0)
+        .function(make_log_fn("DEBUG", env.clone()), js_string!("debug"), 0)
+        .function(make_log_fn("INFO", env.clone()), js_string!("log"), 0)
+        .function(make_log_fn("INFO", env.clone()), js_string!("info"), 0)
+        .function(make_log_fn("WARN", env.clone()), js_string!("warn"), 0)
+        .function(make_log_fn("ERROR", env.clone()), js_string!("error"), 0)
         .build();
 
     context.register_global_property(js_string!("console"), console_obj, Attribute::READONLY)?;
     Ok(())
 }
 
-fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResult<()> {
-    let shared_begin = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+fn install_step_hooks(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
+    let env_begin = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let step_begin = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
             let index = args
@@ -385,10 +924,10 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                 .unwrap_or(1)
                 .max(1);
 
-            shared_begin.set_current_step(index);
+            env_begin.set_current_step(index);
 
             let frame = WsClientFrame::WorkflowStep {
-                run_id: &shared_begin.run_id,
+                run_id: &env_begin.shared.run_id,
                 step_phase: "begin",
                 step_index: index,
                 step_name: &name,
@@ -398,14 +937,14 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                 error_message: None,
             };
             if let Ok(payload) = serde_json::to_vec(&frame) {
-                shared_begin.send_notify(payload);
+                env_begin.shared.send_notify(payload);
             }
             Ok(JsValue::undefined())
         })
     };
 
-    let shared_end = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+    let env_end = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let step_end = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
             let index = args
@@ -438,10 +977,10 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                     .map(|s| s.to_std_string_escaped())
             };
 
-            shared_end.clear_current_step();
+            env_end.clear_current_step();
 
             let frame = WsClientFrame::WorkflowStep {
-                run_id: &shared_end.run_id,
+                run_id: &env_end.shared.run_id,
                 step_phase: "end",
                 step_index: index,
                 step_name: &name,
@@ -451,7 +990,7 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                 error_message: error_message.as_deref(),
             };
             if let Ok(payload) = serde_json::to_vec(&frame) {
-                shared_end.send_notify(payload);
+                env_end.shared.send_notify(payload);
             }
             Ok(JsValue::undefined())
         })
@@ -462,12 +1001,12 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
     Ok(())
 }
 
-fn install_sleep_hook(context: &mut Context, shared: &Arc<RunShared>) -> JsResult<()> {
-    let shared_sleep = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+fn install_sleep_hook(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
+    let env_sleep = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let sleep_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
-            shared_sleep.check_active()?;
+            env_sleep.check_active()?;
             let ms = args
                 .get_or_undefined(0)
                 .to_number(ctx)?
@@ -477,13 +1016,13 @@ fn install_sleep_hook(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                 return Ok(JsValue::undefined());
             }
 
-            let target = (Instant::now() + Duration::from_millis(ms)).min(shared_sleep.deadline);
+            let target = (Instant::now() + Duration::from_millis(ms)).min(env_sleep.shared.deadline);
             while Instant::now() < target {
-                shared_sleep.check_active()?;
+                env_sleep.check_active()?;
                 let remaining = target.saturating_duration_since(Instant::now());
                 std::thread::sleep(remaining.min(Duration::from_millis(25)));
             }
-            shared_sleep.check_active()?;
+            env_sleep.check_active()?;
             Ok(JsValue::undefined())
         })
     };
@@ -494,30 +1033,30 @@ fn install_sleep_hook(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
 
 fn install_core_orchestration_hooks(
     context: &mut Context,
-    shared: &Arc<RunShared>,
+    env: &ContextEnv,
 ) -> JsResult<()> {
-    let shared_emit = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+    let env_emit = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let emit_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
             let mut json_args = Vec::with_capacity(args.len());
             for arg in args {
                 json_args.push(js_value_to_json(arg, ctx).unwrap_or(Value::Null));
             }
-            let result = shared_emit.call_core_host("core", "emitEvent", json_args)?;
+            let result = env_emit.call_core_host("core", "emitEvent", json_args)?;
             JsValue::from_json(&result, ctx)
         })
     };
 
-    let shared_trigger = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+    let env_trigger = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let trigger_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
             let mut json_args = Vec::with_capacity(args.len());
             for arg in args {
                 json_args.push(js_value_to_json(arg, ctx).unwrap_or(Value::Null));
             }
-            let result = shared_trigger.call_core_host("core", "triggerTask", json_args)?;
+            let result = env_trigger.call_core_host("core", "triggerTask", json_args)?;
             JsValue::from_json(&result, ctx)
         })
     };
@@ -527,12 +1066,12 @@ fn install_core_orchestration_hooks(
     Ok(())
 }
 
-fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult<()> {
-    let shared_exec = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+fn install_shell_api(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
+    let env_exec = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let exec_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
-            shared_exec.check_active()?;
+            env_exec.check_active()?;
             let cmd_arg = args.get_or_undefined(0);
             if cmd_arg.is_null_or_undefined() {
                 return Err(JsNativeError::typ()
@@ -548,7 +1087,7 @@ fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult
 
             let (options, custom_shell) = parse_shell_options(args.get_or_undefined(1), ctx)?;
             run_shell_and_convert(
-                &shared_exec,
+                &env_exec,
                 ShellInvocation::Exec {
                     command,
                     shell: custom_shell,
@@ -559,11 +1098,11 @@ fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult
         })
     };
 
-    let shared_run = Arc::clone(shared);
-    // SAFETY: 闭包仅捕获纯 Rust Arc<RunShared>，不持有任何 Boa GC 对象。
+    let env_run = env.clone();
+    // SAFETY: 闭包仅捕获纯 Rust ContextEnv，不持有任何 Boa GC 对象。
     let run_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
-            shared_run.check_active()?;
+            env_run.check_active()?;
             let prog_arg = args.get_or_undefined(0);
             if prog_arg.is_null_or_undefined() {
                 return Err(JsNativeError::typ()
@@ -580,7 +1119,7 @@ fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult
             let argv = parse_string_array(args.get_or_undefined(1), ctx)?;
             let (options, _) = parse_shell_options(args.get_or_undefined(2), ctx)?;
             run_shell_and_convert(
-                &shared_run,
+                &env_run,
                 ShellInvocation::Run {
                     program,
                     args: argv,
@@ -601,18 +1140,19 @@ fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult
 }
 
 fn run_shell_and_convert(
-    shared: &Arc<RunShared>,
+    env: &ContextEnv,
     invocation: ShellInvocation,
     options: ShellOptions,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let cancel_flag = Arc::clone(&shared.cancel_flag);
-    let deadline = shared.deadline;
-    let log_shared = Arc::clone(shared);
+    let cancel_flag = Arc::clone(&env.effective_cancel);
+    let deadline = env.shared.deadline;
+    let log_env = env.clone();
     let log_sink: ShellLogSink = Arc::new(move |stream, text| {
-        log_shared.emit_log_chunk(stream, text);
+        log_env.emit_log_chunk(stream, text);
     });
-    let res = shared
+    let res = env
+        .shared
         .tokio_handle
         .block_on(execute_shell(invocation, options, cancel_flag, deadline, Some(log_sink)));
 
@@ -631,7 +1171,7 @@ fn run_shell_and_convert(
             CANCEL_SENTINEL
         )))),
         Err(ShellError::TimedOut(msg)) => {
-            if Instant::now() >= shared.deadline {
+            if Instant::now() >= env.shared.deadline {
                 Err(JsError::from_opaque(JsValue::from(js_string!(
                     TIMEOUT_SENTINEL
                 ))))
@@ -818,6 +1358,10 @@ fn is_reserved_global(name: &str) -> bool {
             | "__flowloomStepBegin"
             | "__flowloomStepEnd"
             | "__flowloomSleep"
+            | "__flowloomRunDag"
+            | "__flowloomDagWorkerResult"
+            | "__flowloomTargetStepIndex"
+            | "__flowloomStepOutputs"
     )
 }
 
