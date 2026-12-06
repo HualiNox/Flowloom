@@ -238,6 +238,7 @@ class AgentWorkflowRelayService(
             execution = request.execution,
             params = request.params,
             bindings = request.bindings,
+            env = request.env,
             enabledHosts = request.enabledHosts
         )
 

@@ -17,6 +17,8 @@ enum class ExecutionErrorCode(
     RUN_NOT_FOUND("execution.run-not-found"),
     INVALID_TRIGGER("execution.invalid-trigger"),
     INVALID_SCRIPT("execution.invalid-script"),
+    INVALID_VARIABLE("execution.invalid-variable"),
+    VARIABLE_NOT_FOUND("execution.variable-not-found"),
     DEFAULT_AGENT_NOT_CONFIGURED("execution.default-agent-not-configured"),
     AGENT_NOT_FOUND("execution.agent-not-found"),
     AGENT_OFFLINE("execution.agent-offline"),

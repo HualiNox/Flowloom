@@ -102,6 +102,7 @@ data class ToggleWorkflowEnabledRequest(
  */
 data class RunWorkflowRequest(
     val bindings: Map<String, Any?> = emptyMap(),
+    val env: Map<String, String> = emptyMap(),
     val async: Boolean = false,
     val agentId: String? = null,
     val agentTags: List<String>? = null,

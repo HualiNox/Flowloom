@@ -27,6 +27,7 @@ data class RemoteWorkflowExecutionRequest(
     val execution: Map<String, Any?>,
     val params: Map<String, Any?>,
     val bindings: Map<String, Any?>,
+    val env: Map<String, String> = emptyMap(),
     val enabledHosts: List<String>,
     val hostTargets: Map<String, Map<String, HostFunction>>,
     val onStepBegin: (index: Int, name: String, attempt: Int) -> Unit,

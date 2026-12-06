@@ -4,6 +4,7 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowStepSpecDto
 import com.mewrix.flowloom.core.execution.persistence.RuntimeCountersSnapshot
 import com.mewrix.flowloom.core.execution.persistence.WorkflowPersistenceService
 import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
+import com.mewrix.flowloom.core.execution.variable.WorkflowVariableService
 import com.mewrix.flowloom.core.script.HostFunction
 import com.mewrix.flowloom.core.script.ScriptLogEntry
 import com.mewrix.flowloom.core.script.ScriptSandboxEngine
@@ -54,6 +55,7 @@ class ExecutionEngine private constructor(
     private val sandboxProperties: ScriptSandboxProperties,
     private val objectMapper: ObjectMapper,
     private val persistenceService: WorkflowPersistenceService?,
+    private val workflowVariableService: WorkflowVariableService?,
     private val contributorSupplier: () -> List<ExecutionHostContributor>
 ) : DisposableBean, ApplicationListener<ApplicationReadyEvent> {
 
@@ -65,7 +67,8 @@ class ExecutionEngine private constructor(
         sandboxProperties: ScriptSandboxProperties,
         objectMapper: ObjectMapper,
         contributorsProvider: ObjectProvider<ExecutionHostContributor>,
-        persistenceServiceProvider: ObjectProvider<WorkflowPersistenceService>
+        persistenceServiceProvider: ObjectProvider<WorkflowPersistenceService>,
+        workflowVariableServiceProvider: ObjectProvider<WorkflowVariableService>
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         remoteWorkflowExecutor = remoteWorkflowExecutor,
@@ -73,6 +76,7 @@ class ExecutionEngine private constructor(
         sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
         persistenceService = persistenceServiceProvider.ifAvailable,
+        workflowVariableService = workflowVariableServiceProvider.ifAvailable,
         contributorSupplier = {
             contributorsProvider.orderedStream().toList().sortedBy { it.order }
         }
@@ -85,7 +89,8 @@ class ExecutionEngine private constructor(
         sandboxProperties: ScriptSandboxProperties = ScriptSandboxProperties(),
         contributors: List<ExecutionHostContributor> = emptyList(),
         objectMapper: ObjectMapper = ObjectMapper(),
-        persistenceService: WorkflowPersistenceService? = null
+        persistenceService: WorkflowPersistenceService? = null,
+        workflowVariableService: WorkflowVariableService? = null
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         remoteWorkflowExecutor = remoteWorkflowExecutor,
@@ -93,6 +98,7 @@ class ExecutionEngine private constructor(
         sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
         persistenceService = persistenceService,
+        workflowVariableService = workflowVariableService,
         contributorSupplier = { contributors.sortedBy { it.order } }
     )
 
@@ -262,6 +268,9 @@ class ExecutionEngine private constructor(
             persistenceService?.deleteDefinition(taskId)
         }
 
+        runCatching { workflowVariableService?.deleteByWorkflowId(taskId) }
+            .onFailure { ex -> log.warn("Failed to delete workflow variables for task '{}': {}", taskId, ex.message) }
+
         historyIdsSnapshot.forEach {
             runHistoryIndex.remove(it)
             runLogHistory.remove(it)
@@ -311,17 +320,20 @@ class ExecutionEngine private constructor(
     fun submitManual(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
+        envOverrides: Map<String, String> = emptyMap(),
         agentIdOverride: String? = null,
         agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionLaunch {
         ensureHydrated()
+        val normalizedEnvOverrides = workflowVariableService?.normalizeAndValidateEnvOverrides(envOverrides) ?: envOverrides
         val runtime = tasks[taskId]
             ?: throw ExecutionException(ExecutionErrorCode.TASK_NOT_FOUND, "Task not found: $taskId")
         return dispatchRun(
             runtime = runtime,
             triggerSource = TriggerSource.MANUAL,
             extraBindings = extraBindings,
+            envOverrides = normalizedEnvOverrides,
             chainDepth = 0,
             triggerEvent = null,
             failOnBusy = true,
@@ -340,11 +352,12 @@ class ExecutionEngine private constructor(
     fun executeManual(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
+        envOverrides: Map<String, String> = emptyMap(),
         agentIdOverride: String? = null,
         agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionRun {
-        return submitManual(taskId, extraBindings, agentIdOverride, agentTagsOverride, message).completion.get()
+        return submitManual(taskId, extraBindings, envOverrides, agentIdOverride, agentTagsOverride, message).completion.get()
     }
 
     /**
@@ -729,6 +742,7 @@ class ExecutionEngine private constructor(
         runtime: TaskRuntime,
         triggerSource: TriggerSource,
         extraBindings: Map<String, Any?>,
+        envOverrides: Map<String, String> = emptyMap(),
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
         failOnBusy: Boolean,
@@ -910,6 +924,7 @@ class ExecutionEngine private constructor(
                     message = normalizedMessage,
                     triggerSource = triggerSource,
                     extraBindings = extraBindings,
+                    envOverrides = envOverrides,
                     chainDepth = chainDepth,
                     triggerEvent = triggerEvent,
                     startedAt = startedAt,
@@ -965,6 +980,7 @@ class ExecutionEngine private constructor(
         message: String?,
         triggerSource: TriggerSource,
         extraBindings: Map<String, Any?>,
+        envOverrides: Map<String, String> = emptyMap(),
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
         startedAt: Instant,
@@ -1076,6 +1092,9 @@ class ExecutionEngine private constructor(
                         definition.limits?.maxInstructions ?: sandboxProperties.maxInstructions
                         ).coerceIn(MIN_REMOTE_INSTRUCTIONS, MAX_REMOTE_INSTRUCTIONS)
 
+                val effectiveEnv = workflowVariableService?.resolveEffectiveEnv(definition.id, envOverrides)
+                    ?: envOverrides
+
                 val remoteResult = remoteWorkflowExecutor.execute(
                     RemoteWorkflowExecutionRequest(
                         runId = handle.runId,
@@ -1089,6 +1108,7 @@ class ExecutionEngine private constructor(
                         execution = buildExecutionBinding(execContext),
                         params = paramsMap,
                         bindings = plainBindings,
+                        env = effectiveEnv,
                         enabledHosts = enabledHosts.toList(),
                         hostTargets = hostTargets,
                         onStepBegin = { index, name, attempt ->

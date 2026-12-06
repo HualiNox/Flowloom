@@ -74,5 +74,6 @@ data class AgentWsServerFrame(
     val execution: Map<String, Any?>? = null,
     val params: Map<String, Any?>? = null,
     val bindings: Map<String, Any?>? = null,
+    val env: Map<String, String>? = null,
     val enabledHosts: List<String>? = null
 )

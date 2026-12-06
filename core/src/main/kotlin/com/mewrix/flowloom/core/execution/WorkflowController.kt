@@ -131,10 +131,12 @@ class WorkflowController(
         @RequestBody(required = false) request: RunWorkflowRequest?
     ): ResponseEntity<ApiResponse<ExecutionRun>> {
         val bindings = request?.bindings ?: emptyMap()
+        val envOverrides = request?.env ?: emptyMap()
         val definition = executionEngine.getTask(workflowId)
         val launch = executionEngine.submitManual(
             taskId = workflowId,
             extraBindings = bindings,
+            envOverrides = envOverrides,
             agentIdOverride = request?.agentId,
             agentTagsOverride = request?.agentTags,
             message = request?.message
@@ -316,7 +318,8 @@ class WorkflowController(
         val status = when (ex.errorCode) {
             ExecutionErrorCode.TASK_NOT_FOUND,
             ExecutionErrorCode.RUN_NOT_FOUND,
-            ExecutionErrorCode.AGENT_NOT_FOUND -> HttpStatus.NOT_FOUND
+            ExecutionErrorCode.AGENT_NOT_FOUND,
+            ExecutionErrorCode.VARIABLE_NOT_FOUND -> HttpStatus.NOT_FOUND
 
             ExecutionErrorCode.TASK_ALREADY_EXISTS,
             ExecutionErrorCode.TASK_ALREADY_RUNNING -> HttpStatus.CONFLICT
@@ -332,6 +335,7 @@ class WorkflowController(
             ExecutionErrorCode.EVENT_CHAIN_DEPTH_EXCEEDED,
             ExecutionErrorCode.INVALID_TRIGGER,
             ExecutionErrorCode.INVALID_SCRIPT,
+            ExecutionErrorCode.INVALID_VARIABLE,
             ExecutionErrorCode.DEFAULT_AGENT_NOT_CONFIGURED -> HttpStatus.BAD_REQUEST
         }
         return ResponseEntity.status(status)
