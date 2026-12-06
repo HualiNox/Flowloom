@@ -230,7 +230,7 @@ jobs:
         if: matrix.target == 'linux-arm64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu cmake
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross cmake
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
