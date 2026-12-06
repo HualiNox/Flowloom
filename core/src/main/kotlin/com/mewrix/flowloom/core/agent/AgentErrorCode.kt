@@ -33,6 +33,9 @@ enum class AgentErrorCode(
     /** 目标 Agent 不存在或已被删除 */
     AGENT_NOT_FOUND,
 
+    /** 尚未配置默认执行 Agent，且调用方未显式指定目标 Agent */
+    DEFAULT_AGENT_NOT_CONFIGURED,
+
     /** 心跳携带的设备指纹与服务端记录不一致，要求 Agent 更新设备信息 */
     FINGERPRINT_MISMATCH,
 

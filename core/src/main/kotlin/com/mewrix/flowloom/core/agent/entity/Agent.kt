@@ -12,6 +12,7 @@ import java.time.Instant
  * @property os 操作系统标识（如 `linux`、`macos`、`windows`）
  * @property arch CPU 架构标识（如 `x86_64`、`aarch64`）
  * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
+ * @property defaultAgent 是否为未指定目标 Agent 时的默认执行设备
  * @property createdAt 首次完成注册时间
  * @property updatedAt 最近一次完成注册或更新设备信息的时间
  * @property lastHeartbeatAt 最近一次成功上报心跳的时间
@@ -24,6 +25,7 @@ data class Agent(
     var os: String? = null,
     var arch: String? = null,
     var fingerprint: String? = null,
+    var defaultAgent: Boolean = false,
     var createdAt: Instant? = null,
     var updatedAt: Instant? = null,
     var lastHeartbeatAt: Instant? = null

@@ -1,9 +1,11 @@
 package com.mewrix.flowloom.core.agent
 
+import com.mewrix.flowloom.core.agent.dto.request.SetDefaultAgentRequest
 import com.mewrix.flowloom.core.agent.dto.response.AddAgentRegistrationResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentListResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
+import com.mewrix.flowloom.core.agent.dto.response.DefaultAgentResponse
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
@@ -15,6 +17,8 @@ import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
+import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
@@ -62,6 +66,60 @@ class AgentAdminController(
             .body(apiResponseFactory.success(agentService.listAgents()))
 
     /**
+     * 查询当前配置的默认执行 Agent（禁止缓存）。
+     */
+    @GetMapping("/default")
+    fun getDefaultAgent(): ResponseEntity<ApiResponse<DefaultAgentResponse>> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(agentService.getDefaultAgent()))
+
+    /**
+     * 设置或清除默认执行 Agent（请求体 `agentId` 为 null/空白时清除默认设置）。
+     */
+    @PutMapping("/default")
+    fun setDefaultAgent(
+        @RequestBody(required = false) request: SetDefaultAgentRequest?
+    ): ResponseEntity<ApiResponse<DefaultAgentResponse>> {
+        val result = agentService.setDefaultAgent(request?.agentId)
+        if (result.errorCode != CommonErrorCode.OK) {
+            return ResponseEntity.status(errorStatusOf(result.errorCode)).body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 将指定路径参数对应的已注册 Agent 设为默认执行 Agent。
+     */
+    @PutMapping("/{agentId}/default")
+    fun setDefaultAgentByPath(
+        @PathVariable agentId: String
+    ): ResponseEntity<ApiResponse<DefaultAgentResponse>> {
+        val result = agentService.setDefaultAgent(agentId)
+        if (result.errorCode != CommonErrorCode.OK) {
+            return ResponseEntity.status(errorStatusOf(result.errorCode)).body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 清除当前默认执行 Agent 设置。
+     */
+    @DeleteMapping("/default")
+    fun clearDefaultAgent(): ResponseEntity<ApiResponse<Unit>> {
+        val result = agentService.clearDefaultAgent()
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
      * 按唯一标识查询单个已注册 Agent 详情（禁止缓存）。
      */
     @GetMapping("/{agentId}")
@@ -97,7 +155,9 @@ class AgentAdminController(
 
     private fun errorStatusOf(errorCode: ErrorCode): HttpStatus =
         when (errorCode) {
-            AgentErrorCode.AGENT_NOT_FOUND -> HttpStatus.NOT_FOUND
+            AgentErrorCode.AGENT_NOT_FOUND,
+            AgentErrorCode.DEFAULT_AGENT_NOT_CONFIGURED -> HttpStatus.NOT_FOUND
+
             else -> HttpStatus.BAD_REQUEST
         }
 }

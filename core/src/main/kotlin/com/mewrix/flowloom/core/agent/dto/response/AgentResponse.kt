@@ -1,5 +1,6 @@
 package com.mewrix.flowloom.core.agent.dto.response
 
+import com.fasterxml.jackson.annotation.JsonProperty
 import java.time.Instant
 
 /**
@@ -26,6 +27,7 @@ enum class AgentTransport {
  * @property os 操作系统标识
  * @property arch CPU 架构标识
  * @property fingerprint 设备信息组合指纹（SHA-256 十六进制摘要）
+ * @property isDefault 是否为未指定目标 Agent 时的默认执行设备
  * @property online 设备当前是否在线（WS 连接中或处于 HTTP 心跳容错窗口内）
  * @property transport 当前生效的通信传输方式（`WS` / `HTTP` / `OFFLINE`）
  * @property createdAt 首次完成注册时间
@@ -41,6 +43,8 @@ data class AgentResponse(
     val os: String? = null,
     val arch: String? = null,
     val fingerprint: String? = null,
+    @get:JsonProperty("isDefault")
+    val isDefault: Boolean = false,
     val online: Boolean = false,
     val transport: AgentTransport = AgentTransport.OFFLINE,
     val createdAt: Instant? = null,

@@ -15,6 +15,7 @@ import com.mewrix.flowloom.core.agent.dto.response.AgentRegistrationStatusRespon
 import com.mewrix.flowloom.core.agent.dto.response.AgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.AgentSnapshotResponse
 import com.mewrix.flowloom.core.agent.dto.response.ConfirmAgentResponse
+import com.mewrix.flowloom.core.agent.dto.response.DefaultAgentResponse
 import com.mewrix.flowloom.core.agent.dto.response.RegisterAgentResponse
 import com.mewrix.flowloom.core.agent.entity.Agent
 import com.mewrix.flowloom.core.agent.entity.AgentRegistration
@@ -209,7 +210,7 @@ class AgentService(
     /**
      * 校验 `/register/confirm` 解密后的明文挑战串以及设备元数据字段，
      * 核销关联的 `agent_registration` 记录（清空 `challenge` 并保留 `agent_id` 供前端轮询消费），
-     * 同时计算设备组合指纹并持久化或覆盖更新 Agent 记录。
+     * 同时计算设备组合指纹并持久化或覆盖更新 Agent 记录；若为当前实例首个注册设备，则自动设为默认执行 Agent。
      *
      * @param agentId 经鉴权过滤器校验并规范化后的 Agent 唯一标识
      * @param request 解析后的请求体，包含解密后的 `challenge` 及设备元数据字段
@@ -263,6 +264,7 @@ class AgentService(
             return Result.error(AgentErrorCode.INVALID_CHALLENGE)
         }
 
+        val isFirstAgent = agentMapper.countAll() == 0L
         agentMapper.upsert(
             Agent(
                 id = agentId,
@@ -276,6 +278,9 @@ class AgentService(
                 updatedAt = now
             )
         )
+        if (isFirstAgent) {
+            agentMapper.markAsDefault(agentId)
+        }
         return Result.success(ConfirmAgentResponse(agentId = agentId))
     }
 
@@ -427,15 +432,17 @@ class AgentService(
     }
 
     /**
-     * 查询所有已注册的 Agent 列表，按注册时间倒序排列并附带最新系统状态快照。
+     * 查询所有已注册的 Agent 列表，默认执行设备优先、其余按注册时间倒序排列并附带最新系统状态快照。
      *
-     * @return 包含已注册 Agent 列表的 [AgentListResponse]
+     * @return 包含已注册 Agent 列表与当前默认执行设备 ID 的 [AgentListResponse]
      */
     fun listAgents(): AgentListResponse {
         val now = Instant.now()
         val snapshotsByAgentId = agentSnapshotMapper.findAll().associateBy { it.agentId }
+        val agents = agentMapper.findAll().map { it.toResponse(snapshotsByAgentId[it.id], now) }
         return AgentListResponse(
-            agents = agentMapper.findAll().map { it.toResponse(snapshotsByAgentId[it.id], now) }
+            agents = agents,
+            defaultAgentId = agents.firstOrNull { it.isDefault }?.id
         )
     }
 
@@ -456,6 +463,94 @@ class AgentService(
         val now = Instant.now()
         val snapshot = agentSnapshotMapper.findByAgentId(agentId)
         return Result.success(agent.toResponse(snapshot, now))
+    }
+
+    /**
+     * 查询当前配置的默认执行 Agent；未配置时返回字段均为 null 的 [DefaultAgentResponse]。
+     *
+     * @return 当前默认执行 Agent 响应数据
+     */
+    fun getDefaultAgent(): DefaultAgentResponse {
+        val defaultAgent = agentMapper.findDefault() ?: return DefaultAgentResponse()
+        val now = Instant.now()
+        val snapshot = agentSnapshotMapper.findByAgentId(defaultAgent.id)
+        val response = defaultAgent.toResponse(snapshot, now)
+        return DefaultAgentResponse(
+            agentId = response.id,
+            agent = response
+        )
+    }
+
+    /**
+     * 解析执行目标 Agent：当调用方显式提供 `agentId` 时解析对应设备；
+     * 未提供或为空白字符串时自动回退至当前配置的默认执行 Agent。
+     *
+     * @param agentId 可选目标 Agent 唯一标识
+     * @return 成功返回目标 [AgentResponse]；未配置默认执行 Agent 时返回 [AgentErrorCode.DEFAULT_AGENT_NOT_CONFIGURED]
+     */
+    fun resolveExecutionAgent(agentId: String? = null): Result<AgentResponse> {
+        val normalizedId = agentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedId != null) {
+            return getAgent(normalizedId)
+        }
+
+        val defaultAgent = agentMapper.findDefault()
+            ?: return Result.error(AgentErrorCode.DEFAULT_AGENT_NOT_CONFIGURED)
+
+        val now = Instant.now()
+        val snapshot = agentSnapshotMapper.findByAgentId(defaultAgent.id)
+        return Result.success(defaultAgent.toResponse(snapshot, now))
+    }
+
+    /**
+     * 设置或清除默认执行 Agent。当 [agentId] 为 null 或空白字符串时清除当前默认执行 Agent；
+     * 否则校验设备存在并原子切换默认标记。
+     *
+     * @param agentId 目标 Agent 唯一标识，或 null/空白以清除默认设置
+     * @return 成功返回最新 [DefaultAgentResponse]；ID 非法或目标设备不存在返回对应业务错误码
+     */
+    @Transactional
+    fun setDefaultAgent(agentId: String?): Result<DefaultAgentResponse> {
+        val normalizedId = agentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedId == null) {
+            agentMapper.clearDefault()
+            return Result.success(DefaultAgentResponse())
+        }
+
+        if (!isValidAgentIdFormat(normalizedId)) {
+            return Result.error(AgentErrorCode.INVALID_AGENT_ID)
+        }
+
+        val target = agentMapper.findById(normalizedId)
+            ?: return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+
+        if (!target.defaultAgent) {
+            agentMapper.clearDefault()
+            if (agentMapper.markAsDefault(normalizedId) == 0) {
+                return Result.error(AgentErrorCode.AGENT_NOT_FOUND)
+            }
+        }
+
+        val now = Instant.now()
+        val snapshot = agentSnapshotMapper.findByAgentId(normalizedId)
+        val response = target.copy(defaultAgent = true).toResponse(snapshot, now)
+        return Result.success(
+            DefaultAgentResponse(
+                agentId = response.id,
+                agent = response
+            )
+        )
+    }
+
+    /**
+     * 清除当前默认执行 Agent 设置。
+     *
+     * @return 空成功结果
+     */
+    @Transactional
+    fun clearDefaultAgent(): Result<Unit> {
+        agentMapper.clearDefault()
+        return Result.success()
     }
 
     /**
@@ -624,6 +719,7 @@ class AgentService(
             os = os,
             arch = arch,
             fingerprint = fingerprint,
+            isDefault = defaultAgent,
             online = connection.online,
             transport = connection.transport,
             createdAt = createdAt,
