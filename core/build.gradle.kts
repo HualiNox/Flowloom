@@ -31,6 +31,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation("org.postgresql:postgresql")
+    implementation("org.xerial:sqlite-jdbc:3.54.1.0")
 
     // 安全与密码加密
     implementation("org.springframework.security:spring-security-crypto")
