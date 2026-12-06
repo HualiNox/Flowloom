@@ -33,6 +33,12 @@ export interface StepTrace {
   attempts: number;
   output?: string | null;
   errorMessage?: string | null;
+  dependsOn?: string[];
+}
+
+export interface WorkflowStepSpecDto {
+  name: string;
+  dependsOn?: string[];
 }
 
 export type ScriptLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
@@ -94,6 +100,8 @@ export interface WorkflowDslMetadataDto {
   maxInstructions?: number | null;
   defaultBindings: Record<string, unknown>;
   steps: string[];
+  stepGraph?: WorkflowStepSpecDto[];
+  dagMode?: boolean;
 }
 
 export interface WorkflowDtsLibraryDto {
@@ -123,6 +131,8 @@ export interface WorkflowDefinition {
   updatedAt?: string | null;
   hasDsl?: boolean;
   steps?: string[];
+  stepGraph?: WorkflowStepSpecDto[];
+  dagMode?: boolean;
 }
 
 export interface ExecutionRun {

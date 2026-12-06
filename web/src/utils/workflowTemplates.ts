@@ -9,7 +9,7 @@ import type {
   WorkflowTriggerType,
 } from '@/api/workflow/types';
 
-export type WorkflowTemplateKey = 'basic' | 'polling' | 'event';
+export type WorkflowTemplateKey = 'basic' | 'dag' | 'polling' | 'event';
 
 export interface WorkflowTemplatePreset {
   readonly key: WorkflowTemplateKey;
@@ -27,6 +27,7 @@ export interface WorkflowTemplatePreset {
 
 export interface ParsedStepOutline {
   readonly name: string;
+  readonly dependsOn: string[];
   readonly hasRetry: boolean;
   readonly hasWhen: boolean;
   readonly hasTimeout: boolean;
@@ -37,6 +38,7 @@ export interface ParsedWorkflowOutline {
   readonly steps: ParsedStepOutline[];
   readonly hasOnError: boolean;
   readonly isSingleRunMode: boolean;
+  readonly isDagMode: boolean;
 }
 
 export const BASIC_TEMPLATE = `// Flowloom 声明式工作流示例：在目标 Agent 上通过 shell.exec / shell.run 执行系统巡检
@@ -82,6 +84,53 @@ defineWorkflow({
         exitCode: echoRes.exitCode,
       };
     }),
+  ],
+});
+`;
+
+export const DAG_TEMPLATE = `// 并行 DAG 编排示例：通过 dependsOn 声明步骤依赖关系，无依赖冲突的步骤将在 Agent 上并发执行
+defineWorkflow({
+  name: 'Parallel Host Diagnostics',
+  trigger: trigger.manual(),
+  overlap: 'SKIP',
+  steps: [
+    step('prepare', (ctx) => {
+      ctx.log.info('Preparing diagnostic checks on', ctx.agentId);
+      return { startedAt: new Date().toISOString() };
+    }),
+    step(
+      'check-os',
+      (ctx) => {
+        const res = shell.run('hostname', [], { timeoutMs: 5000 });
+        ctx.sleep(400);
+        ctx.log.info('OS hostname:', res.stdout.trim());
+        return { hostname: res.stdout.trim(), ok: res.ok };
+      },
+      { dependsOn: ['prepare'] },
+    ),
+    step(
+      'check-env',
+      (ctx) => {
+        const res = shell.exec('pwd || cd', { timeoutMs: 5000 });
+        ctx.sleep(400);
+        ctx.log.info('Working directory:', res.stdout.trim());
+        return { cwd: res.stdout.trim(), ok: res.ok };
+      },
+      { dependsOn: ['prepare'] },
+    ),
+    step(
+      'summarize',
+      (ctx, prev: { 'check-os': { hostname: string }; 'check-env': { cwd: string } }) => {
+        const summary = prev['check-os'].hostname + ' @ ' + prev['check-env'].cwd;
+        ctx.log.info('Parallel diagnostics complete:', summary);
+        return {
+          summary,
+          prepare: ctx.steps.prepare,
+          completedAt: new Date().toISOString(),
+        };
+      },
+      { dependsOn: ['check-os', 'check-env'] },
+    ),
   ],
 });
 `;
@@ -164,6 +213,16 @@ export const WORKFLOW_TEMPLATES: Record<
     enabled: true,
     steps: ['probe-host', 'summarize'],
     code: BASIC_TEMPLATE,
+  },
+  dag: {
+    key: 'dag',
+    id: '',
+    name: 'Parallel Host Diagnostics',
+    triggerType: 'MANUAL',
+    overlapPolicy: 'SKIP',
+    enabled: true,
+    steps: ['prepare', 'check-os', 'check-env', 'summarize'],
+    code: DAG_TEMPLATE,
   },
   polling: {
     key: 'polling',
@@ -254,8 +313,28 @@ export function getExecutionStatusTone(
   }
 }
 
+function parseDependsOnFromSlice(slice: string): string[] {
+  const depsMatch = /\bdependsOn\s*:\s*\[([^\]]*)\]/.exec(slice);
+  if (!depsMatch || !depsMatch[1]) {
+    return [];
+  }
+  const deps: string[] = [];
+  const seen = new Set<string>();
+  const itemRegex = /(['"`])([^'"`]+)\1/g;
+  let itemMatch: RegExpExecArray | null = itemRegex.exec(depsMatch[1]);
+  while (itemMatch !== null) {
+    const depName = itemMatch[2]?.trim();
+    if (depName && !seen.has(depName)) {
+      seen.add(depName);
+      deps.push(depName);
+    }
+    itemMatch = itemRegex.exec(depsMatch[1]);
+  }
+  return deps;
+}
+
 /**
- * 从 TypeScript DSL 源码轻量级解析步骤名与步骤配置项（retry / when / timeoutMs / continueOnError）及 onError 钩子，
+ * 从 TypeScript DSL 源码轻量级解析步骤名、dependsOn 依赖与步骤配置项（retry / when / timeoutMs / continueOnError）及 onError 钩子，
  * 用于在未保存或未运行前实时驱动流程拓扑画布展示。
  */
 export function parseWorkflowOutlineFromSource(
@@ -276,11 +355,17 @@ export function parseWorkflowOutlineFromSource(
   }
 
   if (matches.length > 0) {
+    let isDagMode = false;
     const steps: ParsedStepOutline[] = matches.map((item, idx) => {
       const nextStart = matches[idx + 1]?.start ?? source.length;
       const slice = source.slice(item.start, nextStart);
+      const hasDependsOnProp = /\bdependsOn\s*:/.test(slice);
+      if (hasDependsOnProp) {
+        isDagMode = true;
+      }
       return {
         name: item.name,
+        dependsOn: parseDependsOnFromSlice(slice),
         hasRetry: /\bretry\s*:/.test(slice),
         hasWhen: /\bwhen\s*(?::|\()/.test(slice),
         hasTimeout: /\btimeoutMs\s*:/.test(slice),
@@ -291,6 +376,7 @@ export function parseWorkflowOutlineFromSource(
       steps,
       hasOnError,
       isSingleRunMode: false,
+      isDagMode,
     };
   }
 
@@ -298,6 +384,7 @@ export function parseWorkflowOutlineFromSource(
     return {
       steps: fallbackSteps.map((name) => ({
         name,
+        dependsOn: [],
         hasRetry: false,
         hasWhen: false,
         hasTimeout: false,
@@ -305,6 +392,7 @@ export function parseWorkflowOutlineFromSource(
       })),
       hasOnError,
       isSingleRunMode: false,
+      isDagMode: false,
     };
   }
 
@@ -312,5 +400,6 @@ export function parseWorkflowOutlineFromSource(
     steps: [],
     hasOnError,
     isSingleRunMode: true,
+    isDagMode: false,
   };
 }

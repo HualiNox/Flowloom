@@ -324,6 +324,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     templatesTitle: 'Templates',
     templates: {
       basic: 'Pipeline',
+      dag: 'Parallel DAG',
       polling: 'Interval Poll',
       event: 'Event Flow',
     },
@@ -526,6 +527,8 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       allBuilds: 'All Builds',
       sparklineAria: 'Last 25 builds history sparkline',
       stepCanvasAria: 'Build step canvas',
+      dagBadge: 'DAG',
+      dagParallelBadge: 'Parallel DAG · {lanes} lanes',
       expandAll: 'Expand all',
       collapseAll: 'Collapse all',
       loadingBuild: 'Connecting to live build stream…',

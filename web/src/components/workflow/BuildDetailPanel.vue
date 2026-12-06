@@ -21,7 +21,6 @@ import {
   Radio,
   RotateCcw,
   Server,
-  Slash,
   Square,
   Tag,
   Terminal,
@@ -32,8 +31,8 @@ import {useI18n} from 'vue-i18n';
 import type {
   ExecutionRun,
   StepLogChunk,
-  StepStatus,
   StepTrace,
+  WorkflowStepSpecDto,
 } from '@/api/workflow/types';
 import {
   getWorkflowRun,
@@ -41,6 +40,7 @@ import {
   subscribeWorkflowRunStream,
 } from '@/api/workflow/workflowApi';
 import FlButton from '@/components/base/FlButton.vue';
+import BuildDagCanvas, {type DagCanvasNode} from '@/components/workflow/BuildDagCanvas.vue';
 import BuildStepLogPanel from '@/components/workflow/BuildStepLogPanel.vue';
 import {
   formatDurationCompact,
@@ -51,6 +51,7 @@ interface Props {
   runId: string;
   initialRun?: ExecutionRun | null;
   definedSteps?: string[];
+  stepGraph?: WorkflowStepSpecDto[];
   cancelling?: boolean;
   rebuilding?: boolean;
   initialStepIndex?: number | null;
@@ -59,6 +60,7 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   initialRun: null,
   definedSteps: () => [],
+  stepGraph: () => [],
   cancelling: false,
   rebuilding: false,
   initialStepIndex: null,
@@ -149,6 +151,7 @@ interface DisplayStepGroup {
   key: string;
   stepIndex: number | null;
   title: string;
+  dependsOn: string[];
   trace: StepTrace | null;
   chunks: StepLogChunk[];
 }
@@ -190,12 +193,20 @@ const stepGroups = computed<DisplayStepGroup[]>(() => {
   const sortedIndices = [...indices].sort((a, b) => a - b);
   const groups: DisplayStepGroup[] = [];
 
+  const graphByName = new Map<string, string[]>();
+  for (const spec of props.stepGraph) {
+    if (spec.name && spec.dependsOn && spec.dependsOn.length > 0) {
+      graphByName.set(spec.name, spec.dependsOn);
+    }
+  }
+
   const unscoped = chunksByStep.get(null);
   if (unscoped && unscoped.length > 0) {
     groups.push({
       key: 'unscoped',
       stepIndex: null,
       title: t('workflows.buildkite.workflowLifecycleStep'),
+      dependsOn: [],
       trace: null,
       chunks: unscoped,
     });
@@ -203,11 +214,16 @@ const stepGroups = computed<DisplayStepGroup[]>(() => {
 
   for (const idx of sortedIndices) {
     const trace = traceByIdx.get(idx) ?? null;
-    const title = trace?.name || props.definedSteps[idx] || `step-${idx + 1}`;
+    const title = trace?.name || props.stepGraph[idx]?.name || props.definedSteps[idx] || `step-${idx + 1}`;
+    const dependsOn =
+      (trace?.dependsOn && trace.dependsOn.length > 0
+        ? trace.dependsOn
+        : graphByName.get(title) ?? props.stepGraph[idx]?.dependsOn) ?? [];
     groups.push({
       key: `step-${idx}`,
       stepIndex: idx,
       title,
+      dependsOn,
       trace,
       chunks: chunksByStep.get(idx) ?? [],
     });
@@ -219,6 +235,7 @@ const stepGroups = computed<DisplayStepGroup[]>(() => {
       key: 'step-0',
       stepIndex: 0,
       title: 'run',
+      dependsOn: [],
       trace: null,
       chunks: [],
     });
@@ -226,6 +243,18 @@ const stepGroups = computed<DisplayStepGroup[]>(() => {
 
   return groups;
 });
+
+const dagCanvasNodes = computed<DagCanvasNode[]>(() =>
+  stepGroups.value.map((group) => ({
+    key: group.key,
+    stepIndex: group.stepIndex,
+    title: group.title,
+    status: group.trace?.status ?? null,
+    durationMs: group.trace?.durationMs ?? null,
+    dependsOn: group.dependsOn,
+    expanded: isStepExpanded(group.key),
+  })),
+);
 
 const stepSummaryText = computed<string>(() => {
   const traces = run.value?.steps ?? [];
@@ -314,21 +343,6 @@ function applyAutoExpandRules(targetRun: ExecutionRun | null): void {
     next[`step-${traces[0]!.index}`] = true;
   }
   expandedKeys.value = next;
-}
-
-function stepPillTone(
-  status?: StepStatus | null,
-): 'ok' | 'error' | 'info' | 'neutral' {
-  switch (status) {
-    case 'SUCCEEDED':
-      return 'ok';
-    case 'FAILED':
-      return 'error';
-    case 'RUNNING':
-      return 'info';
-    default:
-      return 'neutral';
-  }
 }
 
 function appendChunkDedup(chunk: StepLogChunk): void {
@@ -591,69 +605,14 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- 顶部交互式步骤画布条（Buildkite Step Bar） -->
-    <section
-      v-if="stepGroups.length > 0"
-      class="bk-step-canvas"
-      :aria-label="t('workflows.buildkite.stepCanvasAria')"
-    >
-      <div class="bk-step-canvas__track">
-        <template v-for="(group, idx) in stepGroups" :key="group.key">
-          <span v-if="idx > 0" class="bk-step-connector" aria-hidden="true" />
-          <button
-            type="button"
-            class="bk-step-pill"
-            :class="[
-              `bk-step-pill--${stepPillTone(group.trace?.status)}`,
-              {'bk-step-pill--active': isStepExpanded(group.key)},
-            ]"
-            @click="focusStep(group.key)"
-          >
-            <Loader2
-              v-if="group.trace?.status === 'RUNNING'"
-              :size="13"
-              class="bk-spin"
-              aria-hidden="true"
-            />
-            <CheckCircle2
-              v-else-if="group.trace?.status === 'SUCCEEDED'"
-              :size="13"
-              aria-hidden="true"
-            />
-            <XCircle
-              v-else-if="group.trace?.status === 'FAILED'"
-              :size="13"
-              aria-hidden="true"
-            />
-            <Slash
-              v-else-if="group.trace?.status === 'SKIPPED'"
-              :size="12"
-              aria-hidden="true"
-            />
-            <Clock v-else :size="12" aria-hidden="true" />
-
-            <span class="bk-step-pill__name">{{ group.title }}</span>
-            <span
-              v-if="group.trace?.durationMs !== null && group.trace?.durationMs !== undefined"
-              class="bk-step-pill__dur"
-            >
-              {{ formatDurationCompact(group.trace.durationMs) }}
-            </span>
-          </button>
-        </template>
-      </div>
-
-      <div class="bk-step-canvas__controls">
-        <button type="button" class="bk-link-btn" @click="expandAll">
-          {{ t('workflows.buildkite.expandAll') }}
-        </button>
-        <span class="bk-sep">·</span>
-        <button type="button" class="bk-link-btn" @click="collapseAll">
-          {{ t('workflows.buildkite.collapseAll') }}
-        </button>
-      </div>
-    </section>
-
+    <!-- 顶部交互式多泳道 DAG 步骤画布 -->
+    <BuildDagCanvas
+      v-if="dagCanvasNodes.length > 0"
+      :nodes="dagCanvasNodes"
+      @select="focusStep"
+      @expand-all="expandAll"
+      @collapse-all="collapseAll"
+    />
     <!-- 运行级错误横幅 -->
     <div
       v-if="run?.errorMessage"
@@ -690,6 +649,7 @@ onUnmounted(() => {
           :expanded="isStepExpanded(group.key)"
           :is-live="sseConnected && isActive"
           :now-ms="nowMs"
+          :depends-on="group.dependsOn"
           @toggle="toggleStep(group.key)"
         />
       </div>
@@ -905,108 +865,6 @@ onUnmounted(() => {
 .bk-mono {
   font-family: var(--fl-font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-.bk-step-canvas {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  border: 1px solid var(--fl-border-subtle);
-  border-radius: var(--fl-radius-lg);
-  background: var(--fl-bg-surface);
-}
-
-.bk-step-canvas__track {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.bk-step-connector {
-  width: 16px;
-  height: 1.5px;
-  background: var(--fl-border-default);
-}
-
-.bk-step-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-subtle);
-  background: var(--fl-bg-subtle);
-  color: var(--fl-fg-primary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    border-color var(--fl-transition-fast),
-    background var(--fl-transition-fast);
-}
-
-.bk-step-pill:hover {
-  background: var(--fl-bg-hover);
-}
-
-.bk-step-pill--ok {
-  border-color: var(--fl-status-ok-border);
-  background: var(--fl-status-ok-bg);
-  color: var(--fl-status-ok);
-}
-
-.bk-step-pill--error {
-  border-color: var(--fl-status-error-border);
-  background: var(--fl-status-error-bg);
-  color: var(--fl-status-error);
-}
-
-.bk-step-pill--info {
-  border-color: var(--fl-status-info-border);
-  background: var(--fl-status-info-bg);
-  color: var(--fl-status-info);
-}
-
-.bk-step-pill--active {
-  box-shadow: 0 0 0 2px var(--fl-accent-border);
-}
-
-.bk-step-pill__name {
-  color: var(--fl-fg-primary);
-}
-
-.bk-step-pill__dur {
-  font-family: var(--fl-font-mono);
-  font-size: 11px;
-  color: var(--fl-fg-muted);
-}
-
-.bk-step-canvas__controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.bk-link-btn {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: var(--fl-fg-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.bk-link-btn:hover {
-  color: var(--fl-accent);
-}
-
-.bk-sep {
-  color: var(--fl-border-default);
 }
 
 .bk-error-banner {

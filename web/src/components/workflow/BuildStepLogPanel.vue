@@ -40,12 +40,14 @@ interface Props {
   expanded: boolean;
   isLive?: boolean;
   nowMs?: number;
+  dependsOn?: string[];
 }
 
 const props = withDefaults(defineProps<Props>(), {
   trace: null,
   isLive: false,
   nowMs: () => Date.now(),
+  dependsOn: () => [],
 });
 
 const emit = defineEmits<{
@@ -226,6 +228,13 @@ watch(
           #{{ stepIndex + 1 }}
         </span>
         <span class="bk-step-card__title">{{ title }}</span>
+
+        <span
+          v-if="dependsOn && dependsOn.length > 0"
+          class="bk-step-card__pill bk-step-card__pill--dep"
+        >
+          ← {{ dependsOn.join(', ') }}
+        </span>
 
         <span
           v-if="trace && trace.attempts > 1"
@@ -494,6 +503,17 @@ watch(
   background: var(--fl-status-warn-bg);
   color: var(--fl-status-warn);
   border: 1px solid var(--fl-status-warn-border);
+}
+
+.bk-step-card__pill--dep {
+  background: var(--fl-bg-subtle);
+  color: var(--fl-fg-muted);
+  border: 1px solid var(--fl-border-subtle);
+  font-family: var(--fl-font-mono);
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bk-step-card__err-preview {

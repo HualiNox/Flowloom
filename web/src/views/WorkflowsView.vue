@@ -82,6 +82,7 @@ let livePollTimer: ReturnType<typeof setInterval> | null = null;
 
 const templateOrder: readonly WorkflowTemplateKey[] = [
   'basic',
+  'dag',
   'polling',
   'event',
 ];

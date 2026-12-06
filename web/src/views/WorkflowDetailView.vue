@@ -37,6 +37,7 @@ import type {
   OverlapPolicy,
   SaveWorkflowRequest,
   WorkflowDslMetadataDto,
+  WorkflowStepSpecDto,
   WorkflowSummary,
   WorkflowTriggerDto,
   WorkflowTriggerType,
@@ -81,6 +82,7 @@ type WorkspaceTabKey = 'builds' | 'code' | 'settings';
 
 const templateOrder: readonly WorkflowTemplateKey[] = [
   'basic',
+  'dag',
   'polling',
   'event',
 ];
@@ -216,6 +218,21 @@ const definedStepNames = computed<string[]>(() =>
   parsedOutline.value.steps.map((s) => s.name),
 );
 
+const definedStepGraph = computed<WorkflowStepSpecDto[]>(() => {
+  const fromCode = parsedOutline.value.steps.map((s) => ({
+    name: s.name,
+    dependsOn: s.dependsOn,
+  }));
+  if (fromCode.some((s) => (s.dependsOn?.length ?? 0) > 0)) {
+    return fromCode;
+  }
+  const fromDef = summary.value?.definition.stepGraph;
+  if (fromDef && fromDef.length > 0) {
+    return fromDef;
+  }
+  return fromCode;
+});
+
 const triggerSummaryText = computed<string>(() =>
   formatTriggerLabel(buildTriggerDto(), t('workflows.triggers.MANUAL')),
 );
@@ -306,7 +323,7 @@ function parseTabQuery(raw: unknown): WorkspaceTabKey | null {
 }
 
 function parseTemplateQuery(raw: unknown): WorkflowTemplateKey {
-  if (raw === 'polling' || raw === 'event' || raw === 'basic') {
+  if (raw === 'polling' || raw === 'event' || raw === 'dag' || raw === 'basic') {
     return raw;
   }
   return 'basic';
@@ -1068,6 +1085,7 @@ onUnmounted(() => {
           :run-id="selectedRunId"
           :initial-run="selectedRunFromList"
           :defined-steps="definedStepNames"
+          :step-graph="definedStepGraph"
           :initial-step-index="initialStepFocus"
           :cancelling="cancellingRunId === selectedRunId"
           :rebuilding="rebuildingRunId === selectedRunId"
@@ -1112,7 +1130,15 @@ onUnmounted(() => {
                 class="bk-outline-item"
               >
                 <span class="bk-outline-idx">{{ idx + 1 }}</span>
-                <span class="bk-outline-name">{{ stepItem.name }}</span>
+                <div class="bk-outline-body">
+                  <span class="bk-outline-name">{{ stepItem.name }}</span>
+                  <span
+                    v-if="stepItem.dependsOn.length > 0"
+                    class="bk-outline-deps"
+                  >
+                    ← {{ stepItem.dependsOn.join(', ') }}
+                  </span>
+                </div>
               </li>
             </ol>
           </div>
@@ -1703,8 +1729,24 @@ onUnmounted(() => {
   color: var(--fl-fg-muted);
 }
 
+.bk-outline-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
 .bk-outline-name {
   font-family: var(--fl-font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bk-outline-deps {
+  font-family: var(--fl-font-mono);
+  font-size: 10.5px;
+  color: var(--fl-fg-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

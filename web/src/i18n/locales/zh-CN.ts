@@ -299,6 +299,7 @@ export const ZH_CN_MESSAGES = {
     templatesTitle: '快速模板',
     templates: {
       basic: '基础流水线',
+      dag: '并行 DAG',
       polling: '高频轮询',
       event: '事件响应',
     },
@@ -497,6 +498,8 @@ export const ZH_CN_MESSAGES = {
       allBuilds: '全部构建',
       sparklineAria: '近期 25 次构建历史柱状图',
       stepCanvasAria: '步骤执行画布',
+      dagBadge: 'DAG 编排',
+      dagParallelBadge: '并行 DAG · {lanes} 泳道',
       expandAll: '展开全部',
       collapseAll: '折叠全部',
       loadingBuild: '正在连接构建实时流…',
