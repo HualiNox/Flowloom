@@ -37,6 +37,7 @@ pub(crate) struct WorkflowRunSpec {
     pub(crate) execution: Value,
     pub(crate) params: Value,
     pub(crate) bindings: Value,
+    pub(crate) env: HashMap<String, String>,
     pub(crate) enabled_hosts: Vec<String>,
 }
 
@@ -56,6 +57,8 @@ struct RunShared {
     next_frame_id: Arc<AtomicU64>,
     cancel_flag: Arc<AtomicBool>,
     deadline: Instant,
+    run_env: HashMap<String, String>,
+    builtin_shell_env: HashMap<String, String>,
     logs: Mutex<Vec<Value>>,
     streamed_log_bytes: AtomicUsize,
 }
@@ -325,6 +328,19 @@ pub(crate) fn run_workflow_blocking(
     let deadline = started_at + Duration::from_millis(spec.timeout_ms.max(100));
     let spec = Arc::new(spec);
 
+    let mut builtin_shell_env = HashMap::new();
+    builtin_shell_env.insert("FLOWLOOM_RUN_ID".to_string(), spec.run_id.clone());
+    if let Value::Object(exec_map) = &spec.execution {
+        if let Some(task_id) = exec_map.get("taskId").and_then(Value::as_str)
+            && !task_id.is_empty()
+        {
+            builtin_shell_env.insert("FLOWLOOM_TASK_ID".to_string(), task_id.to_string());
+        }
+        if let Some(run_num) = exec_map.get("runNumber").and_then(Value::as_u64) {
+            builtin_shell_env.insert("FLOWLOOM_RUN_NUMBER".to_string(), run_num.to_string());
+        }
+    }
+
     let shared = Arc::new(RunShared {
         run_id: spec.run_id.clone(),
         tokio_handle,
@@ -332,6 +348,8 @@ pub(crate) fn run_workflow_blocking(
         next_frame_id,
         cancel_flag: Arc::clone(&cancel_flag),
         deadline,
+        run_env: spec.env.clone(),
+        builtin_shell_env,
         logs: Mutex::new(Vec::new()),
         streamed_log_bytes: AtomicUsize::new(0),
     });
@@ -418,6 +436,13 @@ fn install_runtime_globals(
     context.register_global_property(js_string!("execution"), execution_val, Attribute::READONLY)?;
     let params_val = JsValue::from_json(&spec.params, context)?;
     context.register_global_property(js_string!("__flowloomParams"), params_val, Attribute::all())?;
+    let env_map: Map<String, Value> = spec
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+        .collect();
+    let env_val = JsValue::from_json(&Value::Object(env_map), context)?;
+    context.register_global_property(js_string!("__flowloomEnv"), env_val, Attribute::all())?;
 
     match mode {
         RuntimeMode::Main { spec: spec_arc } => {
@@ -1142,9 +1167,23 @@ fn install_shell_api(context: &mut Context, env: &ContextEnv) -> JsResult<()> {
 fn run_shell_and_convert(
     env: &ContextEnv,
     invocation: ShellInvocation,
-    options: ShellOptions,
+    mut options: ShellOptions,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    let mut merged_env = HashMap::with_capacity(
+        env.shared.builtin_shell_env.len() + env.shared.run_env.len() + options.env.len(),
+    );
+    for (k, v) in &env.shared.builtin_shell_env {
+        merged_env.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &env.shared.run_env {
+        merged_env.insert(k.clone(), v.clone());
+    }
+    for (k, v) in options.env {
+        merged_env.insert(k, v);
+    }
+    options.env = merged_env;
+
     let cancel_flag = Arc::clone(&env.effective_cancel);
     let deadline = env.shared.deadline;
     let log_env = env.clone();
@@ -1346,6 +1385,7 @@ fn is_reserved_global(name: &str) -> bool {
     matches!(
         name,
         "execution"
+            | "env"
             | "console"
             | "shell"
             | "trigger"
@@ -1355,6 +1395,7 @@ fn is_reserved_global(name: &str) -> bool {
             | "triggerTask"
             | "__flowloomDslMode"
             | "__flowloomParams"
+            | "__flowloomEnv"
             | "__flowloomStepBegin"
             | "__flowloomStepEnd"
             | "__flowloomSleep"

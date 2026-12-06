@@ -76,11 +76,16 @@ impl WorkflowManager {
             timeout_ms,
             max_instructions,
             execution: frame.execution.unwrap_or(Value::Null),
-            params: frame.params.unwrap_or_else(|| Value::Object(Default::default())),
+            params: frame
+                .params
+                .unwrap_or_else(|| Value::Object(Default::default())),
             bindings: frame
                 .bindings
                 .unwrap_or_else(|| Value::Object(Default::default())),
-            enabled_hosts: frame.enabled_hosts.unwrap_or_else(|| vec!["shell".to_string()]),
+            env: frame.env.unwrap_or_default(),
+            enabled_hosts: frame
+                .enabled_hosts
+                .unwrap_or_else(|| vec!["shell".to_string()]),
         };
 
         let cancel_flag = Arc::new(AtomicBool::new(false));

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use base64::Engine;
@@ -173,6 +175,8 @@ pub(crate) struct WsServerFrame {
     pub(crate) execution: Option<serde_json::Value>,
     pub(crate) params: Option<serde_json::Value>,
     pub(crate) bindings: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) env: Option<HashMap<String, String>>,
     #[serde(rename = "enabledHosts")]
     pub(crate) enabled_hosts: Option<Vec<String>>,
 }
