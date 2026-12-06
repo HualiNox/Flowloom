@@ -43,6 +43,22 @@ data class WorkflowDslMetadataDto(
 )
 
 /**
+ * 单个下发给前端 Monaco Editor 的 TypeScript `.d.ts` 声明库描述。
+ */
+data class WorkflowDtsLibraryDto(
+    val filePath: String,
+    val content: String
+)
+
+/**
+ * 工作流脚本运行时 TypeScript 类型声明下发响应体。
+ */
+data class WorkflowRuntimeDtsResponse(
+    val version: String,
+    val libs: List<WorkflowDtsLibraryDto>
+)
+
+/**
  * 创建或更新工作流任务请求体。
  */
 data class SaveWorkflowRequest(

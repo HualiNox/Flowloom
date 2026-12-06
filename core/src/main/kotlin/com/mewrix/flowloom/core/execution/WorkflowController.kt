@@ -14,6 +14,7 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowEventPublishResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowLaunchResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
+import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
@@ -46,8 +47,14 @@ import java.util.concurrent.TimeUnit
 class WorkflowController(
     private val executionEngine: ExecutionEngine,
     private val workflowDslRuntime: WorkflowDslRuntime,
+    private val workflowDtsProvider: WorkflowDtsProvider,
     private val apiResponseFactory: ApiResponseFactory
 ) {
+
+    /** 获取由 Core 下发的工作流脚本运行时 TypeScript 类型声明集合 */
+    @GetMapping("/runtime/dts")
+    fun getRuntimeDts(): ResponseEntity<ApiResponse<WorkflowRuntimeDtsResponse>> =
+        okNoStore(workflowDtsProvider.buildRuntimeDts())
 
     @GetMapping
     fun listWorkflows(): ResponseEntity<ApiResponse<WorkflowListResponse>> {
