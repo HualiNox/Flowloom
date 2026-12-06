@@ -23,6 +23,8 @@ declare module 'vue-router' {
     activeNav?: ConsoleNavKey;
     /** 控制台顶部栏默认标题的 i18n 键。 */
     titleKey?: string;
+    /** 是否启用全宽贴边工作台模式（用于工作流 IDE 视图）。 */
+    fullWidth?: boolean;
   }
 }
 
@@ -71,6 +73,16 @@ const routes: RouteRecordRaw[] = [
         meta: {
           activeNav: 'devices',
           titleKey: 'deviceDetail.title',
+        },
+      },
+      {
+        path: 'workflows',
+        name: ROUTE_NAMES.WORKFLOWS,
+        component: () => import('@/views/WorkflowsView.vue'),
+        meta: {
+          activeNav: 'workflows',
+          titleKey: 'workflows.title',
+          fullWidth: true,
         },
       },
       {

@@ -54,6 +54,8 @@ const activeNav = computed<ConsoleNavKey>(
   () => route.meta.activeNav ?? 'overview',
 );
 
+const isFullWidthStage = computed<boolean>(() => Boolean(route.meta.fullWidth));
+
 const resolvedTitle = computed<string>(() => {
   if (titleOverride.value) {
     return titleOverride.value;
@@ -104,8 +106,8 @@ const navItems = computed(() => [
     key: 'workflows' as const,
     label: t('dashboard.nav.workflows'),
     icon: Workflow,
-    routeName: null,
-    enabled: false,
+    routeName: ROUTE_NAMES.WORKFLOWS,
+    enabled: true,
   },
   {
     key: 'skills' as const,
@@ -326,9 +328,23 @@ onUnmounted(() => {
         </div>
       </header>
 
-      <main class="console-layout__main">
-        <div class="console-layout__grid" aria-hidden="true" />
-        <div class="console-layout__stage">
+      <main
+        :class="[
+          'console-layout__main',
+          {'console-layout__main--full': isFullWidthStage},
+        ]"
+      >
+        <div
+          v-if="!isFullWidthStage"
+          class="console-layout__grid"
+          aria-hidden="true"
+        />
+        <div
+          :class="[
+            'console-layout__stage',
+            {'console-layout__stage--full': isFullWidthStage},
+          ]"
+        >
           <RouterView v-slot="{Component}">
             <Transition name="fl-stage">
               <component :is="Component" />
@@ -600,6 +616,13 @@ onUnmounted(() => {
   padding: var(--fl-space-8) var(--fl-space-6) var(--fl-space-10);
 }
 
+.console-layout__main--full {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .console-layout__grid {
   position: absolute;
   inset: 0;
@@ -618,6 +641,25 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--fl-space-6);
+}
+
+.console-layout__stage--full {
+  max-width: none;
+  margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0;
+}
+
+@media (min-width: 1025px) {
+  .console-layout__main--full {
+    height: calc(100svh - 60px);
+    overflow: hidden;
+  }
+
+  .console-layout__stage--full {
+    height: 100%;
+  }
 }
 
 /* 仅保留克制的入场微过渡，避免 leave 阶段留白导致闪白 */
@@ -654,7 +696,7 @@ onUnmounted(() => {
     padding: 0 var(--fl-space-4);
   }
 
-  .console-layout__main {
+  .console-layout__main:not(.console-layout__main--full) {
     padding: var(--fl-space-6) var(--fl-space-4) var(--fl-space-8);
   }
 }
