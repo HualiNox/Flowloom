@@ -1,22 +1,29 @@
 # Flowloom Core Agent 通信协议与管理接口说明
 
-本文档说明 Flowloom Core 除注册握手（见 [设备注册.md](../agent/设备注册.md)）之外的 Agent 运行态安全通信通道、心跳与系统状态快照上报、设备指纹同步、设备管理后台接口，以及数据库表结构与迁移历史。
+本文档说明 Flowloom Core（`v1.0.0`）除注册握手（见 [设备注册.md](../agent/设备注册.md)）之外的 Agent 运行态安全通信通道（加密 WebSocket 主通道 + HTTP 保底）、心跳与系统状态快照上报、设备指纹同步、远程终端与工作流中继、设备管理后台接口，以及数据库表结构与迁移历史。
 
 ---
 
-## 1. Agent 运行态安全通道（签名鉴权 + 响应加密）
+## 1. Agent 运行态安全通道（WS 主通道 + HTTP 签名/加密保底）
 
-Core 对所有需要身份鉴权的 Agent 端点统一启用前置鉴权过滤器 [`AgentAuthFilter`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/filter/AgentAuthFilter.kt)（`@Order(30)`）与后置响应加密过滤器 [`AgentResponseEncryptionFilter`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/filter/AgentResponseEncryptionFilter.kt)（`@Order(40)`）。
+### 1.1 加密 WebSocket 主通道（`/api/v1/agent/ws`）
 
-### 1.1 受保护端点范围
+Core 在 [`AgentWsConfig`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/ws/AgentWsConfig.kt) 中挂载 `/api/v1/agent/ws`，由 [`AgentWsHandshakeInterceptor`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/ws/AgentWsHandshakeInterceptor.kt) 与 [`AgentWsHandler`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/ws/AgentWsHandler.kt) 维护与在线 Agent 的全双工加密长连接（[`AgentWsRegistry`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/ws/AgentWsRegistry.kt)）：
+
+- 承载**实时心跳与系统快照同步**、**管理员远程登录终端中继**以及**工作流远端执行派发、取消与步骤级流式日志回传**。
+- 在线状态判定优先结合 WS 活跃连接与最新心跳时间窗口（`lastHeartbeatAt`）。
+
+### 1.2 受保护 HTTP 端点范围（`AgentAuthFilter` + `AgentResponseEncryptionFilter`）
+
+Core 对以下 Agent HTTP 协议端点启用前置鉴权过滤器 [`AgentAuthFilter`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/filter/AgentAuthFilter.kt)（`@Order(30)`）与后置响应加密过滤器 [`AgentResponseEncryptionFilter`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/filter/AgentResponseEncryptionFilter.kt)（`@Order(40)`）：
 
 | 端点 | 用途 | 鉴权阶段校验 `agent` 表存在性 |
 | :--- | :--- | :--- |
 | `POST /api/v1/agent/register/confirm` | 注册确认 | 否（确认时才写入 `agent` 表） |
-| `POST /api/v1/agent/heartbeat` | 心跳与运行态快照上报 | **是**（不存在直接返回 `404 AGENT_NOT_FOUND`） |
-| `PUT /api/v1/agent/metadata` | 设备元数据与指纹同步 | **是**（不存在直接返回 `404 AGENT_NOT_FOUND`） |
+| `POST /api/v1/agent/heartbeat` | 心跳与运行态快照上报（HTTP 保底） | **是**（不存在直接返回 `404 AGENT_NOT_FOUND`） |
+| `PUT /api/v1/agent/metadata` | 设备元数据与指纹同步（HTTP 保底） | **是**（不存在直接返回 `404 AGENT_NOT_FOUND`） |
 
-### 1.2 请求验签与响应加密流程
+### 1.3 HTTP 请求验签与响应加密流程
 
 1. **请求头校验（`AgentAuthFilter`）**：
    - 必须提供非空 HTTP 请求体（`rawBody`）；
@@ -45,19 +52,19 @@ sequenceDiagram
     participant Core as Flowloom Core
     participant DB as Database
 
-    Agent->>Core: POST /api/v1/agent/heartbeat<br/>Headers: X-Agent-Id, X-Ephemeral-Pubkey, X-Timestamp, X-Signature<br/>Body: { fingerprint, snapshot }
-    Core->>Core: AgentAuthFilter 验签并校验设备已注册
+    Agent->>Core: WS Heartbeat 或 POST /api/v1/agent/heartbeat<br/>Body: { fingerprint, snapshot }
+    Core->>Core: 验签/通道鉴权并校验设备已注册
     Core->>DB: SELECT agent WHERE id = agentId
     alt fingerprint 与服务端不一致
-        Core-->>Agent: 409 Conflict (加密响应)<br/>明文: { code: "FINGERPRINT_MISMATCH" }
-        Note over Agent: 采集最新设备元数据并签名发送更新请求
-        Agent->>Core: PUT /api/v1/agent/metadata<br/>Headers: X-Agent-Id, X-Ephemeral-Pubkey, X-Timestamp, X-Signature<br/>Body: { hostname?, tag?, agentVersion?, os?, arch? }
+        Core-->>Agent: 409 Conflict / FINGERPRINT_MISMATCH
+        Note over Agent: 采集最新设备元数据并同步更新请求
+        Agent->>Core: WS Metadata 或 PUT /api/v1/agent/metadata<br/>Body: { hostname?, tag?, agentVersion?, os?, arch? }
         Core->>Core: 重新计算 fingerprint 并刷新 updated_at & last_heartbeat_at
         Core->>DB: UPDATE agent SET ..., fingerprint = ..., updated_at = now, last_heartbeat_at = now
-        Core-->>Agent: 200 OK (加密响应)<br/>明文: { code: "OK", data: AgentResponse }
+        Core-->>Agent: 200 OK (AgentResponse)
     else fingerprint 一致
         Core->>DB: UPDATE agent SET last_heartbeat_at = now<br/>UPSERT agent_snapshot (...)
-        Core-->>Agent: 200 OK (加密响应)<br/>明文: { code: "OK", data: { agentId, lastHeartbeatAt } }
+        Core-->>Agent: 200 OK ({ agentId, lastHeartbeatAt })
     end
 ```
 
@@ -73,7 +80,7 @@ Core（[`AgentService.computeDeviceFingerprint`](../../core/src/main/kotlin/com/
 
 ---
 
-## 3. Agent 通信接口（Agent → Core）
+## 3. Agent 通信接口（Agent → Core HTTP 协议）
 
 ### 3.1 设备心跳与快照上报
 
@@ -103,19 +110,7 @@ Core（[`AgentService.computeDeviceFingerprint`](../../core/src/main/kotlin/com/
   - `fingerprint`：不含 ISO 控制字符，去首尾空白并转小写后必须为 64 位十六进制串；
   - `snapshot.cpuUsagePercent`：有限浮点数且 `0.0 <= cpuUsagePercent <= 100.0`；
   - 其余内存、磁盘、进程数、流量与速率字段均必须 `>= 0`。
-- **响应（200 OK，加密二进制流）**：解密后明文 JSON 为：
-
-```json
-{
-  "code": "OK",
-  "data": {
-    "agentId": "xYz91A...43chars_Base64URL",
-    "lastHeartbeatAt": "2026-12-04T00:40:00Z"
-  }
-}
-```
-
-- **异常响应**：指纹不一致返回 `409 FINGERPRINT_MISMATCH`（加密响应）；请求格式非法返回 `400 BAD_REQUEST`（加密响应）；设备不存在返回 `404 AGENT_NOT_FOUND`。
+- **异常响应**：指纹不一致返回 `409 FINGERPRINT_MISMATCH`；请求格式非法返回 `400 BAD_REQUEST`；设备不存在返回 `404 AGENT_NOT_FOUND`。
 
 ### 3.2 更新设备元数据与重新计算指纹
 
@@ -127,73 +122,33 @@ Core（[`AgentService.computeDeviceFingerprint`](../../core/src/main/kotlin/com/
 {
   "hostname": "edge-node-01",
   "tag": "edge,prod",
-  "agentVersion": "0.1.0",
+  "agentVersion": "1.0.0",
   "os": "linux",
   "arch": "x86_64"
 }
 ```
 
 - **约束**：各字段均为可选，不含 ISO 控制字符，去首尾空白后长度限制为：`hostname` ≤ 255、`tag` ≤ 128、`agentVersion`/`os`/`arch` ≤ 64（空白串转为 `null`）。
-- **行为与响应（200 OK，加密二进制流）**：重算 `fingerprint`，更新 `agent` 表及 `updated_at`、`last_heartbeat_at`，并返回最新 `AgentResponse`（含关联的最新快照 `snapshot`）。
+- **行为与响应（`200 OK`，加密二进制流）**：重算 `fingerprint`，更新 `agent` 表及 `updated_at`、`last_heartbeat_at`，并返回最新 `AgentResponse`。
 
 ---
 
-## 4. 设备管理接口（Web 管理端 → Core）
+## 4. 设备管理、默认设备与远程终端接口（Web 管理端 → Core）
 
-以下接口均受 `BootstrapFilter` 与 `AuthFilter` 保护（要求实例已初始化且管理员已登录），响应头固定 `Cache-Control: no-store`，返回明文 JSON。
+以下接口均位于 [`AgentAdminController`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/AgentAdminController.kt)（`/api/v1/agents`）与 [`AgentWsConfig`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/ws/AgentWsConfig.kt)，受 `BootstrapFilter` 与管理员会话鉴权保护：
 
-### 4.1 查询已注册设备列表
-
-- **接口**：`GET /api/v1/agent`
-- **行为**：按 `created_at DESC, id ASC` 返回所有已注册设备，并批量关联每个设备的最新 `agent_snapshot`。
-- **响应示例（200 OK）**：
-
-```json
-{
-  "code": "OK",
-  "data": {
-    "agents": [
-      {
-        "id": "xYz91A...43chars_Base64URL",
-        "hostname": "edge-node-01",
-        "tag": "edge,prod",
-        "agentVersion": "0.1.0",
-        "os": "linux",
-        "arch": "x86_64",
-        "fingerprint": "...",
-        "createdAt": "2026-12-02T12:00:00Z",
-        "updatedAt": "2026-12-04T00:10:00Z",
-        "lastHeartbeatAt": "2026-12-04T00:40:00Z",
-        "snapshot": {
-          "cpuUsagePercent": 12.34,
-          "memoryTotalBytes": 17179869184,
-          "memoryUsedBytes": 8589934592,
-          "diskTotalBytes": 500107862016,
-          "diskUsedBytes": 214748364800,
-          "processCount": 245,
-          "networkRxBytes": 104857600,
-          "networkTxBytes": 52428800,
-          "networkRxRateBps": 20480,
-          "networkTxRateBps": 10240,
-          "updatedAt": "2026-12-04T00:40:00Z"
-        }
-      }
-    ]
-  }
-}
-```
-
-### 4.2 查询单个设备详情
-
-- **接口**：`GET /api/v1/agent/{agentId}`
-- **校验**：`agentId` 长度 `1..64` 且仅允许 Base64URL 字符集（`A-Z`、`a-z`、`0-9`、`-`、`_`），否则返回 `400 INVALID_AGENT_ID`；不存在返回 `404 AGENT_NOT_FOUND`。
-- **响应**：`200 OK`，`data` 为单个 `AgentResponse`（结构同列表项）。
-
-### 4.3 删除已注册设备
-
-- **接口**：`DELETE /api/v1/agent/{agentId}`
-- **行为**：删除 `agent` 表记录（通过外键 `ON DELETE CASCADE` 自动级联删除 `agent_snapshot` 记录），并清理该 `agentId` 在 `agent_registration` 表中遗留的未核销挑战绑定。
-- **响应**：成功返回 `200 OK { "code": "OK" }`；`agentId` 格式非法返回 `400 INVALID_AGENT_ID`，不存在返回 `404 AGENT_NOT_FOUND`。
+| 方法与路径 | 说明 |
+| :--- | :--- |
+| `POST /api/v1/agents/registrations` | 签发一次性 Agent 注册凭证（返回 `token`、`expiresAt` 与 `serverUrl`） |
+| `GET /api/v1/agents/registrations/{token}/status` | 轮询一次性注册凭证状态（`PENDING` / `USED` / `EXPIRED`） |
+| `GET /api/v1/agents` | 按 `created_at DESC, id ASC` 查询全部已注册设备，附带 `online`、`wsConnected`、`isDefault` 与最新 `snapshot` |
+| `GET /api/v1/agents/{agentId}` | 查询单个设备详情（`agentId` 仅允许 `1..64` 位 Base64URL 字符） |
+| `DELETE /api/v1/agents/{agentId}` | 删除设备（外键级联删除 `agent_snapshot`，并清理未核销挑战记录） |
+| `GET /api/v1/agents/default` | 查询当前配置的默认执行设备 |
+| `PUT /api/v1/agents/default` | 通过请求体 `{ "agentId": "..." }` 设置或清除默认执行设备 |
+| `PUT /api/v1/agents/{agentId}/default` | 将路径参数指定的已注册设备设为默认执行设备 |
+| `DELETE /api/v1/agents/default` | 清除默认执行设备配置 |
+| `WS /api/v1/agents/{agentId}/terminal/ws` | 建立管理员与目标在线 Agent 的交互式远程登录终端会话中继（[`AgentTerminalRelayService`](../../core/src/main/kotlin/com/mewrix/flowloom/core/agent/terminal/AgentTerminalRelayService.kt)） |
 
 ---
 
@@ -213,6 +168,9 @@ Core 为受支持的数据库分别维护迁移脚本，语义与约束完全对
 | `V1796278298` | 为 `agent` 表补充设备组合指纹 `fingerprint`（`VARCHAR(64)` / `TEXT`） |
 | `V1796278652` | 为 `agent` 表补充 `last_heartbeat_at` |
 | `V1796289000` | 创建 `agent_snapshot` 表（`agent_id` 主键外键级联删除，保存 CPU、内存、磁盘、进程数、网络收发累计值及速率与 `updated_at`） |
+| `V1796295000` | 为 `agent` 表增加 `is_default` 标记（唯一部分索引保证全局至多一台默认执行设备） |
+| `V1796600000` | 创建 `workflow_definition`、`workflow_run` 与 `workflow_step_log` 表，持久化工作流编排、构建记录与步骤流式日志 |
+| `V1796650000` | 创建 `workflow_variable` 表，持久化 `GLOBAL` 与 `WORKFLOW` 作用域明文环境变量 |
 
 ---
 
