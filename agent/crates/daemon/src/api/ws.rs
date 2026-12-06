@@ -103,6 +103,15 @@ pub(crate) enum WsClientFrame<'a> {
         method: &'a str,
         args: &'a [serde_json::Value],
     },
+    WorkflowLog {
+        #[serde(rename = "runId")]
+        run_id: &'a str,
+        #[serde(rename = "stepIndex", skip_serializing_if = "Option::is_none")]
+        step_index: Option<i32>,
+        stream: &'a str,
+        text: &'a str,
+        timestamp: &'a str,
+    },
     WorkflowResult {
         #[serde(rename = "runId")]
         run_id: &'a str,

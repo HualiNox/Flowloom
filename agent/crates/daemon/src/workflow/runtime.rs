@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,10 +15,13 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::api::ws::WsClientFrame;
 use crate::server::WsOutboundMessage;
-use crate::workflow::shell::{ShellError, ShellInvocation, ShellOptions, execute_shell};
+use crate::workflow::shell::{
+    ShellError, ShellInvocation, ShellLogSink, ShellOptions, execute_shell,
+};
 
 const MAX_LOG_ENTRIES: usize = 200;
 const MAX_LOG_LINE_CHARS: usize = 1024;
+const MAX_STREAMED_LOG_BYTES: usize = 1024 * 1024;
 const MAX_SINGLE_SLEEP_MS: u64 = 30_000;
 const HOST_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_SENTINEL: &str = "__FLOWLOOM_CANCELLED__";
@@ -53,6 +56,8 @@ struct RunShared {
     cancel_flag: Arc<AtomicBool>,
     deadline: Instant,
     logs: Mutex<Vec<Value>>,
+    current_step_index: AtomicI32,
+    streamed_log_bytes: AtomicUsize,
 }
 
 impl RunShared {
@@ -70,12 +75,60 @@ impl RunShared {
         Ok(())
     }
 
+    fn set_current_step(&self, step_index: i32) {
+        self.current_step_index.store(step_index, Ordering::Relaxed);
+    }
+
+    fn clear_current_step(&self) {
+        self.current_step_index.store(-1, Ordering::Relaxed);
+    }
+
+    fn emit_log_chunk(&self, stream: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let prev = self
+            .streamed_log_bytes
+            .fetch_add(text.len(), Ordering::Relaxed);
+        if prev >= MAX_STREAMED_LOG_BYTES {
+            return;
+        }
+        let clipped_text = if prev + text.len() > MAX_STREAMED_LOG_BYTES {
+            let remain = MAX_STREAMED_LOG_BYTES - prev;
+            let mut end = remain.min(text.len());
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            &text[..end]
+        } else {
+            text
+        };
+        if clipped_text.is_empty() {
+            return;
+        }
+        let raw_idx = self.current_step_index.load(Ordering::Relaxed);
+        let step_index = (raw_idx >= 0).then_some(raw_idx);
+        let timestamp = format_utc_now();
+        let frame = WsClientFrame::WorkflowLog {
+            run_id: &self.run_id,
+            step_index,
+            stream,
+            text: clipped_text,
+            timestamp: &timestamp,
+        };
+        if let Ok(payload) = serde_json::to_vec(&frame) {
+            self.send_notify(payload);
+        }
+    }
+
     fn push_log(&self, level: &str, message: String) {
+        let clipped: String = message.chars().take(MAX_LOG_LINE_CHARS).collect();
+        self.emit_log_chunk("console", &format!("[{level}] {clipped}\n"));
+
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_LOG_ENTRIES {
             return;
         }
-        let clipped: String = message.chars().take(MAX_LOG_LINE_CHARS).collect();
         guard.push(json!({
             "level": level,
             "message": clipped,
@@ -194,6 +247,8 @@ pub(crate) fn run_workflow_blocking(
         cancel_flag: Arc::clone(&cancel_flag),
         deadline,
         logs: Mutex::new(Vec::new()),
+        current_step_index: AtomicI32::new(-1),
+        streamed_log_bytes: AtomicUsize::new(0),
     });
 
     let mut context = Context::default();
@@ -330,6 +385,8 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                 .unwrap_or(1)
                 .max(1);
 
+            shared_begin.set_current_step(index);
+
             let frame = WsClientFrame::WorkflowStep {
                 run_id: &shared_begin.run_id,
                 step_phase: "begin",
@@ -380,6 +437,8 @@ fn install_step_hooks(context: &mut Context, shared: &Arc<RunShared>) -> JsResul
                     .ok()
                     .map(|s| s.to_std_string_escaped())
             };
+
+            shared_end.clear_current_step();
 
             let frame = WsClientFrame::WorkflowStep {
                 run_id: &shared_end.run_id,
@@ -542,16 +601,20 @@ fn install_shell_api(context: &mut Context, shared: &Arc<RunShared>) -> JsResult
 }
 
 fn run_shell_and_convert(
-    shared: &RunShared,
+    shared: &Arc<RunShared>,
     invocation: ShellInvocation,
     options: ShellOptions,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
     let cancel_flag = Arc::clone(&shared.cancel_flag);
     let deadline = shared.deadline;
+    let log_shared = Arc::clone(shared);
+    let log_sink: ShellLogSink = Arc::new(move |stream, text| {
+        log_shared.emit_log_chunk(stream, text);
+    });
     let res = shared
         .tokio_handle
-        .block_on(execute_shell(invocation, options, cancel_flag, deadline));
+        .block_on(execute_shell(invocation, options, cancel_flag, deadline, Some(log_sink)));
 
     match res {
         Ok(out) => {
