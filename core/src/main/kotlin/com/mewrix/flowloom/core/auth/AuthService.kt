@@ -6,6 +6,7 @@ import com.mewrix.flowloom.core.bootstrap.BootstrapService
 import com.mewrix.flowloom.core.bootstrap.dto.response.ConfirmBootstrapResponse
 import com.mewrix.flowloom.core.common.Result
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
+import com.mewrix.flowloom.core.user.AdminAvatar
 import com.mewrix.flowloom.core.user.UserService
 import org.springframework.stereotype.Service
 
@@ -28,10 +29,48 @@ class AuthService(
         return sessionService.createSession()
     }
 
-    /** 读取当前管理员账户的基础信息（仅返回用户名）。 */
+    /** 读取当前管理员账户的基础信息（用户名与头像状态）。 */
     @Synchronized
-    fun getAdminAccount(): AdminAccountResponse =
-        AdminAccountResponse(username = userService.getAdminUsername())
+    fun getAdminAccount(): AdminAccountResponse {
+        val avatarVersion = userService.getAdminAvatarVersion()
+        return AdminAccountResponse(
+            username = userService.getAdminUsername(),
+            hasAvatar = avatarVersion != null,
+            avatarVersion = avatarVersion
+        )
+    }
+
+    /** 读取当前管理员头像二进制内容；未设置时返回 null。 */
+    @Synchronized
+    fun getAdminAvatar(): AdminAvatar? = userService.getAdminAvatar()
+
+    /** 校验并更新管理员头像，成功后返回最新账户基础信息。 */
+    @Synchronized
+    fun updateAdminAvatar(rawBytes: ByteArray): Result<AdminAccountResponse> {
+        val updated = userService.updateAdminAvatar(rawBytes)
+        if (updated.errorCode != CommonErrorCode.OK) {
+            return Result.error(updated.errorCode, *updated.args)
+        }
+        val version = checkNotNull(updated.data)
+        return Result.success(
+            AdminAccountResponse(
+                username = userService.getAdminUsername(),
+                hasAvatar = true,
+                avatarVersion = version
+            )
+        )
+    }
+
+    /** 移除当前管理员自定义头像，返回最新账户基础信息。 */
+    @Synchronized
+    fun deleteAdminAvatar(): AdminAccountResponse {
+        userService.deleteAdminAvatar()
+        return AdminAccountResponse(
+            username = userService.getAdminUsername(),
+            hasAvatar = false,
+            avatarVersion = null
+        )
+    }
 
     /**
      * 确认引导：重置管理员账号，并把引导期间的草稿写入文件。

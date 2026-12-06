@@ -10,12 +10,16 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.multipart.MultipartFile
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -56,6 +60,52 @@ class AuthController(
         ResponseEntity.ok()
             .cacheControl(CacheControl.noStore())
             .body(apiResponseFactory.success(authService.getAdminAccount()))
+
+    /**
+     * 读取当前管理员头像图片（PNG）。未设置头像时返回 404。
+     */
+    @GetMapping("/account/avatar")
+    fun getAdminAvatar(): ResponseEntity<ByteArray> {
+        val avatar = authService.getAdminAvatar()
+            ?: return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .cacheControl(CacheControl.noStore())
+                .build()
+
+        return ResponseEntity.ok()
+            .contentType(MediaType.IMAGE_PNG)
+            .cacheControl(CacheControl.noCache())
+            .eTag("\"${avatar.version}\"")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(avatar.bytes)
+    }
+
+    /**
+     * 上传并更新当前管理员头像。
+     */
+    @PostMapping("/account/avatar", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun uploadAdminAvatar(
+        @RequestParam("file") file: MultipartFile
+    ): ResponseEntity<ApiResponse<AdminAccountResponse>> {
+        val result = authService.updateAdminAvatar(file.bytes)
+        if (result.errorCode != CommonErrorCode.OK) {
+            return ResponseEntity.badRequest()
+                .cacheControl(CacheControl.noStore())
+                .body(apiResponseFactory.fromResult(result))
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.fromResult(result))
+    }
+
+    /**
+     * 移除当前管理员自定义头像并恢复默认占位展示。
+     */
+    @DeleteMapping("/account/avatar")
+    fun deleteAdminAvatar(): ResponseEntity<ApiResponse<AdminAccountResponse>> =
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(apiResponseFactory.success(authService.deleteAdminAvatar()))
 
     /**
      * 更新已登录管理员的凭据。成功后撤销该管理员在所有客户端的会话，

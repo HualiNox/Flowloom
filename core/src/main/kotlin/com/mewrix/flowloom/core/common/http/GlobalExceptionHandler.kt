@@ -1,5 +1,7 @@
 package com.mewrix.flowloom.core.common.http
 
+import com.mewrix.flowloom.core.user.AvatarImageProcessor
+import com.mewrix.flowloom.core.user.UserErrorCode
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
@@ -9,6 +11,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.context.request.WebRequest
+import org.springframework.web.multipart.MaxUploadSizeExceededException
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler
 
 /**
@@ -22,6 +25,26 @@ class GlobalExceptionHandler(
     private val apiResponseFactory: ApiResponseFactory
 ) : ResponseEntityExceptionHandler() {
     private val log = LoggerFactory.getLogger(GlobalExceptionHandler::class.java)
+
+    /**
+     * 拦截超出 Tomcat/Spring 上传体积限制的请求，返回统一的头像体积超限错误码。
+     */
+    override fun handleMaxUploadSizeExceededException(
+        ex: MaxUploadSizeExceededException,
+        headers: HttpHeaders,
+        status: HttpStatusCode,
+        request: WebRequest
+    ): ResponseEntity<Any>? {
+        log.debug("Rejected oversized multipart upload: {}", ex.message)
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+            .headers(headers)
+            .body(
+                apiResponseFactory.error<Unit>(
+                    UserErrorCode.AVATAR_TOO_LARGE,
+                    AvatarImageProcessor.MAX_AVATAR_MB
+                )
+            )
+    }
 
     /**
      * 统一收敛 Spring MVC 框架层异常（如参数绑定失败、JSON 解析失败、路由或方法不匹配等），

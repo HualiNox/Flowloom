@@ -24,7 +24,8 @@ data class CreatedAdminAccount(
 @Service
 class UserService(
     private val adminAccountStore: AdminAccountStore,
-    private val passwordHasher: PasswordHasher
+    private val passwordHasher: PasswordHasher,
+    private val avatarImageProcessor: AvatarImageProcessor
 ) {
     companion object {
         private const val ADMIN_USERNAME = "admin"
@@ -154,6 +155,31 @@ class UserService(
     fun getAdminUsername(): String =
         adminAccountStore.load()?.username
             ?: throw IllegalStateException("Admin account is not initialized")
+
+    /** 读取当前管理员头像版本标识；未设置头像时返回 null。 */
+    fun getAdminAvatarVersion(): String? = adminAccountStore.getAvatarVersion()
+
+    /** 读取当前管理员头像二进制数据与版本；未设置头像时返回 null。 */
+    fun getAdminAvatar(): AdminAvatar? = adminAccountStore.loadAvatar()
+
+    /**
+     * 校验并更新管理员头像，返回新的头像版本标识。
+     */
+    @Synchronized
+    fun updateAdminAvatar(rawBytes: ByteArray): Result<String> {
+        val processed = avatarImageProcessor.process(rawBytes)
+        if (processed.errorCode != CommonErrorCode.OK) {
+            return Result.error(processed.errorCode, *processed.args)
+        }
+        val version = adminAccountStore.saveAvatar(checkNotNull(processed.data))
+        return Result.success(version)
+    }
+
+    /** 删除已设置的管理员头像。 */
+    @Synchronized
+    fun deleteAdminAvatar() {
+        adminAccountStore.deleteAvatar()
+    }
 
     /**
      * 管理员是否已经重置过初始凭据，即引导是否完成。
