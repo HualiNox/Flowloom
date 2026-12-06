@@ -12,13 +12,19 @@ import {
   Laptop,
   LoaderCircle,
   RefreshCw,
+  Star,
   Trash2,
   Workflow,
 } from '@lucide/vue';
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
-import {deleteAgent, getAgent} from '@/api/agent/agentApi';
+import {
+  clearDefaultAgent,
+  deleteAgent,
+  getAgent,
+  setDefaultAgent,
+} from '@/api/agent/agentApi';
 import {AGENT_ERROR_CODE} from '@/api/agent/errorCodes';
 import {AGENT_TRANSPORT, type AgentItem} from '@/api/agent/types';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
@@ -54,13 +60,19 @@ const route = useRoute();
 const router = useRouter();
 const {refreshStatus, clearLocalSession} = useAuthSession();
 const {topbarActionsTarget, loggingOut, setPageTitle} = useConsoleShell();
-const {getCachedAgentDetail, cacheAgentDetail, removeCachedAgent} =
-  useAgentsCache();
+const {
+  getCachedAgentDetail,
+  cacheAgentDetail,
+  setCachedDefaultAgent,
+  removeCachedAgent,
+} = useAgentsCache();
 
 const loading = ref<boolean>(false);
 const notFound = ref<boolean>(false);
 const loadError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
+const defaultError = ref<string | null>(null);
+const updatingDefault = ref<boolean>(false);
 const confirmDelete = ref<boolean>(false);
 const deleting = ref<boolean>(false);
 const copiedField = ref<CopyableIdentityField | null>(null);
@@ -194,6 +206,9 @@ function resolveErrorMessage(error: unknown, fallbackKey: string): string {
   if (error.code === AGENT_ERROR_CODE.AGENT_NOT_FOUND) {
     return t('devices.errors.AGENT_NOT_FOUND');
   }
+  if (error.code === AGENT_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED) {
+    return t('devices.errors.DEFAULT_AGENT_NOT_CONFIGURED');
+  }
   if (error.code === BOOTSTRAP_ERROR_CODE.INSTANCE_NOT_INITIALIZED) {
     return t('devices.errors.INSTANCE_NOT_INITIALIZED');
   }
@@ -257,6 +272,7 @@ async function loadAgentDetail(silent: boolean): Promise<void> {
     notFound.value = false;
     loadError.value = null;
     deleteError.value = null;
+    defaultError.value = null;
     confirmDelete.value = false;
   }
 
@@ -351,6 +367,40 @@ async function copyIdentityValue(
   }
 }
 
+async function handleToggleDefault(): Promise<void> {
+  const current = agent.value;
+  if (!current || updatingDefault.value || deleting.value) {
+    return;
+  }
+
+  updatingDefault.value = true;
+  defaultError.value = null;
+
+  try {
+    if (current.isDefault) {
+      await clearDefaultAgent();
+      const updatedItem: AgentItem = {...current, isDefault: false};
+      agent.value = updatedItem;
+      setCachedDefaultAgent(null, updatedItem);
+    } else {
+      const updated = await setDefaultAgent(current.id);
+      const updatedItem: AgentItem = updated.agent ?? {
+        ...current,
+        isDefault: true,
+      };
+      agent.value = updatedItem;
+      setCachedDefaultAgent(updated.agentId ?? current.id, updatedItem);
+    }
+  } catch (error) {
+    if (await handleAuthOrBootstrapRedirect(error)) {
+      return;
+    }
+    defaultError.value = resolveErrorMessage(error, 'deviceDetail.defaultError');
+  } finally {
+    updatingDefault.value = false;
+  }
+}
+
 async function handleBackToDevices(): Promise<void> {
   await router.push({name: ROUTE_NAMES.DEVICES});
 }
@@ -405,6 +455,7 @@ watch(
       notFound.value = false;
       loadError.value = null;
       deleteError.value = null;
+      defaultError.value = null;
       confirmDelete.value = false;
       loading.value = false;
       void loadAgentDetail(true);
@@ -477,16 +528,27 @@ onUnmounted(() => {
         <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
       </div>
 
-      <FlBadge v-if="agent" :variant="isOnline ? 'outline' : 'muted'">
-        <span
-          :class="[
-            'device-detail-view__badge-dot',
-            {'device-detail-view__badge-dot--online': isOnline},
-          ]"
-          aria-hidden="true"
-        />
-        <span>{{ statusBadgeText }}</span>
-      </FlBadge>
+      <div v-if="agent" class="device-detail-view__badges">
+        <FlBadge
+          v-if="agent.isDefault"
+          variant="outline"
+          class="device-detail-view__default-badge"
+        >
+          <Star :size="11" aria-hidden="true" />
+          <span>{{ t('deviceDetail.defaultBadge') }}</span>
+        </FlBadge>
+
+        <FlBadge :variant="isOnline ? 'outline' : 'muted'">
+          <span
+            :class="[
+              'device-detail-view__badge-dot',
+              {'device-detail-view__badge-dot--online': isOnline},
+            ]"
+            aria-hidden="true"
+          />
+          <span>{{ statusBadgeText }}</span>
+        </FlBadge>
+      </div>
     </header>
 
     <Transition name="fl-fade-slide">
@@ -498,6 +560,12 @@ onUnmounted(() => {
     <Transition name="fl-fade-slide">
       <FlAlert v-if="deleteError" variant="error">
         {{ deleteError }}
+      </FlAlert>
+    </Transition>
+
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="defaultError" variant="error">
+        {{ defaultError }}
       </FlAlert>
     </Transition>
 
@@ -536,6 +604,24 @@ onUnmounted(() => {
             </span>
 
             <div class="device-identity__danger-actions">
+              <FlButton
+                v-if="!confirmDelete"
+                :variant="agent.isDefault ? 'ghost' : 'secondary'"
+                size="sm"
+                :loading="updatingDefault"
+                :disabled="deleting || updatingDefault"
+                @click="handleToggleDefault"
+              >
+                <Star v-if="!updatingDefault" :size="13" aria-hidden="true" />
+                <span>
+                  {{
+                    agent.isDefault
+                      ? t('deviceDetail.clearDefaultAction')
+                      : t('deviceDetail.setDefaultAction')
+                  }}
+                </span>
+              </FlButton>
+
               <template v-if="confirmDelete">
                 <FlButton
                   variant="danger"
@@ -558,7 +644,7 @@ onUnmounted(() => {
                 v-else
                 variant="ghost"
                 size="sm"
-                :disabled="deleting"
+                :disabled="deleting || updatingDefault"
                 @click="confirmDelete = true"
               >
                 <Trash2 :size="14" aria-hidden="true" />
@@ -764,6 +850,19 @@ onUnmounted(() => {
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
+}
+
+.device-detail-view__badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
+}
+
+.device-detail-view__default-badge {
+  background-color: var(--fl-accent-subtle);
+  border-color: var(--fl-accent-border);
+  color: var(--fl-accent);
 }
 
 .device-detail-view__badge-dot {

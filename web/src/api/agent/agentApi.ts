@@ -7,6 +7,8 @@ import type {
   AgentItem,
   AgentListResponse,
   AgentRegistrationStatusResponse,
+  DefaultAgentResponse,
+  SetDefaultAgentRequest,
 } from '@/api/agent/types';
 import {CLIENT_ERROR_CODE} from '@/api/common/errorCodes';
 import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
@@ -81,6 +83,66 @@ export async function listAgents(
   }
 
   return response.data;
+}
+
+/**
+ * 查询当前配置的默认执行 Agent 设备。
+ */
+export async function getDefaultAgent(
+  signal?: AbortSignal,
+): Promise<DefaultAgentResponse> {
+  const response = await apiRequest<DefaultAgentResponse>(
+    '/api/v1/agents/default',
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing default agent payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 设置默认执行 Agent（传 null 表示清除当前默认设置）。
+ */
+export async function setDefaultAgent(
+  agentId: string | null,
+): Promise<DefaultAgentResponse> {
+  const payload: SetDefaultAgentRequest = {agentId};
+  const response = await apiRequest<DefaultAgentResponse>(
+    '/api/v1/agents/default',
+    {
+      method: 'PUT',
+      body: payload,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing default agent payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 清除当前默认执行 Agent 设置。
+ */
+export async function clearDefaultAgent(): Promise<void> {
+  await apiRequest<void>('/api/v1/agents/default', {
+    method: 'DELETE',
+  });
 }
 
 /**

@@ -12,16 +12,19 @@ import {
   LoaderCircle,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
 } from '@lucide/vue';
 import {onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
 import {
+  clearDefaultAgent,
   createAgentRegistration,
   deleteAgent,
   getAgentRegistrationStatus,
   listAgents,
+  setDefaultAgent,
 } from '@/api/agent/agentApi';
 import {AGENT_ERROR_CODE} from '@/api/agent/errorCodes';
 import {
@@ -60,13 +63,19 @@ const {t} = useI18n();
 const router = useRouter();
 const {refreshStatus, clearLocalSession} = useAuthSession();
 const {topbarActionsTarget, loggingOut} = useConsoleShell();
-const {cachedAgents, hasLoadedList, cacheAgentList, removeCachedAgent} =
-  useAgentsCache();
+const {
+  cachedAgents,
+  hasLoadedList,
+  cacheAgentList,
+  setCachedDefaultAgent,
+  removeCachedAgent,
+} = useAgentsCache();
 
 const creating = ref<boolean>(false);
 const checkingStatus = ref<boolean>(false);
 const loadingAgents = ref<boolean>(false);
 const deletingId = ref<string | null>(null);
+const updatingDefaultId = ref<string | null>(null);
 const confirmDeleteId = ref<string | null>(null);
 const nowMs = ref<number>(Date.now());
 
@@ -74,6 +83,7 @@ const createError = ref<string | null>(null);
 const statusError = ref<string | null>(null);
 const listError = ref<string | null>(null);
 const deleteError = ref<string | null>(null);
+const defaultError = ref<string | null>(null);
 
 const agents = ref<AgentItem[]>([...cachedAgents.value]);
 const activeRegistration = ref<AddAgentRegistrationResponse | null>(null);
@@ -128,6 +138,9 @@ function resolveAgentErrorMessage(error: unknown, fallbackKey: string): string {
   }
   if (error.code === AGENT_ERROR_CODE.AGENT_NOT_FOUND) {
     return t('devices.errors.AGENT_NOT_FOUND');
+  }
+  if (error.code === AGENT_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED) {
+    return t('devices.errors.DEFAULT_AGENT_NOT_CONFIGURED');
   }
   if (error.code === BOOTSTRAP_ERROR_CODE.INSTANCE_NOT_INITIALIZED) {
     return t('devices.errors.INSTANCE_NOT_INITIALIZED');
@@ -356,6 +369,48 @@ async function handleOpenDetail(agentId: string): Promise<void> {
   });
 }
 
+/** 设置或取消默认执行 Agent 设备。 */
+async function handleToggleDefault(agent: AgentItem): Promise<void> {
+  if (updatingDefaultId.value || deletingId.value) {
+    return;
+  }
+
+  updatingDefaultId.value = agent.id;
+  defaultError.value = null;
+
+  try {
+    if (agent.isDefault) {
+      await clearDefaultAgent();
+      agents.value = agents.value.map((item) => ({
+        ...item,
+        isDefault: false,
+      }));
+      setCachedDefaultAgent(null);
+    } else {
+      const updated = await setDefaultAgent(agent.id);
+      const nextDefaultId = updated.agentId ?? agent.id;
+      agents.value = agents.value
+        .map((item) =>
+          item.id === nextDefaultId && updated.agent
+            ? updated.agent
+            : {...item, isDefault: item.id === nextDefaultId},
+        )
+        .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+      setCachedDefaultAgent(nextDefaultId, updated.agent);
+    }
+  } catch (error) {
+    if (await handleAuthOrBootstrapRedirect(error)) {
+      return;
+    }
+    defaultError.value = resolveAgentErrorMessage(
+      error,
+      'devices.list.defaultError',
+    );
+  } finally {
+    updatingDefaultId.value = null;
+  }
+}
+
 function requestDelete(agentId: string): void {
   deleteError.value = null;
   confirmDeleteId.value = agentId;
@@ -433,7 +488,7 @@ onUnmounted(() => {
         variant="secondary"
         size="sm"
         :loading="loadingAgents"
-        :disabled="loggingOut || Boolean(deletingId)"
+        :disabled="loggingOut || Boolean(deletingId) || Boolean(updatingDefaultId)"
         @click="fetchAgents"
       >
         <RefreshCw v-if="!loadingAgents" :size="14" aria-hidden="true" />
@@ -485,6 +540,12 @@ onUnmounted(() => {
       </FlAlert>
     </Transition>
 
+    <Transition name="fl-fade-slide">
+      <FlAlert v-if="defaultError" variant="error">
+        {{ defaultError }}
+      </FlAlert>
+    </Transition>
+
     <FlAlert v-if="listError" variant="error">
       <div class="devices-list-error">
         <span>{{ listError }}</span>
@@ -520,6 +581,14 @@ onUnmounted(() => {
                 >
                   {{ displayName(agent) }}
                 </button>
+                <FlBadge
+                  v-if="agent.isDefault"
+                  variant="outline"
+                  class="devices-list__default-badge"
+                >
+                  <Star :size="11" aria-hidden="true" />
+                  <span>{{ t('devices.list.defaultBadge') }}</span>
+                </FlBadge>
                 <FlBadge
                   v-for="tag in parseAgentTags(agent.tag)"
                   :key="tag"
@@ -566,9 +635,30 @@ onUnmounted(() => {
 
           <div class="devices-list__actions">
             <FlButton
+              :variant="agent.isDefault ? 'ghost' : 'secondary'"
+              size="sm"
+              :loading="updatingDefaultId === agent.id"
+              :disabled="Boolean(deletingId) || Boolean(updatingDefaultId)"
+              @click="handleToggleDefault(agent)"
+            >
+              <Star
+                v-if="updatingDefaultId !== agent.id"
+                :size="13"
+                aria-hidden="true"
+              />
+              <span>
+                {{
+                  agent.isDefault
+                    ? t('devices.list.clearDefaultAction')
+                    : t('devices.list.setDefaultAction')
+                }}
+              </span>
+            </FlButton>
+
+            <FlButton
               variant="secondary"
               size="sm"
-              :disabled="Boolean(deletingId)"
+              :disabled="Boolean(deletingId) || Boolean(updatingDefaultId)"
               @click="handleOpenDetail(agent.id)"
             >
               <span>{{ t('devices.list.viewDetail') }}</span>
@@ -600,7 +690,7 @@ onUnmounted(() => {
               size="sm"
               :aria-label="t('devices.list.deleteAction')"
               :title="t('devices.list.deleteAction')"
-              :disabled="Boolean(deletingId)"
+              :disabled="Boolean(deletingId) || Boolean(updatingDefaultId)"
               @click="requestDelete(agent.id)"
             >
               <Trash2 :size="14" aria-hidden="true" />
@@ -767,6 +857,15 @@ onUnmounted(() => {
 
 .devices-list__name-btn:hover {
   text-decoration: underline;
+}
+
+.devices-list__default-badge {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  background-color: var(--fl-accent-subtle);
+  border-color: var(--fl-accent-border);
+  color: var(--fl-accent);
 }
 
 .devices-list__tag {

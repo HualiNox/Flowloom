@@ -60,6 +60,7 @@ export interface AgentItem {
   readonly os: string | null;
   readonly arch: string | null;
   readonly fingerprint: string | null;
+  readonly isDefault?: boolean;
   readonly online?: boolean;
   readonly transport?: AgentTransport;
   readonly createdAt: string | null;
@@ -71,4 +72,16 @@ export interface AgentItem {
 /** GET /api/v1/agents 查询已注册 Agent 列表响应体，对应 AgentListResponse。 */
 export interface AgentListResponse {
   readonly agents: readonly AgentItem[];
+  readonly defaultAgentId?: string | null;
+}
+
+/** PUT /api/v1/agents/default 设置或清除默认执行 Agent 请求体，对应 SetDefaultAgentRequest。 */
+export interface SetDefaultAgentRequest {
+  readonly agentId: string | null;
+}
+
+/** GET/PUT /api/v1/agents/default 默认执行 Agent 响应体，对应 DefaultAgentResponse。 */
+export interface DefaultAgentResponse {
+  readonly agentId: string | null;
+  readonly agent: AgentItem | null;
 }

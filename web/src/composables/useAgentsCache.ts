@@ -59,6 +59,42 @@ export function useAgentsCache() {
     }
   }
 
+  /** 同步更新内存缓存中所有设备的默认执行标记，避免切换页面时展示过期状态。 */
+  function setCachedDefaultAgent(
+    defaultAgentId: string | null,
+    updatedAgent?: AgentItem | null,
+  ): void {
+    const nextDetails: Record<string, AgentItem> = {};
+    for (const [id, item] of Object.entries(cachedAgentDetails.value)) {
+      nextDetails[id] = {
+        ...item,
+        isDefault: defaultAgentId !== null && id === defaultAgentId,
+      };
+    }
+    if (updatedAgent) {
+      nextDetails[updatedAgent.id] = {
+        ...updatedAgent,
+        isDefault: defaultAgentId === updatedAgent.id,
+      };
+    }
+    cachedAgentDetails.value = nextDetails;
+
+    if (hasLoadedAgentList.value) {
+      cachedAgentList.value = cachedAgentList.value.map((item) => {
+        if (updatedAgent && item.id === updatedAgent.id) {
+          return {
+            ...updatedAgent,
+            isDefault: defaultAgentId === updatedAgent.id,
+          };
+        }
+        return {
+          ...item,
+          isDefault: defaultAgentId !== null && item.id === defaultAgentId,
+        };
+      });
+    }
+  }
+
   function removeCachedAgent(agentId: string): void {
     if (!agentId) {
       return;
@@ -79,6 +115,7 @@ export function useAgentsCache() {
     getCachedAgentDetail,
     cacheAgentList,
     cacheAgentDetail,
+    setCachedDefaultAgent,
     removeCachedAgent,
     clearAgentsCache,
   };
