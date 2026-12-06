@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Clock,
   Code2,
+  GitFork,
   History,
   Play,
   Save,
@@ -67,6 +68,7 @@ import FlCheckbox from '@/components/base/FlCheckbox.vue';
 import FlInput from '@/components/base/FlInput.vue';
 import FlSelect, {type FlSelectOption} from '@/components/base/FlSelect.vue';
 import AgentTagSelector from '@/components/workflow/AgentTagSelector.vue';
+import BuildDagCanvas, {type DagCanvasNode} from '@/components/workflow/BuildDagCanvas.vue';
 import BuildDetailPanel from '@/components/workflow/BuildDetailPanel.vue';
 import BuildsListPanel from '@/components/workflow/BuildsListPanel.vue';
 import NewBuildModal, {
@@ -143,6 +145,8 @@ const codeDirty = ref<boolean>(false);
 const editorKey = ref<string>('draft-init');
 const activeDslSteps = ref<string[]>([]);
 const tsDiagnostics = ref<ScriptDiagnosticItem[]>([]);
+const showPipelineCanvas = ref<boolean>(true);
+const selectedEditorStepKey = ref<string | null>(null);
 
 const historyRuns = ref<ExecutionRun[]>([]);
 const selectedRunId = ref<string | null>(null);
@@ -248,6 +252,53 @@ const definedStepGraph = computed<WorkflowStepSpecDto[]>(() => {
   }
   return fromCode;
 });
+
+function findSingleRunLine(): number {
+  const match = /\brun\s*(?:\(|:)/.exec(formCode.value);
+  if (!match) {
+    return 1;
+  }
+  return formCode.value.slice(0, match.index).split('\n').length;
+}
+
+const editorCanvasNodes = computed<DagCanvasNode[]>(() => {
+  const steps = parsedOutline.value.steps;
+  if (steps.length === 0) {
+    return [
+      {
+        key: 'edit-single-run',
+        stepIndex: 0,
+        title: t('workflows.buildkite.singleRunNode'),
+        dependsOn: [],
+        sourceLine: findSingleRunLine(),
+        active: selectedEditorStepKey.value === 'edit-single-run',
+      },
+    ];
+  }
+  return steps.map((s, idx) => {
+    const key = `edit-${idx}-${s.name}`;
+    return {
+      key,
+      stepIndex: idx,
+      title: s.name,
+      dependsOn: s.dependsOn,
+      hasRetry: s.hasRetry,
+      hasWhen: s.hasWhen,
+      hasTimeout: s.hasTimeout,
+      continueOnError: s.continueOnError,
+      sourceLine: s.line,
+      active: selectedEditorStepKey.value === key,
+    };
+  });
+});
+
+function handleEditorCanvasSelect(key: string): void {
+  selectedEditorStepKey.value = key;
+  const target = editorCanvasNodes.value.find((n) => n.key === key);
+  if (target?.sourceLine) {
+    editorRef.value?.revealLine(target.sourceLine);
+  }
+}
 
 const triggerSummaryText = computed<string>(() =>
   formatTriggerLabel(buildTriggerDto(), t('workflows.triggers.MANUAL')),
@@ -1165,6 +1216,7 @@ onUnmounted(() => {
           :initial-run="selectedRunFromList"
           :defined-steps="definedStepNames"
           :step-graph="definedStepGraph"
+          :step-specs="parsedOutline.steps"
           :initial-step-index="initialStepFocus"
           :cancelling="cancellingRunId === selectedRunId"
           :rebuilding="rebuildingRunId === selectedRunId"
@@ -1215,7 +1267,8 @@ onUnmounted(() => {
               <li
                 v-for="(stepItem, idx) in parsedOutline.steps"
                 :key="`${idx}-${stepItem.name}`"
-                class="bk-outline-item"
+                class="bk-outline-item bk-outline-item--clickable"
+                @click="editorRef?.revealLine(stepItem.line)"
               >
                 <span class="bk-outline-idx">{{ idx + 1 }}</span>
                 <div class="bk-outline-body">
@@ -1271,6 +1324,16 @@ onUnmounted(() => {
 
         <div class="bk-code-main">
           <div class="bk-code-bar">
+            <button
+              type="button"
+              class="bk-canvas-toggle"
+              :class="{'bk-canvas-toggle--active': showPipelineCanvas}"
+              @click="showPipelineCanvas = !showPipelineCanvas"
+            >
+              <GitFork :size="13" aria-hidden="true" />
+              <span>{{ t('workflows.buildkite.pipelineGraphToggle') }}</span>
+            </button>
+
             <div class="bk-code-bar__actions">
               <FlButton
                 variant="secondary"
@@ -1293,6 +1356,14 @@ onUnmounted(() => {
               </FlButton>
             </div>
           </div>
+
+          <BuildDagCanvas
+            v-if="showPipelineCanvas"
+            variant="editor"
+            default-mode="canvas"
+            :nodes="editorCanvasNodes"
+            @select="handleEditorCanvasSelect"
+          />
 
           <div class="bk-code-editor-wrap">
             <WorkflowScriptEditor
@@ -1808,6 +1879,15 @@ onUnmounted(() => {
   color: var(--fl-fg-primary);
 }
 
+.bk-outline-item--clickable {
+  cursor: pointer;
+  transition: background var(--fl-transition-fast);
+}
+
+.bk-outline-item--clickable:hover {
+  background: var(--fl-bg-hover);
+}
+
 .bk-outline-idx {
   font-family: var(--fl-font-mono);
   font-size: 11px;
@@ -1897,12 +1977,41 @@ onUnmounted(() => {
 .bk-code-bar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);
+}
+
+.bk-canvas-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-default);
+  background: var(--fl-bg-subtle);
+  color: var(--fl-fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--fl-transition-fast),
+    background var(--fl-transition-fast),
+    color var(--fl-transition-fast);
+}
+
+.bk-canvas-toggle:hover {
+  border-color: var(--fl-border-strong);
+  color: var(--fl-fg-primary);
+}
+
+.bk-canvas-toggle--active {
+  border-color: var(--fl-accent-border);
+  background: var(--fl-accent-subtle);
+  color: var(--fl-accent);
 }
 
 .bk-code-bar__actions {

@@ -208,8 +208,20 @@ async function compileToJs(): Promise<{
   return transpileTypeScriptModel(model);
 }
 
+function revealLine(lineNumber: number): void {
+  const editor = editorInstance.value;
+  if (!editor) {
+    return;
+  }
+  const safeLine = Math.max(1, lineNumber);
+  editor.revealLineInCenter(safeLine);
+  editor.setPosition({lineNumber: safeLine, column: 1});
+  editor.focus();
+}
+
 defineExpose({
   compileToJs,
+  revealLine,
 });
 </script>
 

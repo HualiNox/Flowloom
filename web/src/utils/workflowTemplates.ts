@@ -27,6 +27,7 @@ export interface WorkflowTemplatePreset {
 
 export interface ParsedStepOutline {
   readonly name: string;
+  readonly line: number;
   readonly dependsOn: string[];
   readonly hasRetry: boolean;
   readonly hasWhen: boolean;
@@ -339,13 +340,14 @@ export function parseWorkflowOutlineFromSource(
 ): ParsedWorkflowOutline {
   const hasOnError = /\bonError\s*(?:\(|:)/.test(source);
   const stepRegex = /\bstep\s*\(\s*(['"`])([^'"`]+)\1/g;
-  const matches: Array<{name: string; start: number}> = [];
+  const matches: Array<{name: string; start: number; line: number}> = [];
 
   let match: RegExpExecArray | null = stepRegex.exec(source);
   while (match !== null) {
     const name = match[2]?.trim();
     if (name) {
-      matches.push({name, start: match.index});
+      const line = source.slice(0, match.index).split('\n').length;
+      matches.push({name, start: match.index, line});
     }
     match = stepRegex.exec(source);
   }
@@ -361,6 +363,7 @@ export function parseWorkflowOutlineFromSource(
       }
       return {
         name: item.name,
+        line: item.line,
         dependsOn: parseDependsOnFromSlice(slice),
         hasRetry: /\bretry\s*:/.test(slice),
         hasWhen: /\bwhen\s*(?::|\()/.test(slice),
@@ -380,6 +383,7 @@ export function parseWorkflowOutlineFromSource(
     return {
       steps: fallbackSteps.map((name) => ({
         name,
+        line: 1,
         dependsOn: [],
         hasRetry: false,
         hasWhen: false,

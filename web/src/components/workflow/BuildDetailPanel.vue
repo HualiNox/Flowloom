@@ -45,6 +45,7 @@ import BuildStepLogPanel from '@/components/workflow/BuildStepLogPanel.vue';
 import {
   formatDurationCompact,
   formatRunDateTime,
+  type ParsedStepOutline,
 } from '@/utils/workflowTemplates';
 
 interface Props {
@@ -52,6 +53,7 @@ interface Props {
   initialRun?: ExecutionRun | null;
   definedSteps?: string[];
   stepGraph?: WorkflowStepSpecDto[];
+  stepSpecs?: ParsedStepOutline[];
   cancelling?: boolean;
   rebuilding?: boolean;
   initialStepIndex?: number | null;
@@ -61,6 +63,7 @@ const props = withDefaults(defineProps<Props>(), {
   initialRun: null,
   definedSteps: () => [],
   stepGraph: () => [],
+  stepSpecs: () => [],
   cancelling: false,
   rebuilding: false,
   initialStepIndex: null,
@@ -244,16 +247,34 @@ const stepGroups = computed<DisplayStepGroup[]>(() => {
   return groups;
 });
 
+const stepSpecByName = computed<Map<string, ParsedStepOutline>>(() => {
+  const map = new Map<string, ParsedStepOutline>();
+  for (const spec of props.stepSpecs) {
+    if (spec.name && !map.has(spec.name)) {
+      map.set(spec.name, spec);
+    }
+  }
+  return map;
+});
+
 const dagCanvasNodes = computed<DagCanvasNode[]>(() =>
-  stepGroups.value.map((group) => ({
-    key: group.key,
-    stepIndex: group.stepIndex,
-    title: group.title,
-    status: group.trace?.status ?? null,
-    durationMs: group.trace?.durationMs ?? null,
-    dependsOn: group.dependsOn,
-    expanded: isStepExpanded(group.key),
-  })),
+  stepGroups.value.map((group) => {
+    const spec = stepSpecByName.value.get(group.title);
+    return {
+      key: group.key,
+      stepIndex: group.stepIndex,
+      title: group.title,
+      status: group.trace?.status ?? null,
+      durationMs: group.trace?.durationMs ?? null,
+      dependsOn: group.dependsOn,
+      expanded: isStepExpanded(group.key),
+      attempts: group.trace?.attempts,
+      hasRetry: spec?.hasRetry,
+      hasWhen: spec?.hasWhen,
+      hasTimeout: spec?.hasTimeout,
+      continueOnError: spec?.continueOnError,
+    };
+  }),
 );
 
 const stepSummaryText = computed<string>(() => {
