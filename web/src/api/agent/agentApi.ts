@@ -1,5 +1,5 @@
 /**
- * Agent 设备注册与管理接口，对应 Flowloom Core 的 agent 模块。
+ * Agent 设备注册与管理接口，对应 Flowloom Core 的管理员侧 `/api/v1/agents` 模块。
  */
 
 import type {
@@ -13,11 +13,11 @@ import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
 
 /**
  * 创建一次性临时设备注册 Token，并返回当前实例对外访问基础 URL。
- * 该接口受 AuthFilter 与 BootstrapFilter 保护，要求管理员已登录且实例已完成引导。
+ * 该接口受 AuthInterceptor 与 BootstrapFilter 保护，要求管理员已登录且实例已完成引导。
  */
 export async function createAgentRegistration(): Promise<AddAgentRegistrationResponse> {
   const response = await apiRequest<AddAgentRegistrationResponse>(
-    '/api/v1/agent/add',
+    '/api/v1/agents/registrations',
     {
       method: 'POST',
     },
@@ -43,7 +43,7 @@ export async function getAgentRegistrationStatus(
 ): Promise<AgentRegistrationStatusResponse> {
   const encodedToken = encodeURIComponent(token);
   const response = await apiRequest<AgentRegistrationStatusResponse>(
-    `/api/v1/agent/register/add/${encodedToken}/status`,
+    `/api/v1/agents/registrations/${encodedToken}/status`,
     {
       method: 'GET',
       signal,
@@ -67,7 +67,7 @@ export async function getAgentRegistrationStatus(
 export async function listAgents(
   signal?: AbortSignal,
 ): Promise<AgentListResponse> {
-  const response = await apiRequest<AgentListResponse>('/api/v1/agent', {
+  const response = await apiRequest<AgentListResponse>('/api/v1/agents', {
     method: 'GET',
     signal,
   });
@@ -92,7 +92,7 @@ export async function getAgent(
 ): Promise<AgentItem> {
   const encodedAgentId = encodeURIComponent(agentId);
   const response = await apiRequest<AgentItem>(
-    `/api/v1/agent/${encodedAgentId}`,
+    `/api/v1/agents/${encodedAgentId}`,
     {
       method: 'GET',
       signal,
@@ -115,7 +115,7 @@ export async function getAgent(
  */
 export async function deleteAgent(agentId: string): Promise<void> {
   const encodedAgentId = encodeURIComponent(agentId);
-  await apiRequest<void>(`/api/v1/agent/${encodedAgentId}`, {
+  await apiRequest<void>(`/api/v1/agents/${encodedAgentId}`, {
     method: 'DELETE',
   });
 }

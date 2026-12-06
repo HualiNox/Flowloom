@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 已注册设备节点详情视图。
- * 对接 Flowloom Core `GET /api/v1/agent/{agentId}` 与 `DELETE /api/v1/agent/{agentId}` 接口，
+ * 对接 Flowloom Core `GET /api/v1/agents/{agentId}` 与 `DELETE /api/v1/agents/{agentId}` 接口，
  * 展示设备基本信息（主机名、操作系统 Logo、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
  * 并结合内存缓存与定时静默轮询实现零闪屏切入与实时同步。
  */

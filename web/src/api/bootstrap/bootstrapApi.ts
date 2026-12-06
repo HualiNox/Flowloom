@@ -17,7 +17,7 @@ import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
 
 /**
  * 获取当前内存中的引导状态快照。
- * 该接口受 AuthFilter 保护，调用前需持有有效的管理员会话 Cookie。
+ * 该接口受 AuthInterceptor 保护，调用前需持有有效的管理员会话 Cookie。
  */
 export async function getBootstrapStatus(): Promise<BootstrapStatusResponse> {
   const response = await apiRequest<BootstrapStatusResponse>(

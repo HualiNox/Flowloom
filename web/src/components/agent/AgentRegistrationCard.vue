@@ -21,7 +21,7 @@ import FlCard from '@/components/base/FlCard.vue';
 type CopyTarget = 'command' | 'url' | 'token';
 
 interface AgentRegistrationCardProps {
-  /** POST /api/v1/agent/add 返回的注册凭证与实例地址。 */
+  /** POST /api/v1/agents/registrations 返回的注册凭证与实例地址。 */
   registration: AddAgentRegistrationResponse;
   /** 当前轮询到的注册 Token 状态。 */
   status: AgentRegistrationStatus;

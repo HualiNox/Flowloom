@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 设备节点与终端接入路由视图。
- * 对接 Flowloom Core `/api/v1/agent` 增删查与临时注册凭证轮询接口，
+ * 对接 Flowloom Core `/api/v1/agents` 增删查与临时注册凭证轮询接口，
  * 支持查看/移除已注册设备节点（以主机名作为展示名称，展示操作系统 Logo、平台、版本与在线状态并定时静默轮询刷新），
  * 并优先使用内存缓存实现零闪屏切回与后台静默刷新。
  */
@@ -317,7 +317,7 @@ function startPolling(): void {
   }, STATUS_POLL_INTERVAL_MS);
 }
 
-/** 调用 POST /api/v1/agent/add 生成新的一次性注册凭证并开始状态轮询。 */
+/** 调用 POST /api/v1/agents/registrations 生成新的一次性注册凭证并开始状态轮询。 */
 async function handleCreateRegistration(): Promise<void> {
   if (creating.value) {
     return;
@@ -365,7 +365,7 @@ function cancelDelete(): void {
   confirmDeleteId.value = null;
 }
 
-/** 调用 DELETE /api/v1/agent/{agentId} 移除已注册设备记录。 */
+/** 调用 DELETE /api/v1/agents/{agentId} 移除已注册设备记录。 */
 async function confirmDelete(agentId: string): Promise<void> {
   if (deletingId.value) {
     return;
