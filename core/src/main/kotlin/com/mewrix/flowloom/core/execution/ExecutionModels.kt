@@ -1,0 +1,173 @@
+package com.mewrix.flowloom.core.execution
+
+import com.mewrix.flowloom.core.script.ScriptLimits
+import com.mewrix.flowloom.core.script.ScriptLogEntry
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.CompletableFuture
+
+/**
+ * 任务触发器定义。
+ */
+sealed interface TaskTrigger {
+    /** 仅手动或由上游任务显式触发。 */
+    data object Manual : TaskTrigger
+
+    /** 固定间隔触发（支持毫秒级高频状态轮询）。 */
+    data class Interval(
+        val every: Duration,
+        val initialDelay: Duration = Duration.ZERO
+    ) : TaskTrigger
+
+    /** Cron 表达式定时触发。 */
+    data class Cron(
+        val expression: String,
+        val zoneId: String = ZoneId.systemDefault().id
+    ) : TaskTrigger
+
+    /** 订阅指定事件类型触发。 */
+    data class Event(
+        val eventType: String
+    ) : TaskTrigger
+}
+
+/**
+ * 同一任务并发重叠策略。
+ */
+enum class OverlapPolicy {
+    /** 当前任务仍在运行达到并发上限时跳过新触发。 */
+    SKIP,
+
+    /** 允许在单任务并发上限内并行运行多个实例。 */
+    ALLOW_PARALLEL
+}
+
+/**
+ * 单次执行的触发来源。
+ */
+enum class TriggerSource {
+    MANUAL,
+    SCHEDULE,
+    EVENT,
+    TASK_CALL
+}
+
+/**
+ * 执行状态。
+ */
+enum class ExecutionStatus(val isTerminal: Boolean) {
+    PENDING(false),
+    RUNNING(false),
+    SUCCEEDED(true),
+    FAILED(true),
+    TIMEOUT(true),
+    CANCELLED(true)
+}
+
+/**
+ * 注册到执行引擎中的任务定义。
+ *
+ * @property id 任务唯一标识
+ * @property name 任务显示名称
+ * @property script 可执行的 ES6 脚本源码
+ * @property trigger 触发器配置
+ * @property overlapPolicy 重叠触发策略
+ * @property maxConcurrentRuns 单任务并发上限（仅在 [OverlapPolicy.ALLOW_PARALLEL] 下生效）
+ * @property enabled 是否启用自动触发与调度
+ * @property limits 单次脚本执行的收紧沙箱配额
+ * @property defaultBindings 默认注入脚本全局作用域的变量
+ * @property metadata 扩展元数据
+ */
+data class TaskDefinition(
+    val id: String,
+    val name: String = id,
+    val script: String,
+    val trigger: TaskTrigger = TaskTrigger.Manual,
+    val overlapPolicy: OverlapPolicy = OverlapPolicy.SKIP,
+    val maxConcurrentRuns: Int? = null,
+    val enabled: Boolean = true,
+    val limits: ScriptLimits? = null,
+    val defaultBindings: Map<String, Any?> = emptyMap(),
+    val metadata: Map<String, String> = emptyMap()
+)
+
+/**
+ * 事件总线触发负载。
+ */
+data class ExecutionEvent(
+    val eventType: String,
+    val payload: Map<String, Any?> = emptyMap(),
+    val emittedAt: Instant = Instant.now(),
+    val sourceTaskId: String? = null,
+    val sourceRunId: String? = null
+)
+
+/**
+ * 单次任务执行记录。
+ */
+data class ExecutionRun(
+    val runId: String,
+    val taskId: String,
+    val triggerSource: TriggerSource,
+    val status: ExecutionStatus,
+    val startedAt: Instant,
+    val finishedAt: Instant? = null,
+    val durationMs: Long? = null,
+    val instructionsExecuted: Long? = null,
+    val output: Any? = null,
+    val outputChanged: Boolean = false,
+    val logs: List<ScriptLogEntry> = emptyList(),
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val chainDepth: Int = 0,
+    val triggerEvent: ExecutionEvent? = null
+)
+
+/**
+ * 异步派发任务后返回的运行句柄。
+ */
+data class ExecutionLaunch(
+    val runId: String,
+    val taskId: String,
+    val completion: CompletableFuture<ExecutionRun>
+)
+
+/**
+ * 任务聚合运行快照（含高频轮询变更摘要）。
+ */
+data class TaskSnapshot(
+    val taskId: String,
+    val enabled: Boolean,
+    val activeRuns: Int,
+    val totalRuns: Long,
+    val succeededRuns: Long,
+    val failedRuns: Long,
+    val cancelledRuns: Long,
+    val skippedRuns: Long,
+    val lastRun: ExecutionRun?,
+    val lastSucceededOutput: Any?,
+    val lastChangedOutput: Any?,
+    val lastChangedAt: Instant?
+)
+
+/**
+ * 提供给 [ExecutionHostContributor] 的单次运行上下文。
+ */
+data class ExecutionContext(
+    val runId: String,
+    val taskId: String,
+    val triggerSource: TriggerSource,
+    val chainDepth: Int,
+    val event: ExecutionEvent?,
+    val isCancelled: () -> Boolean
+)
+
+/**
+ * 执行引擎异常。
+ */
+class ExecutionException(
+    val errorCode: ExecutionErrorCode,
+    override val message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
