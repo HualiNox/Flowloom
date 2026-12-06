@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.mewrix"
-version = "0.0.1-SNAPSHOT"
+version = "1.0.0"
 description = "core"
 
 java {
