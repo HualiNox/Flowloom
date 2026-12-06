@@ -9,7 +9,6 @@ import {
   ArrowRight,
   CalendarClock,
   Clock,
-  KeyRound,
   Play,
   Plus,
   Radio,
@@ -24,11 +23,11 @@ import {useRouter} from 'vue-router';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
+import {WORKFLOW_ERROR_CODE} from '@/api/workflow/errorCodes';
 import type {WorkflowSummary} from '@/api/workflow/types';
 import {listWorkflows, runWorkflow} from '@/api/workflow/workflowApi';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
-import WorkflowSecretsPanel from '@/components/workflow/WorkflowSecretsPanel.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
@@ -57,7 +56,6 @@ const runningRowId = ref<string | null>(null);
 const searchQuery = ref<string>('');
 const activeFilter = ref<CatalogFilterKey>('all');
 
-const showSecretsPanel = ref<boolean>(false);
 
 const errorBanner = ref<string | null>(null);
 const infoBanner = ref<string | null>(null);
@@ -172,8 +170,19 @@ async function handleApiAuthError(error: unknown): Promise<boolean> {
   return false;
 }
 
+const AGENT_ERROR_KEYS = new Set<string>([
+  WORKFLOW_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED,
+  WORKFLOW_ERROR_CODE.AGENT_NOT_FOUND,
+  WORKFLOW_ERROR_CODE.AGENT_OFFLINE,
+  WORKFLOW_ERROR_CODE.AGENT_EXECUTION_DISPATCH_FAILED,
+  WORKFLOW_ERROR_CODE.AGENT_DISCONNECTED,
+]);
+
 function resolveErrorText(error: unknown, fallback: string): string {
   if (error instanceof ApiRequestError) {
+    if (error.code && AGENT_ERROR_KEYS.has(error.code)) {
+      return t(`workflows.errors.${error.code}`);
+    }
     return error.message || fallback;
   }
   if (error instanceof Error && error.message) {
@@ -321,16 +330,6 @@ onUnmounted(() => {
 <template>
   <div class="wf-catalog">
     <Teleport v-if="topbarActionsTarget" :to="topbarActionsTarget">
-      <FlButton
-        variant="secondary"
-        size="sm"
-        :disabled="loggingOut"
-        @click="showSecretsPanel = true"
-      >
-        <KeyRound :size="13" aria-hidden="true" />
-        <span>{{ t('workflows.secrets.openAction') }}</span>
-      </FlButton>
-
       <FlButton
         variant="secondary"
         size="sm"
@@ -849,12 +848,6 @@ onUnmounted(() => {
         </table>
       </div>
     </section>
-
-    <WorkflowSecretsPanel
-      :open="showSecretsPanel"
-      @close="showSecretsPanel = false"
-      @auth-error="handleApiAuthError"
-    />
   </div>
 </template>
 

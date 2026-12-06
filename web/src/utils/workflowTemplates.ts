@@ -39,103 +39,73 @@ export interface ParsedWorkflowOutline {
   readonly isSingleRunMode: boolean;
 }
 
-export const BASIC_TEMPLATE = `// Flowloom 声明式工作流示例：设备巡检 + 持久状态去重 + 失败重试与告警钩子
-interface AgentCheckResult {
-  total: number;
-  online: number;
-  highCpuAgents: string[];
+export const BASIC_TEMPLATE = `// Flowloom 声明式工作流示例：在目标 Agent 上通过 shell.exec / shell.run 执行系统巡检
+interface HostProbeResult {
+  hostname: string;
+  cwd: string;
   checkedAt: string;
 }
 
 defineWorkflow({
-  name: 'Agent Health Watch',
+  name: 'Agent Shell Inspect',
   trigger: trigger.manual(),
   overlap: 'SKIP',
   onError(err, ctx) {
-    const webhook = secrets.get('ALERT_WEBHOOK');
-    if (webhook) {
-      notify.send({
-        url: webhook,
-        level: 'error',
-        title: 'Workflow Failed: ' + ctx.taskId,
-        text: (err.step ? '[' + err.step + '] ' : '') + err.message,
-      });
-    }
+    ctx.log.error('Workflow failed on agent', ctx.agentId, err.step || '-', err.message);
   },
   steps: [
     step(
-      'inspect-agents',
-      (ctx): AgentCheckResult => {
-        const list = agents.list();
-        const online = list.filter((a) => a.online);
-        const highCpuAgents = online
-          .filter((a) => (a.snapshot ? a.snapshot.cpuUsagePercent : 0) >= 85)
-          .map((a) => a.hostname || a.id);
+      'probe-host',
+      (ctx): HostProbeResult => {
+        const hostRes = shell.run('hostname', [], { timeoutMs: 5000 });
+        const pwdRes = shell.exec('pwd || cd', { timeoutMs: 5000 });
+        const hostname = hostRes.stdout.trim() || 'unknown';
+        const cwd = pwdRes.stdout.trim() || '.';
 
-        ctx.log.info('Agents:', online.length + '/' + list.length, 'online');
+        ctx.log.info('Executed on agent:', ctx.agentId, 'host:', hostname);
         return {
-          total: list.length,
-          online: online.length,
-          highCpuAgents,
+          hostname,
+          cwd,
           checkedAt: new Date().toISOString(),
         };
       },
-      { retry: { times: 2, delayMs: 300, backoff: 'exponential' }, timeoutMs: 5000 },
+      { retry: { times: 2, delayMs: 300, backoff: 'exponential' }, timeoutMs: 10000 },
     ),
-    step('record-state', (_ctx, prev: AgentCheckResult) => {
-      const runCount = kv.increment('check_count', 1);
-      kv.set('last_checked_at', prev.checkedAt);
+    step('summarize', (ctx, prev: HostProbeResult) => {
+      const echoRes = shell.exec('echo "Flowloom agent ready on ' + prev.hostname + '"', {
+        timeoutMs: 5000,
+      });
+      ctx.log.info('Shell output:', echoRes.stdout.trim());
       return {
         ...prev,
-        runCount,
+        message: echoRes.stdout.trim(),
+        exitCode: echoRes.exitCode,
       };
     }),
-    step(
-      'notify-alert',
-      (ctx, prev: AgentCheckResult) => {
-        const webhook = secrets.get('ALERT_WEBHOOK');
-        if (!webhook) {
-          ctx.log.warn('ALERT_WEBHOOK secret not configured, skipping webhook');
-          return { notified: false, reason: 'missing_secret' };
-        }
-        const res = notify.send({
-          url: webhook,
-          level: 'warn',
-          title: 'High CPU Alert',
-          text: 'High CPU detected on: ' + prev.highCpuAgents.join(', '),
-        });
-        return { notified: res.ok, status: res.status };
-      },
-      {
-        when: (_ctx, prev: AgentCheckResult) => prev.highCpuAgents.length > 0,
-        continueOnError: true,
-      },
-    ),
   ],
 });
 `;
 
-export const POLLING_TEMPLATE = `// 高频轮询 DSL 示例：使用 run(ctx) 单函数模式，Core 自动比对 outputChanged 与 lastChangedAt
+export const POLLING_TEMPLATE = `// 定时轮询 DSL 示例：在目标 Agent 上周期执行 Shell 探测，Core 自动比对 outputChanged
 defineWorkflow({
-  id: 'health-poll',
-  name: 'Health Poll',
-  trigger: trigger.interval(2000),
+  id: 'shell-poll',
+  name: 'Shell Health Poll',
+  trigger: trigger.interval(10000),
   overlap: 'SKIP',
   enabled: true,
   run(ctx) {
-    const secBucket = Math.floor(Date.now() / 5000);
-    const status = secBucket % 2 === 0 ? 'STEADY' : 'ACTIVE';
-
-    ctx.log.info('Poll tick', ctx.taskId, status);
+    const res = shell.exec('echo ok', { timeoutMs: 5000, throwOnError: false });
+    ctx.log.info('Poll tick on agent', ctx.agentId, 'exit=' + res.exitCode);
     return {
-      bucket: secBucket,
-      status,
+      ok: res.ok,
+      exitCode: res.exitCode,
+      stdout: res.stdout.trim(),
     };
   },
 });
 `;
 
-export const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过事件总线或脚本 emitEvent(...) 发送 device.alert 事件触发本流水线
+export const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过事件总线或脚本 emitEvent(...) 发送 device.alert 事件触发并在 Agent 执行诊断命令
 interface AlertInspection {
   triggered: boolean;
   severity: string;
@@ -164,11 +134,13 @@ defineWorkflow({
       };
     }),
     step(
-      'notify',
+      'diagnose',
       (ctx, prev: AlertInspection) => {
-        ctx.log.warn('Escalating warning alert at chainDepth:', ctx.chainDepth);
+        const res = shell.run('hostname', [], { timeoutMs: 5000, throwOnError: false });
+        ctx.log.warn('Diagnostic collected on agent:', ctx.agentId, res.stdout.trim());
         return {
-          escalated: true,
+          diagnosed: res.ok,
+          host: res.stdout.trim(),
           eventType: prev.eventType,
           severity: prev.severity,
         };
@@ -186,19 +158,19 @@ export const WORKFLOW_TEMPLATES: Record<
   basic: {
     key: 'basic',
     id: '',
-    name: 'Agent Health Watch',
+    name: 'Agent Shell Inspect',
     triggerType: 'MANUAL',
     overlapPolicy: 'SKIP',
     enabled: true,
-    steps: ['inspect-agents', 'record-state', 'notify-alert'],
+    steps: ['probe-host', 'summarize'],
     code: BASIC_TEMPLATE,
   },
   polling: {
     key: 'polling',
-    id: 'health-poll',
-    name: 'Health Poll',
+    id: 'shell-poll',
+    name: 'Shell Health Poll',
     triggerType: 'INTERVAL',
-    everyMs: '2000',
+    everyMs: '10000',
     overlapPolicy: 'SKIP',
     enabled: true,
     steps: [],
@@ -212,7 +184,7 @@ export const WORKFLOW_TEMPLATES: Record<
     eventType: 'device.alert',
     overlapPolicy: 'ALLOW_PARALLEL',
     enabled: true,
-    steps: ['inspect', 'notify'],
+    steps: ['inspect', 'diagnose'],
     code: EVENT_TEMPLATE,
   },
 };

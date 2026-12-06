@@ -21,10 +21,10 @@ import {
   Copy,
   GitBranch,
   History,
-  KeyRound,
   Play,
   RefreshCw,
   Save,
+  Server,
   ShieldAlert,
   SlidersHorizontal,
   Square,
@@ -35,9 +35,11 @@ import {
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
+import {listAgents} from '@/api/agent/agentApi';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
+import {WORKFLOW_ERROR_CODE} from '@/api/workflow/errorCodes';
 import type {
   ExecutionRun,
   OverlapPolicy,
@@ -68,8 +70,8 @@ import FlInput from '@/components/base/FlInput.vue';
 import FlSelect, {type FlSelectOption} from '@/components/base/FlSelect.vue';
 import WorkflowPipelineGraph from '@/components/workflow/WorkflowPipelineGraph.vue';
 import WorkflowScriptEditor from '@/components/workflow/WorkflowScriptEditor.vue';
-import WorkflowSecretsPanel from '@/components/workflow/WorkflowSecretsPanel.vue';
 import WorkflowStepTimeline from '@/components/workflow/WorkflowStepTimeline.vue';
+import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
@@ -97,6 +99,7 @@ const templateOrder: readonly WorkflowTemplateKey[] = [
 const {t} = useI18n();
 const route = useRoute();
 const router = useRouter();
+const {cachedAgents, cacheAgentList} = useAgentsCache();
 const {refreshStatus, clearLocalSession} = useAuthSession();
 const {topbarActionsTarget, loggingOut, setPageTitle} = useConsoleShell();
 
@@ -118,6 +121,7 @@ const activeMainTab = ref<DetailTabKey>('overview');
 
 const formId = ref<string>('');
 const formName = ref<string>('');
+const formAgentId = ref<string>('');
 const formTriggerType = ref<WorkflowTriggerType>('MANUAL');
 const formEveryMs = ref<string>('2000');
 const formCronExpression = ref<string>('0 */5 * * * *');
@@ -141,7 +145,6 @@ const activeAsyncRunId = ref<string | null>(null);
 const codeDockExpanded = ref<boolean>(false);
 const copiedStepOutput = ref<boolean>(false);
 
-const showSecretsPanel = ref<boolean>(false);
 
 const errorBanner = ref<string | null>(null);
 const infoBanner = ref<string | null>(null);
@@ -160,6 +163,59 @@ const overlapOptions = computed<FlSelectOption[]>(() => [
   {value: 'SKIP', label: t('workflows.overlapPolicies.SKIP')},
   {value: 'ALLOW_PARALLEL', label: t('workflows.overlapPolicies.ALLOW_PARALLEL')},
 ]);
+
+const defaultAgent = computed(() =>
+  cachedAgents.value.find((item) => item.isDefault) ?? null,
+);
+
+const agentOptions = computed<FlSelectOption[]>(() => {
+  const defaultLabel = defaultAgent.value
+    ? t('workflows.form.agentDefaultWithTarget', {
+        target: defaultAgent.value.hostname || defaultAgent.value.id,
+      })
+    : t('workflows.form.agentDefaultUnset');
+  const options: FlSelectOption[] = [{value: '', label: defaultLabel}];
+  for (const agent of cachedAgents.value) {
+    const name = agent.hostname ? `${agent.hostname} (${agent.id})` : agent.id;
+    const tags: string[] = [
+      agent.online
+        ? t('workflows.form.agentOnlineTag')
+        : t('workflows.form.agentOfflineTag'),
+    ];
+    if (agent.isDefault) {
+      tags.push(t('workflows.form.agentDefaultTag'));
+    }
+    options.push({
+      value: agent.id,
+      label: `${name} · ${tags.join(' / ')}`,
+    });
+  }
+  const selectedId = formAgentId.value.trim();
+  if (selectedId && !cachedAgents.value.some((a) => a.id === selectedId)) {
+    options.push({value: selectedId, label: selectedId});
+  }
+  return options;
+});
+
+function formatAgentDisplay(agentId?: string | null): string {
+  const trimmed = agentId?.trim();
+  if (!trimmed) {
+    return defaultAgent.value
+      ? t('workflows.form.agentDefaultWithTarget', {
+          target: defaultAgent.value.hostname || defaultAgent.value.id,
+        })
+      : t('workflows.form.agentDefaultUnset');
+  }
+  const matched = cachedAgents.value.find((item) => item.id === trimmed);
+  if (matched) {
+    return matched.hostname ? `${matched.hostname} (${matched.id})` : matched.id;
+  }
+  return trimmed;
+}
+
+const resolvedAgentLabel = computed<string>(() =>
+  formatAgentDisplay(formAgentId.value),
+);
 
 const tsErrors = computed(() =>
   tsDiagnostics.value.filter((item) => item.severity === 'error'),
@@ -300,8 +356,19 @@ async function handleApiAuthError(error: unknown): Promise<boolean> {
   return false;
 }
 
+const AGENT_ERROR_KEYS = new Set<string>([
+  WORKFLOW_ERROR_CODE.DEFAULT_AGENT_NOT_CONFIGURED,
+  WORKFLOW_ERROR_CODE.AGENT_NOT_FOUND,
+  WORKFLOW_ERROR_CODE.AGENT_OFFLINE,
+  WORKFLOW_ERROR_CODE.AGENT_EXECUTION_DISPATCH_FAILED,
+  WORKFLOW_ERROR_CODE.AGENT_DISCONNECTED,
+]);
+
 function resolveErrorText(error: unknown, fallback: string): string {
   if (error instanceof ApiRequestError) {
+    if (error.code && AGENT_ERROR_KEYS.has(error.code)) {
+      return t(`workflows.errors.${error.code}`);
+    }
     return error.message || fallback;
   }
   if (error instanceof Error && error.message) {
@@ -350,6 +417,9 @@ function applyDslToForm(dsl: WorkflowDslMetadataDto): void {
   if (dsl.name) {
     formName.value = dsl.name;
   }
+  if (dsl.agentId !== undefined && dsl.agentId !== null) {
+    formAgentId.value = dsl.agentId;
+  }
   if (dsl.trigger) {
     applyTriggerToForm(dsl.trigger);
   }
@@ -376,6 +446,7 @@ function applySummaryToForm(
 
   formId.value = def.id;
   formName.value = def.name;
+  formAgentId.value = def.agentId ?? '';
   applyTriggerToForm(def.trigger);
   formOverlapPolicy.value = def.overlapPolicy;
   formTimeoutMs.value = def.timeoutMs ? String(def.timeoutMs) : '';
@@ -410,6 +481,7 @@ function initNewDraft(presetKey: WorkflowTemplateKey): void {
 
   formId.value = preset.id;
   formName.value = preset.name;
+  formAgentId.value = '';
   formTriggerType.value = preset.triggerType;
   formEveryMs.value = preset.everyMs ?? '2000';
   formCronExpression.value = preset.cronExpression ?? '0 */5 * * * *';
@@ -429,6 +501,15 @@ function initNewDraft(presetKey: WorkflowTemplateKey): void {
 function handleCodeUpdate(nextValue: string): void {
   formCode.value = nextValue;
   codeDirty.value = true;
+}
+
+async function loadAgentsList(): Promise<void> {
+  try {
+    const res = await listAgents();
+    cacheAgentList(res.agents);
+  } catch {
+    // 设备列表加载失败时不阻塞工作流详情展示
+  }
 }
 
 async function loadRuntimeDts(): Promise<void> {
@@ -615,6 +696,7 @@ async function persistWorkflow(
     name: formName.value.trim() || 'Untitled Workflow',
     script: compiledJs,
     sourceCode: formCode.value,
+    agentId: formAgentId.value.trim() || null,
     trigger: buildTriggerDto(),
     overlapPolicy: formOverlapPolicy.value,
     enabled: formEnabled.value,
@@ -851,6 +933,7 @@ watch(
 
 onMounted(() => {
   void loadRuntimeDts();
+  void loadAgentsList();
   syncFromRoute();
 });
 
@@ -871,16 +954,6 @@ onUnmounted(() => {
       >
         <ArrowLeft :size="13" aria-hidden="true" />
         <span>{{ t('workflows.detail.backToList') }}</span>
-      </FlButton>
-
-      <FlButton
-        variant="secondary"
-        size="sm"
-        :disabled="loggingOut"
-        @click="showSecretsPanel = true"
-      >
-        <KeyRound :size="13" aria-hidden="true" />
-        <span>{{ t('workflows.secrets.openAction') }}</span>
       </FlButton>
 
       <FlButton
@@ -961,6 +1034,11 @@ onUnmounted(() => {
 
             <span class="wf-header__meta-chip">
               <code>{{ formOverlapPolicy }}</code>
+            </span>
+
+            <span class="wf-header__meta-chip">
+              <Server :size="12" aria-hidden="true" />
+              <span>{{ resolvedAgentLabel }}</span>
             </span>
 
             <span
@@ -1641,6 +1719,10 @@ onUnmounted(() => {
 
           <div class="wf-panel__body">
             <div class="wf-meta-strip">
+              <div v-if="inspectedRun.agentId" class="wf-meta-kv">
+                <span>{{ t('workflows.runMeta.agent') }}</span>
+                <strong>{{ formatAgentDisplay(inspectedRun.agentId) }}</strong>
+              </div>
               <div class="wf-meta-kv">
                 <span>{{ t('workflows.runMeta.source') }}</span>
                 <strong>
@@ -1980,6 +2062,14 @@ onUnmounted(() => {
             />
 
             <div class="wf-form-span">
+              <FlSelect
+                v-model="formAgentId"
+                :label="t('workflows.form.agentLabel')"
+                :options="agentOptions"
+              />
+            </div>
+
+            <div class="wf-form-span">
               <FlCheckbox
                 :model-value="formEnabled"
                 :label="t('workflows.form.enabledLabel')"
@@ -2108,12 +2198,6 @@ onUnmounted(() => {
         </section>
       </div>
     </main>
-
-    <WorkflowSecretsPanel
-      :open="showSecretsPanel"
-      @close="showSecretsPanel = false"
-      @auth-error="handleApiAuthError"
-    />
   </div>
 </template>
 
