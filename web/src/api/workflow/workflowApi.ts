@@ -7,7 +7,6 @@ import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
 import type {
   CancelWorkflowRunResponse,
   ExecutionRun,
-  PublishWorkflowEventResponse,
   RunWorkflowRequest,
   SaveWorkflowRequest,
   ValidateWorkflowScriptResponse,
@@ -187,20 +186,6 @@ export async function validateWorkflowScript(
     },
   );
   return requireData(response.data, 'script validation');
-}
-
-export async function publishWorkflowEvent(
-  eventType: string,
-  payload: Record<string, unknown> = {},
-): Promise<PublishWorkflowEventResponse> {
-  const response = await apiRequest<PublishWorkflowEventResponse>(
-    '/api/v1/workflows/events',
-    {
-      method: 'POST',
-      body: {eventType, payload},
-    },
-  );
-  return requireData(response.data, 'published event');
 }
 
 /**

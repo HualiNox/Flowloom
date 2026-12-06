@@ -23,7 +23,6 @@ import {
   History,
   KeyRound,
   Play,
-  Radio,
   RefreshCw,
   Save,
   ShieldAlert,
@@ -57,7 +56,6 @@ import {
   getWorkflowRun,
   getWorkflowRuns,
   getWorkflowRuntimeDts,
-  publishWorkflowEvent,
   runWorkflow,
   saveWorkflow,
   setWorkflowEnabled,
@@ -112,7 +110,6 @@ const cancellingRun = ref<boolean>(false);
 const deleting = ref<boolean>(false);
 const confirmDelete = ref<boolean>(false);
 const togglingEnabled = ref<boolean>(false);
-const emittingEvent = ref<boolean>(false);
 
 const summary = ref<WorkflowSummary | null>(null);
 const loadedWorkflowId = ref<string | null>(null);
@@ -144,12 +141,7 @@ const activeAsyncRunId = ref<string | null>(null);
 const codeDockExpanded = ref<boolean>(false);
 const copiedStepOutput = ref<boolean>(false);
 
-const showEventPanel = ref<boolean>(false);
 const showSecretsPanel = ref<boolean>(false);
-const eventInputType = ref<string>('device.alert');
-const eventInputPayload = ref<string>(
-  '{\n  "level": "warn",\n  "message": "check required"\n}',
-);
 
 const errorBanner = ref<string | null>(null);
 const infoBanner = ref<string | null>(null);
@@ -778,53 +770,6 @@ async function handleDelete(): Promise<void> {
   }
 }
 
-async function handlePublishEvent(): Promise<void> {
-  if (emittingEvent.value) {
-    return;
-  }
-  errorBanner.value = null;
-  infoBanner.value = null;
-
-  let parsedPayload: Record<string, unknown> = {};
-  const rawJson = eventInputPayload.value.trim();
-  if (rawJson) {
-    try {
-      const parsed = JSON.parse(rawJson) as unknown;
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
-        errorBanner.value = t('workflows.eventPanel.invalidJson');
-        return;
-      }
-      parsedPayload = parsed as Record<string, unknown>;
-    } catch {
-      errorBanner.value = t('workflows.eventPanel.invalidJson');
-      return;
-    }
-  }
-
-  emittingEvent.value = true;
-  try {
-    const res = await publishWorkflowEvent(
-      eventInputType.value.trim(),
-      parsedPayload,
-    );
-    infoBanner.value = t('workflows.eventPanel.emittedSummary', {
-      count: res.launches.length,
-    });
-    await pollCurrentWorkflow();
-  } catch (error) {
-    if (await handleApiAuthError(error)) {
-      return;
-    }
-    errorBanner.value = resolveErrorText(error, 'Failed to emit event');
-  } finally {
-    emittingEvent.value = false;
-  }
-}
-
 function selectRun(run: ExecutionRun): void {
   inspectedRun.value = run;
   selectedStepKey.value = null;
@@ -936,16 +881,6 @@ onUnmounted(() => {
       >
         <KeyRound :size="13" aria-hidden="true" />
         <span>{{ t('workflows.secrets.openAction') }}</span>
-      </FlButton>
-
-      <FlButton
-        variant="secondary"
-        size="sm"
-        :disabled="loggingOut"
-        @click="showEventPanel = !showEventPanel"
-      >
-        <Radio :size="13" aria-hidden="true" />
-        <span>{{ t('workflows.emitEventToggle') }}</span>
       </FlButton>
 
       <FlButton
@@ -1182,60 +1117,11 @@ onUnmounted(() => {
       </nav>
     </header>
 
-    <!-- 折叠事件总线发布栏 & 全局提示 -->
+    <!-- 全局提示 -->
     <div
-      v-if="showEventPanel || errorBanner || infoBanner || dtsWarning"
+      v-if="errorBanner || infoBanner || dtsWarning"
       class="wf-notices"
     >
-      <section v-if="showEventPanel" class="wf-event-panel">
-        <div class="wf-event-panel__head">
-          <div class="wf-event-panel__title">
-            <Radio :size="14" aria-hidden="true" />
-            <span>{{ t('workflows.eventPanel.title') }}</span>
-          </div>
-          <button
-            type="button"
-            class="wf-icon-btn"
-            :aria-label="t('workflows.closeAlert')"
-            @click="showEventPanel = false"
-          >
-            <X :size="14" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div class="wf-event-panel__body">
-          <FlInput
-            v-model="eventInputType"
-            :label="t('workflows.eventPanel.eventTypeLabel')"
-            :placeholder="t('workflows.eventPanel.eventTypePlaceholder')"
-          />
-          <div class="wf-field-group">
-            <label class="wf-field-label" for="detail-event-payload">
-              {{ t('workflows.eventPanel.payloadLabel') }}
-            </label>
-            <textarea
-              id="detail-event-payload"
-              v-model="eventInputPayload"
-              class="wf-textarea"
-              rows="2"
-              spellcheck="false"
-            />
-          </div>
-          <FlButton
-            variant="primary"
-            size="sm"
-            :loading="emittingEvent"
-            @click="handlePublishEvent"
-          >
-            {{
-              emittingEvent
-                ? t('workflows.eventPanel.emitting')
-                : t('workflows.eventPanel.emitAction')
-            }}
-          </FlButton>
-        </div>
-      </section>
-
       <FlAlert v-if="errorBanner" variant="error">
         <div class="wf-alert-row">
           <span>{{ errorBanner }}</span>
@@ -2525,71 +2411,6 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-.wf-event-panel {
-  border: 1px solid var(--fl-border-default);
-  border-radius: var(--fl-radius-lg);
-  background-color: var(--fl-bg-surface);
-  box-shadow: var(--fl-shadow-card);
-  overflow: hidden;
-}
-
-.wf-event-panel__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
-}
-
-.wf-event-panel__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--fl-fg-primary);
-}
-
-.wf-event-panel__body {
-  padding: 12px 14px;
-  display: grid;
-  grid-template-columns: 240px 1fr auto;
-  gap: 12px;
-  align-items: end;
-}
-
-.wf-field-group {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.wf-field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fl-fg-secondary);
-}
-
-.wf-textarea {
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-default);
-  background-color: var(--fl-bg-surface);
-  color: var(--fl-fg-primary);
-  font-family: var(--fl-font-mono);
-  font-size: 12px;
-  line-height: 1.45;
-  resize: vertical;
-}
-
-.wf-textarea:focus {
-  outline: none;
-  border-color: var(--fl-accent);
-  box-shadow: var(--fl-focus-ring);
-}
-
 .wf-alert-row {
   display: flex;
   align-items: center;
@@ -3375,8 +3196,7 @@ onUnmounted(() => {
     height: 460px;
   }
 
-  .wf-io-split,
-  .wf-event-panel__body {
+  .wf-io-split {
     grid-template-columns: 1fr;
   }
 }

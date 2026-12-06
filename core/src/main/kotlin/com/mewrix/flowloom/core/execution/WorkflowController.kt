@@ -3,16 +3,13 @@ package com.mewrix.flowloom.core.execution
 import com.mewrix.flowloom.core.common.http.ApiResponse
 import com.mewrix.flowloom.core.common.http.ApiResponseFactory
 import com.mewrix.flowloom.core.execution.dto.CancelWorkflowRunResponse
-import com.mewrix.flowloom.core.execution.dto.PublishWorkflowEventRequest
 import com.mewrix.flowloom.core.execution.dto.RunWorkflowRequest
 import com.mewrix.flowloom.core.execution.dto.SaveWorkflowRequest
 import com.mewrix.flowloom.core.execution.dto.ToggleWorkflowEnabledRequest
 import com.mewrix.flowloom.core.execution.dto.ValidateWorkflowScriptRequest
 import com.mewrix.flowloom.core.execution.dto.ValidateWorkflowScriptResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowDefinitionResponse
-import com.mewrix.flowloom.core.execution.dto.WorkflowEventPublishResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
-import com.mewrix.flowloom.core.execution.dto.WorkflowLaunchResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
 import com.mewrix.flowloom.core.execution.dto.PutWorkflowSecretRequest
 import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
@@ -210,15 +207,6 @@ class WorkflowController(
                 dsl = inspection.dsl
             )
         )
-    }
-
-    @PostMapping("/events")
-    fun publishEvent(
-        @RequestBody request: PublishWorkflowEventRequest
-    ): ResponseEntity<ApiResponse<WorkflowEventPublishResponse>> {
-        val launches = executionEngine.publishEvent(request.eventType, request.payload)
-            .map { WorkflowLaunchResponse(runId = it.runId, taskId = it.taskId) }
-        return okNoStore(WorkflowEventPublishResponse(launches))
     }
 
     @ExceptionHandler(ExecutionException::class)

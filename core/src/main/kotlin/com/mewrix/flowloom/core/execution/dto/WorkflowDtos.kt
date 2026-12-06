@@ -133,14 +133,6 @@ data class ValidateWorkflowScriptResponse(
 )
 
 /**
- * 发布工作流事件请求体。
- */
-data class PublishWorkflowEventRequest(
-    val eventType: String,
-    val payload: Map<String, Any?> = emptyMap()
-)
-
-/**
  * 工作流定义响应 DTO。
  */
 data class WorkflowDefinitionResponse(
@@ -180,21 +172,6 @@ data class WorkflowListResponse(
  */
 data class WorkflowHistoryResponse(
     val items: List<ExecutionRun>
-)
-
-/**
- * 异步派发句柄响应体。
- */
-data class WorkflowLaunchResponse(
-    val runId: String,
-    val taskId: String
-)
-
-/**
- * 事件发布响应体。
- */
-data class WorkflowEventPublishResponse(
-    val launches: List<WorkflowLaunchResponse>
 )
 
 /**

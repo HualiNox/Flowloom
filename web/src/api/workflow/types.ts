@@ -188,10 +188,6 @@ export interface ValidateWorkflowScriptResponse {
   dsl?: WorkflowDslMetadataDto | null;
 }
 
-export interface PublishWorkflowEventResponse {
-  launches: Array<{runId: string; taskId: string}>;
-}
-
 export interface CancelWorkflowRunResponse {
   runId: string;
   cancelled: boolean;

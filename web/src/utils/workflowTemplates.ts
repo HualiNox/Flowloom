@@ -135,7 +135,7 @@ defineWorkflow({
 });
 `;
 
-export const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过顶部“发布事件”发送 device.alert 事件触发本流水线
+export const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过事件总线或脚本 emitEvent(...) 发送 device.alert 事件触发本流水线
 interface AlertInspection {
   triggered: boolean;
   severity: string;
