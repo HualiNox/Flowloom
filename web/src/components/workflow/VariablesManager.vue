@@ -53,6 +53,10 @@ const props = withDefaults(defineProps<Props>(), {
   variant: 'page',
 });
 
+const emit = defineEmits<{
+  changed: [];
+}>();
+
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const RESERVED_NAMES = new Set(['get', 'has', 'all']);
 
@@ -273,6 +277,7 @@ async function handleModalSubmit(): Promise<void> {
     modalOpen.value = false;
     editingTarget.value = null;
     await loadVariables();
+    emit('changed');
   } catch (error) {
     if (await handleApiAuthError(error)) {
       return;
@@ -296,6 +301,7 @@ async function handleDelete(item: WorkflowVariableDto): Promise<void> {
     await deleteWorkflowVariable(item.id);
     confirmDeleteId.value = null;
     await loadVariables();
+    emit('changed');
   } catch (error) {
     if (await handleApiAuthError(error)) {
       return;

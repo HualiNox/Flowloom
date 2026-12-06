@@ -5,6 +5,15 @@
 import * as monaco from 'monaco-editor';
 import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import TsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker';
+import {
+  BUILTIN_RUNTIME_ENV_VARS,
+  buildWorkflowContextDts,
+  formatEnvValuePreview,
+  type WorkflowBuiltinEnvDescriptor,
+  type WorkflowEditorTaskEntry,
+  type WorkflowEditorVariableEntry,
+} from '@/utils/workflowContextDts';
+import {parseWorkflowOutlineFromSource} from '@/utils/workflowTemplates';
 
 export interface ScriptDiagnosticItem {
   severity: 'error' | 'warning';
@@ -18,7 +27,34 @@ export interface RuntimeDtsLib {
   content: string;
 }
 
+export interface WorkflowEditorContextPayload {
+  variables?: WorkflowEditorVariableEntry[];
+  workflows?: WorkflowEditorTaskEntry[];
+}
+
+const CONTEXT_ENV_LIB_PATH = 'file:///flowloom-context-env.d.ts';
+
 let appliedDtsVersion: string | null = null;
+let baseRuntimeLibs: RuntimeDtsLib[] = [];
+let contextExtraLib: RuntimeDtsLib | null = null;
+
+const editorContext: {
+  variables: WorkflowEditorVariableEntry[];
+  workflows: WorkflowEditorTaskEntry[];
+} = {
+  variables: [],
+  workflows: [],
+};
+
+function syncExtraLibs(): void {
+  const libs: RuntimeDtsLib[] = [...baseRuntimeLibs];
+  if (contextExtraLib) {
+    libs.push(contextExtraLib);
+  }
+  monaco.typescript.typescriptDefaults.setExtraLibs(
+    libs.map((lib) => ({content: lib.content, filePath: lib.filePath})),
+  );
+}
 
 /**
  * 应用 Core 服务端下发的运行时 .d.ts 声明；相同 version 重复调用将被忽略。
@@ -29,9 +65,322 @@ export function applyRuntimeDts(version: string, libs: RuntimeDtsLib[]): void {
     return;
   }
   appliedDtsVersion = version;
-  monaco.typescript.typescriptDefaults.setExtraLibs(
-    libs.map((lib) => ({content: lib.content, filePath: lib.filePath})),
-  );
+  baseRuntimeLibs = [...libs];
+  syncExtraLibs();
+}
+
+/**
+ * 动态刷新当前工作流编辑器的上下文声明与补全/悬停元数据（环境变量列表、可触发工作流列表）。
+ */
+export function updateWorkflowEditorContext(
+  payload: WorkflowEditorContextPayload,
+): void {
+  ensureMonacoSetup();
+
+  if (payload.variables !== undefined) {
+    editorContext.variables = [...payload.variables];
+    const nextContent = buildWorkflowContextDts(editorContext.variables);
+    if (contextExtraLib?.content !== nextContent) {
+      contextExtraLib = {
+        filePath: CONTEXT_ENV_LIB_PATH,
+        content: nextContent,
+      };
+      syncExtraLibs();
+    }
+  }
+
+  if (payload.workflows !== undefined) {
+    editorContext.workflows = [...payload.workflows];
+  }
+}
+
+function isWorkflowEditorModel(model: monaco.editor.ITextModel): boolean {
+  return model.uri.path.startsWith('/workflows/');
+}
+
+function formatVariableDocs(item: WorkflowEditorVariableEntry): string {
+  const scopeLabel = item.scope === 'WORKFLOW' ? '工作流变量' : '全局环境变量';
+  const overrideNote = item.overridden ? '（覆盖全局变量）' : '';
+  const parts: string[] = [`**[${scopeLabel}]**${overrideNote}`];
+  if (item.description?.trim()) {
+    parts.push(item.description.trim());
+  }
+  parts.push(`当前值: \`${formatEnvValuePreview(item.value)}\``);
+  return parts.join('\n\n');
+}
+
+function formatBuiltinEnvDocs(item: WorkflowBuiltinEnvDescriptor): string {
+  const tag = item.optional ? '**[runtimeEnv · 可选]**' : '**[runtimeEnv · 内置]**';
+  return `${tag}\n\n${item.description}`;
+}
+
+function extractQuotedItems(slice: string): Set<string> {
+  const seen = new Set<string>();
+  const regex = /(['"])([^'"]+)\1/g;
+  let match: RegExpExecArray | null = regex.exec(slice);
+  while (match !== null) {
+    const val = match[2]?.trim();
+    if (val) {
+      seen.add(val);
+    }
+    match = regex.exec(slice);
+  }
+  return seen;
+}
+
+function findMatchedStringArgAtColumn(
+  lineText: string,
+  colIndex: number,
+  pattern: RegExp,
+): {key: string; startCol: number; endCol: number} | null {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const globalRegex = new RegExp(pattern.source, flags);
+  let match: RegExpExecArray | null = globalRegex.exec(lineText);
+  while (match !== null) {
+    const key = match[2];
+    if (key) {
+      const fullStart = match.index;
+      const fullEnd = fullStart + match[0].length;
+      if (colIndex >= fullStart && colIndex <= fullEnd) {
+        const keyOffsetInMatch = match[0].lastIndexOf(key);
+        const startCol = fullStart + keyOffsetInMatch + 1;
+        const endCol = startCol + key.length;
+        return {key, startCol, endCol};
+      }
+    }
+    match = globalRegex.exec(lineText);
+  }
+  return null;
+}
+
+function registerWorkflowLanguageProviders(): void {
+  monaco.languages.registerCompletionItemProvider('typescript', {
+    triggerCharacters: ["'", '"'],
+    provideCompletionItems(model, position) {
+      if (!isWorkflowEditorModel(model)) {
+        return undefined;
+      }
+
+      const linePrefix = model
+        .getLineContent(position.lineNumber)
+        .slice(0, position.column - 1);
+
+      // 1. env.get('...') / env.has('...') / ctx.env.get('...') / ctx.env.has('...')
+      const envMatch =
+        /(?:^|[^\w$])(?:ctx\.)?env\.(?:get|has)\(\s*(['"])([^'"]*)$/.exec(
+          linePrefix,
+        );
+      if (envMatch) {
+        const typed = envMatch[2] ?? '';
+        const range: monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          startColumn: position.column - typed.length,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        };
+        const deduped = new Map<string, WorkflowEditorVariableEntry>();
+        for (const item of editorContext.variables) {
+          deduped.set(item.name, item);
+        }
+        return {
+          suggestions: Array.from(deduped.values()).map((item) => ({
+            label: item.name,
+            kind: monaco.languages.CompletionItemKind.Variable,
+            detail:
+              item.scope === 'WORKFLOW'
+                ? item.overridden
+                  ? 'Workflow (覆盖全局)'
+                  : 'Workflow'
+                : 'Global',
+            documentation: {
+              value: formatVariableDocs(item),
+            },
+            insertText: item.name,
+            sortText: `${item.scope === 'WORKFLOW' ? '0' : '1'}_${item.name}`,
+            range,
+          })),
+        };
+      }
+
+      // 2. runtimeEnv.get('...') / runtimeEnv.has('...') / ctx.runtimeEnv.get|has('...')
+      const runtimeEnvMatch =
+        /(?:^|[^\w$])(?:ctx\.)?runtimeEnv\.(?:get|has)\(\s*(['"])([^'"]*)$/.exec(
+          linePrefix,
+        );
+      if (runtimeEnvMatch) {
+        const typed = runtimeEnvMatch[2] ?? '';
+        const range: monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          startColumn: position.column - typed.length,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        };
+        return {
+          suggestions: BUILTIN_RUNTIME_ENV_VARS.map((item) => ({
+            label: item.name,
+            kind: monaco.languages.CompletionItemKind.Constant,
+            detail: item.optional ? 'runtimeEnv (可选)' : 'runtimeEnv (内置)',
+            documentation: {
+              value: formatBuiltinEnvDocs(item),
+            },
+            insertText: item.name,
+            range,
+          })),
+        };
+      }
+
+      // 3. triggerTask('...') / ctx.triggerTask('...')
+      const triggerMatch =
+        /(?:^|[^\w$])(?:ctx\.)?triggerTask\(\s*(['"])([^'"]*)$/.exec(linePrefix);
+      if (triggerMatch) {
+        const typed = triggerMatch[2] ?? '';
+        const range: monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          startColumn: position.column - typed.length,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        };
+        return {
+          suggestions: editorContext.workflows.map((wf) => ({
+            label: wf.id,
+            kind: monaco.languages.CompletionItemKind.Value,
+            detail: wf.triggerType ? `${wf.name} · ${wf.triggerType}` : wf.name,
+            documentation: {
+              value: `工作流名称: **${wf.name}** (\`${wf.id}\`)`,
+            },
+            insertText: wf.id,
+            range,
+          })),
+        };
+      }
+
+      // 4. dependsOn: ['...']（支持多行数组依赖）
+      const startLine = Math.max(1, position.lineNumber - 25);
+      const multiLinePrefix = model.getValueInRange({
+        startLineNumber: startLine,
+        startColumn: 1,
+        endLineNumber: position.lineNumber,
+        endColumn: position.column,
+      });
+      const dependsOnMatch =
+        /\bdependsOn\s*:\s*\[((?:[^[\]]*?,\s*)?)(['"])([^'"]*)$/.exec(
+          multiLinePrefix,
+        );
+      if (dependsOnMatch) {
+        const beforeItems = dependsOnMatch[1] ?? '';
+        const typed = dependsOnMatch[3] ?? '';
+        const alreadySelected = extractQuotedItems(beforeItems);
+        const outline = parseWorkflowOutlineFromSource(model.getValue());
+        const range: monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          startColumn: position.column - typed.length,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        };
+        const candidateSteps = outline.steps.filter(
+          (s) => !alreadySelected.has(s.name),
+        );
+        return {
+          suggestions: candidateSteps.map((stepItem, idx) => ({
+            label: stepItem.name,
+            kind: monaco.languages.CompletionItemKind.EnumMember,
+            detail:
+              stepItem.dependsOn.length > 0
+                ? `step · 依赖 ${stepItem.dependsOn.join(', ')}`
+                : 'step',
+            insertText: stepItem.name,
+            sortText: String(idx).padStart(4, '0'),
+            range,
+          })),
+        };
+      }
+
+      return undefined;
+    },
+  });
+
+  monaco.languages.registerHoverProvider('typescript', {
+    provideHover(model, position) {
+      if (!isWorkflowEditorModel(model)) {
+        return null;
+      }
+
+      const lineText = model.getLineContent(position.lineNumber);
+      const colIndex = position.column - 1;
+
+      const envArg = findMatchedStringArgAtColumn(
+        lineText,
+        colIndex,
+        /(?:ctx\.)?env\.(?:get|has)\(\s*(['"])([^'"]+)\1/g,
+      );
+      if (envArg) {
+        const found = editorContext.variables.find(
+          (item) => item.name === envArg.key,
+        );
+        if (found) {
+          return {
+            range: new monaco.Range(
+              position.lineNumber,
+              envArg.startCol,
+              position.lineNumber,
+              envArg.endCol,
+            ),
+            contents: [{value: formatVariableDocs(found)}],
+          };
+        }
+      }
+
+      const runtimeArg = findMatchedStringArgAtColumn(
+        lineText,
+        colIndex,
+        /(?:ctx\.)?runtimeEnv\.(?:get|has)\(\s*(['"])([^'"]+)\1/g,
+      );
+      if (runtimeArg) {
+        const found = BUILTIN_RUNTIME_ENV_VARS.find(
+          (item) => item.name === runtimeArg.key,
+        );
+        if (found) {
+          return {
+            range: new monaco.Range(
+              position.lineNumber,
+              runtimeArg.startCol,
+              position.lineNumber,
+              runtimeArg.endCol,
+            ),
+            contents: [{value: formatBuiltinEnvDocs(found)}],
+          };
+        }
+      }
+
+      const triggerArg = findMatchedStringArgAtColumn(
+        lineText,
+        colIndex,
+        /(?:ctx\.)?triggerTask\(\s*(['"])([^'"]+)\1/g,
+      );
+      if (triggerArg) {
+        const wf = editorContext.workflows.find(
+          (item) => item.id === triggerArg.key,
+        );
+        if (wf) {
+          return {
+            range: new monaco.Range(
+              position.lineNumber,
+              triggerArg.startCol,
+              position.lineNumber,
+              triggerArg.endCol,
+            ),
+            contents: [
+              {
+                value: `**工作流: ${wf.name}** (\`${wf.id}\`)${wf.triggerType ? `\n\n触发类型: \`${wf.triggerType}\`` : ''}`,
+              },
+            ],
+          };
+        }
+      }
+
+      return null;
+    },
+  });
 }
 
 let initialized = false;
@@ -77,6 +426,8 @@ export function ensureMonacoSetup(): void {
     // 允许顶层直接出现脚本最后一个表达式作为返回值
     diagnosticCodesToIgnore: [1375, 1378],
   });
+
+  registerWorkflowLanguageProviders();
 
   // 高可读性浅色代码主题（与 GitHub Light 画布与边框精准对齐）
   monaco.editor.defineTheme('flowloom-light', {

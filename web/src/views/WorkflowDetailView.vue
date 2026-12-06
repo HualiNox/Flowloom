@@ -45,12 +45,17 @@ import type {
   WorkflowTriggerType,
 } from '@/api/workflow/types';
 import {
+  listEffectiveWorkflowVariables,
+  listWorkflowVariables,
+} from '@/api/workflow/variableApi';
+import {
   cancelWorkflowRun,
   createWorkflow,
   deleteWorkflow,
   getWorkflow,
   getWorkflowRuns,
   getWorkflowRuntimeDts,
+  listWorkflows,
   runWorkflow,
   saveWorkflow,
   setWorkflowEnabled,
@@ -73,7 +78,15 @@ import {useAgentsCache} from '@/composables/useAgentsCache';
 import {useAuthSession} from '@/composables/useAuthSession';
 import {useConsoleShell} from '@/composables/useConsoleShell';
 import {ROUTE_NAMES} from '@/router/routes';
-import {applyRuntimeDts, type ScriptDiagnosticItem} from '@/utils/monacoSetup';
+import {
+  applyRuntimeDts,
+  updateWorkflowEditorContext,
+  type ScriptDiagnosticItem,
+} from '@/utils/monacoSetup';
+import type {
+  WorkflowEditorTaskEntry,
+  WorkflowEditorVariableEntry,
+} from '@/utils/workflowContextDts';
 import {
   formatTriggerLabel,
   parseWorkflowOutlineFromSource,
@@ -484,6 +497,49 @@ async function loadRuntimeDts(): Promise<void> {
   }
 }
 
+async function refreshEditorContext(): Promise<void> {
+  const workflowId = !isNewDraft.value ? loadedWorkflowId.value : null;
+
+  const [varSettled, wfSettled] = await Promise.allSettled([
+    workflowId
+      ? listEffectiveWorkflowVariables(workflowId)
+      : listWorkflowVariables('GLOBAL', null),
+    listWorkflows(),
+  ]);
+
+  let variables: WorkflowEditorVariableEntry[] | undefined;
+  if (varSettled.status === 'fulfilled') {
+    if ('workflowId' in varSettled.value) {
+      variables = varSettled.value.items.map((item) => ({
+        name: item.name,
+        value: item.value,
+        scope: item.sourceScope,
+        overridden: item.overridden,
+        description: item.description,
+      }));
+    } else {
+      variables = varSettled.value.items.map((item) => ({
+        name: item.name,
+        value: item.value,
+        scope: item.scopeType,
+        overridden: false,
+        description: item.description,
+      }));
+    }
+  }
+
+  let workflows: WorkflowEditorTaskEntry[] | undefined;
+  if (wfSettled.status === 'fulfilled') {
+    workflows = wfSettled.value.items.map((item) => ({
+      id: item.definition.id,
+      name: item.definition.name,
+      triggerType: item.definition.trigger.type,
+    }));
+  }
+
+  updateWorkflowEditorContext({variables, workflows});
+}
+
 async function fetchRuns(
   workflowId: string,
   options: {silent?: boolean} = {},
@@ -525,6 +581,7 @@ async function loadFromRoute(): Promise<void> {
     initialStepFocus.value = null;
     activeTab.value = 'code';
     applyTemplate(parseTemplateQuery(route.query.template));
+    void refreshEditorContext();
     return;
   }
 
@@ -563,6 +620,7 @@ async function loadFromRoute(): Promise<void> {
     ]);
     applySummaryToForm(wfRes);
     historyRuns.value = runsRes.items;
+    void refreshEditorContext();
   } catch (error) {
     if (await handleApiAuthError(error)) {
       return;
@@ -575,6 +633,9 @@ async function loadFromRoute(): Promise<void> {
 
 function switchTab(tab: WorkspaceTabKey): void {
   activeTab.value = tab;
+  if (tab === 'code') {
+    void refreshEditorContext();
+  }
   if (isNewDraft.value || !loadedWorkflowId.value) {
     return;
   }
@@ -721,6 +782,7 @@ async function handleSave(): Promise<void> {
 
     applySummaryToForm(saved);
     infoBanner.value = t('workflows.saveSuccess');
+    void refreshEditorContext();
 
     if (wasNew) {
       await router.replace({
@@ -898,6 +960,7 @@ onUnmounted(() => {
     clearInterval(listPollTimer);
     listPollTimer = null;
   }
+  updateWorkflowEditorContext({variables: [], workflows: []});
 });
 </script>
 
@@ -1129,9 +1192,10 @@ onUnmounted(() => {
       <!-- Tab 2: 工作流环境变量（支持全局继承预览） -->
       <section v-if="activeTab === 'variables'" class="bk-page-pad">
         <VariablesManager
-            scope-type="WORKFLOW"
-            :scope-id="isNewDraft ? null : loadedWorkflowId"
-          />
+          scope-type="WORKFLOW"
+          :scope-id="isNewDraft ? null : loadedWorkflowId"
+          @changed="refreshEditorContext"
+        />
       </section>
 
       <!-- Tab 3: 流水线脚本编辑器（使用 v-show 保持 Monaco 实例存活） -->
