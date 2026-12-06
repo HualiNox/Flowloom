@@ -1,0 +1,31 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Flowloom Agent"
+           Manufacturer="HualiNox"
+           Version="$(var.Version)"
+           UpgradeCode="8b5c9f1a-4f3c-4e8a-9c71-6e2b7a9d4105"
+           Scope="perMachine">
+    <SummaryInformation Description="Flowloom Agent CLI and daemon" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Flowloom">
+        <Component Id="AgentBinaries" Guid="5f9d3a1c-7e2b-4a61-b8c4-9d0e1f2a3b4c">
+          <File Id="FlowloomCliExe" Source="$(var.BinDir)\flowloom.exe" KeyPath="yes" />
+          <File Id="FlowloomDaemonExe" Source="$(var.BinDir)\flowloomd.exe" />
+          <Environment Id="PathEntry"
+                       Name="PATH"
+                       Value="[INSTALLFOLDER]"
+                       Permanent="no"
+                       Part="last"
+                       Action="set"
+                       System="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Flowloom Agent" Level="1">
+      <ComponentRef Id="AgentBinaries" />
+    </Feature>
+  </Package>
+</Wix>

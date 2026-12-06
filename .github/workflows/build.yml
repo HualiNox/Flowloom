@@ -193,39 +193,78 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
             archive: tar.gz
+            nfpm_arch: amd64
+            cross: false
+          - os: ubuntu-latest
+            target: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            nfpm_arch: arm64
+            cross: true
           - os: windows-latest
             target: windows-x86_64
+            rust_target: x86_64-pc-windows-msvc
             archive: zip
+            nfpm_arch: ""
+            cross: false
           - os: macos-latest
             target: macos-arm64
+            rust_target: aarch64-apple-darwin
             archive: tar.gz
+            nfpm_arch: ""
+            cross: false
+          - os: macos-latest
+            target: macos-x86_64
+            rust_target: x86_64-apple-darwin
+            archive: tar.gz
+            nfpm_arch: ""
+            cross: true
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Linux ARM64 cross-compile toolchain
+        if: matrix.target == 'linux-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu cmake
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
+          key: ${{ matrix.rust_target }}
 
       - name: Run Agent tests
+        if: matrix.cross != true
         working-directory: agent
         run: cargo test --workspace
 
       - name: Build Agent binaries (debug)
         if: needs.prepare.outputs.is_release != 'true'
         working-directory: agent
-        run: cargo build --workspace --bins
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --workspace --bins --target ${{ matrix.rust_target }}
 
       - name: Build Agent binaries (release)
         if: needs.prepare.outputs.is_release == 'true'
         working-directory: agent
-        run: cargo build --release --workspace --bins
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --workspace --bins --target ${{ matrix.rust_target }}
 
       - name: Package Agent binaries (Unix)
         if: needs.prepare.outputs.is_release == 'true' && matrix.archive == 'tar.gz'
@@ -233,19 +272,41 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TARGET: ${{ matrix.target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           mkdir -p dist
-          tar -czf "dist/flowloom-agent-${VERSION}-${TARGET}.tar.gz" -C agent/target/release flowloom flowloomd
+          tar -czf "dist/flowloom-agent-${VERSION}-${TARGET}.tar.gz" -C "agent/target/${RUST_TARGET}/release" flowloom flowloomd
 
-      - name: Package Agent binaries (Windows)
+      - name: Package Linux distro packages (.deb / .rpm / .pkg.tar.zst)
+        if: needs.prepare.outputs.is_release == 'true' && matrix.nfpm_arch != ''
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+          AGENT_BIN_DIR: agent/target/${{ matrix.rust_target }}/release
+          NFPM_VERSION: 2.41.2
+        run: |
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          chmod +x agent/packaging/linux/scripts/*.sh
+          mkdir -p dist
+          nfpm package -f agent/packaging/linux/nfpm.yaml -p deb -t dist/
+          nfpm package -f agent/packaging/linux/nfpm.yaml -p rpm -t dist/
+          nfpm package -f agent/packaging/linux/nfpm.yaml -p archlinux -t dist/
+
+      - name: Package Agent binaries & MSI installer (Windows)
         if: needs.prepare.outputs.is_release == 'true' && matrix.archive == 'zip'
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           TARGET: ${{ matrix.target }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "agent/target/release/flowloom.exe", "agent/target/release/flowloomd.exe" -DestinationPath "dist/flowloom-agent-$env:VERSION-$env:TARGET.zip" -Force
+          $binDir = "agent/target/$env:RUST_TARGET/release"
+          Compress-Archive -Path "$binDir/flowloom.exe", "$binDir/flowloomd.exe" -DestinationPath "dist/flowloom-agent-$env:VERSION-$env:TARGET.zip" -Force
+          dotnet tool install --global wix --version 4.0.6
+          wix build agent/packaging/windows/flowloom-agent.wxs -arch x64 -d Version="$env:VERSION" -d BinDir="$binDir" -o "dist/flowloom-agent-$env:VERSION-$env:TARGET.msi"
 
       - name: Upload Agent artifact
         if: needs.prepare.outputs.is_release == 'true'
@@ -345,6 +406,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Render package manager manifests
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 agent/packaging/render_manifests.py \
+            --version "${VERSION}" \
+            --assets-dir release-assets \
+            --out-dir release-assets
+
       - name: Generate SHA256SUMS
         working-directory: release-assets
         run: |
@@ -391,6 +462,25 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           files: release-assets/*
           fail_on_unmatched_files: true
+
+      - name: Publish Homebrew Tap formula
+        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' && !inputs.draft && !inputs.prerelease }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" homebrew-tap
+          mkdir -p homebrew-tap/Formula
+          cp release-assets/flowloom-agent.rb homebrew-tap/Formula/flowloom-agent.rb
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/flowloom-agent.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(homebrew): update flowloom-agent to v${VERSION}"
+            git push origin HEAD
+          fi
 
   pages:
     name: Deploy GitHub Pages

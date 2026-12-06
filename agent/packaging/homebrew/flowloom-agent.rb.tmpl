@@ -1,0 +1,49 @@
+class FlowloomAgent < Formula
+  desc "Flowloom Agent CLI and daemon for cross-platform orchestration"
+  homepage "https://github.com/HualiNox/Flowloom"
+  version "__VERSION__"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/HualiNox/Flowloom/releases/download/v__VERSION__/flowloom-agent-__VERSION__-macos-arm64.tar.gz"
+      sha256 "__SHA256_MACOS_ARM64__"
+    end
+
+    on_intel do
+      url "https://github.com/HualiNox/Flowloom/releases/download/v__VERSION__/flowloom-agent-__VERSION__-macos-x86_64.tar.gz"
+      sha256 "__SHA256_MACOS_X86_64__"
+    end
+  end
+
+  def install
+    bin.install "flowloom"
+    bin.install "flowloomd"
+  end
+
+  def post_install
+    (var/"flowloom").mkpath
+    (var/"log").mkpath
+  end
+
+  service do
+    run [opt_bin/"flowloomd", "--home", var/"flowloom"]
+    keep_alive true
+    log_path var/"log/flowloomd.log"
+    error_log_path var/"log/flowloomd.log"
+    working_dir var/"flowloom"
+  end
+
+  def caveats
+    <<~EOS
+      Start the Flowloom Agent daemon in the background:
+        brew services start flowloom-agent
+
+      Then register this device with Flowloom Core:
+        flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/flowloom --version")
+  end
+end

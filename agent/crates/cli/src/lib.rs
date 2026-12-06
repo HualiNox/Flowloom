@@ -30,6 +30,6 @@ pub async fn run() -> ExitCode {
 
 async fn execute() -> Result<(), CliError> {
     let args = Args::parse(env::args_os())?;
-    let addr = IpcAddr::resolve_default();
+    let addr = IpcAddr::resolve_for_cli();
     commands::dispatch(args, &addr).await
 }

@@ -1,0 +1,26 @@
+post_install() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now flowloomd.service >/dev/null 2>&1 || true
+  fi
+}
+
+post_upgrade() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl try-restart flowloomd.service >/dev/null 2>&1 || true
+  fi
+}
+
+pre_remove() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl stop flowloomd.service >/dev/null 2>&1 || true
+    systemctl disable flowloomd.service >/dev/null 2>&1 || true
+  fi
+}
+
+post_remove() {
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}

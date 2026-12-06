@@ -1,0 +1,32 @@
+{
+  "version": "__VERSION__",
+  "description": "Flowloom Agent CLI and daemon for cross-platform orchestration",
+  "homepage": "https://github.com/HualiNox/Flowloom",
+  "license": "Unknown",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/HualiNox/Flowloom/releases/download/v__VERSION__/flowloom-agent-__VERSION__-windows-x86_64.zip",
+      "hash": "__SHA256_WINDOWS_X86_64_ZIP__"
+    }
+  },
+  "bin": [
+    "flowloom.exe",
+    "flowloomd.exe"
+  ],
+  "checkver": {
+    "github": "https://github.com/HualiNox/Flowloom"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/HualiNox/Flowloom/releases/download/v$version/flowloom-agent-$version-windows-x86_64.zip"
+      }
+    }
+  },
+  "notes": [
+    "Start flowloomd:",
+    "  flowloomd --home \"$env:LOCALAPPDATA\\Flowloom\"",
+    "Then register with Flowloom Core:",
+    "  flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>"
+  ]
+}

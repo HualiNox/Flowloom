@@ -1,0 +1,38 @@
+name: flowloom-agent
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: utils
+priority: optional
+maintainer: "HualiNox <hualinox@gmail.com>"
+description: "Flowloom Agent CLI and daemon for cross-platform orchestration"
+homepage: "https://github.com/HualiNox/Flowloom"
+
+contents:
+  - src: ${AGENT_BIN_DIR}/flowloom
+    dst: /usr/bin/flowloom
+    file_info:
+      mode: 0755
+  - src: ${AGENT_BIN_DIR}/flowloomd
+    dst: /usr/bin/flowloomd
+    file_info:
+      mode: 0755
+  - src: ./agent/packaging/linux/flowloomd.service
+    dst: /usr/lib/systemd/system/flowloomd.service
+    file_info:
+      mode: 0644
+  - src: ./agent/packaging/linux/flowloom.env
+    dst: /etc/default/flowloom
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - dst: /var/lib/flowloom
+    type: dir
+    file_info:
+      mode: 0700
+
+scripts:
+  postinstall: ./agent/packaging/linux/scripts/postinstall.sh
+  preremove: ./agent/packaging/linux/scripts/preremove.sh
+  postremove: ./agent/packaging/linux/scripts/postremove.sh

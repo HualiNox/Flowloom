@@ -1,0 +1,18 @@
+PackageIdentifier: HualiNox.FlowloomAgent
+PackageVersion: __VERSION__
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: flowloom.exe
+    PortableCommandAlias: flowloom
+  - RelativeFilePath: flowloomd.exe
+    PortableCommandAlias: flowloomd
+Commands:
+  - flowloom
+  - flowloomd
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/HualiNox/Flowloom/releases/download/v__VERSION__/flowloom-agent-__VERSION__-windows-x86_64.zip
+    InstallerSha256: __SHA256_WINDOWS_X86_64_ZIP__
+ManifestType: installer
+ManifestVersion: 1.9.0

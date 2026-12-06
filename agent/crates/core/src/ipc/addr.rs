@@ -11,6 +11,9 @@ use crate::error::IpcError;
 
 const APP_DIR_NAME: &str = "flowloom";
 const SOCKET_FILE_NAME: &str = "flowloomd.sock";
+const IPC_ADDR_ENV: &str = "FLOWLOOM_IPC_ADDR";
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const LINUX_SYSTEM_SOCKET_PATH: &str = "/run/flowloom/flowloomd.sock";
 #[cfg_attr(not(windows), allow(dead_code))]
 const PIPE_SERVICE_SUFFIX: &str = "flowloomd";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -35,12 +38,16 @@ impl fmt::Display for IpcAddr {
 }
 
 impl IpcAddr {
-    /// 解析当前操作系统标准位置下的默认用户级 IPC 地址：
+    /// 解析当前操作系统标准位置下的默认 IPC 地址（支持通过 `FLOWLOOM_IPC_ADDR` 显式覆写）：
     ///
     /// - **Linux**：`$XDG_RUNTIME_DIR/flowloom/flowloomd.sock`（缺失或非绝对路径时回退 `/tmp/flowloom-<user>/flowloomd.sock`）
     /// - **macOS**：`$TMPDIR/flowloom/flowloomd.sock`（缺失或非绝对路径时回退 `/tmp/flowloom-<user>/flowloomd.sock`）
     /// - **Windows**：`\\.\pipe\flowloom-<user>-flowloomd`
     pub fn resolve_default() -> Self {
+        if let Some(override_addr) = env_override_addr() {
+            return override_addr;
+        }
+
         #[cfg(target_os = "linux")]
         {
             let xdg = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
@@ -77,6 +84,29 @@ impl IpcAddr {
         }
     }
 
+    /// 解析 `flowloom` CLI 连接守护进程时使用的 IPC 地址。
+    ///
+    /// 优先使用 `FLOWLOOM_IPC_ADDR` 或当前用户默认地址；在 Linux 下若用户级 socket 尚未存在且
+    /// systemd 系统级 socket（`/run/flowloom/flowloomd.sock`）存在，则自动回退至系统级 socket。
+    pub fn resolve_for_cli() -> Self {
+        if let Some(override_addr) = env_override_addr() {
+            return override_addr;
+        }
+
+        let default_addr = Self::resolve_default();
+        #[cfg(target_os = "linux")]
+        if let Self::UnixSocket(ref path) = default_addr
+            && !path.exists()
+        {
+            let system_sock = Path::new(LINUX_SYSTEM_SOCKET_PATH);
+            if system_sock.exists() {
+                return Self::UnixSocket(system_sock.to_path_buf());
+            }
+        }
+
+        default_addr
+    }
+
     /// 绑定监听前准备地址前置条件（Unix 下自动创建不存在的父目录并设为 `0700`）。
     pub fn prepare(&self) -> Result<(), IpcError> {
         match self {
@@ -101,6 +131,24 @@ impl IpcAddr {
             )
             .into()),
         }
+    }
+}
+
+fn env_override_addr() -> Option<IpcAddr> {
+    let raw = env::var(IPC_ADDR_ENV).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    #[cfg(unix)]
+    {
+        Some(IpcAddr::UnixSocket(PathBuf::from(trimmed)))
+    }
+
+    #[cfg(windows)]
+    {
+        Some(IpcAddr::NamedPipe(trimmed.to_string()))
     }
 }
 

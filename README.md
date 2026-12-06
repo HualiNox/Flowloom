@@ -48,7 +48,58 @@ docker compose logs -f core
 启动完成后：
 
 1. **打开 Web 控制台**：可直接使用托管在 GitHub Pages 的静态控制台（`https://hualinox.github.io/Flowloom/`），在底部「API 地址」填入 Core 的访问地址（如 `http://localhost:8080` 或反向代理后的 HTTPS 域名）完成引导与登录；如需自托管前端，也可单独运行 `ghcr.io/hualinox/flowloom-web:latest`（通过 `CORE_UPSTREAM` 指向 Core 地址）。
-2. **接入 Agent 节点**：在目标主机运行二进制版 `flowloomd` + `flowloom register` 完成注册；如需以容器运行 Agent，可使用 `ghcr.io/hualinox/flowloom-agent:latest`（支持通过 `FLOWLOOM_CORE_URL`、`FLOWLOOM_REGISTER_TOKEN`、`FLOWLOOM_AGENT_TAGS` 自动注册并绑定标签）。
+2. **接入 Agent 节点**：在目标主机按下方方式安装并注册 Agent；如需以容器运行 Agent，也可使用 `ghcr.io/hualinox/flowloom-agent:latest`（支持通过 `FLOWLOOM_CORE_URL`、`FLOWLOOM_REGISTER_TOKEN`、`FLOWLOOM_AGENT_TAGS` 自动注册并绑定标签）。
+
+## Agent 安装与守护进程管理
+
+每次发布均会在 GitHub Release 提供多平台压缩包与包管理器产物（含 `SHA256SUMS.txt`）。
+
+### Linux（systemd 发行版：`amd64` / `arm64`）
+
+提供 `.deb`（Debian / Ubuntu）、`.rpm`（RHEL / Fedora / CentOS / Rocky）、`.pkg.tar.zst`（Arch Linux）与 `PKGBUILD`，安装包内置 `flowloomd.service` 并通过 `systemd` 自动启用与托管 `flowloomd`（数据目录 `/var/lib/flowloom`，配置文件 `/etc/default/flowloom`）：
+
+```bash
+# Debian / Ubuntu
+sudo apt install ./flowloom-agent_<version>_amd64.deb
+
+# Fedora / RHEL / Rocky
+sudo dnf install ./flowloom-agent-<version>-1.x86_64.rpm
+
+# Arch Linux
+sudo pacman -U ./flowloom-agent-<version>-1-x86_64.pkg.tar.zst
+
+# 查看服务状态并注册到 Core
+sudo systemctl status flowloomd
+sudo flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
+```
+
+### macOS（Homebrew Tap：Apple Silicon & Intel）
+
+macOS 通过 Homebrew Tap 分发双架构产物并使用 `brew services` 管理守护进程（Release 同时附带生成的 `flowloom-agent.rb`；在仓库 Secrets 配置 `HOMEBREW_TAP_TOKEN` 后会在发布时自动同步至 `HualiNox/homebrew-tap`）：
+
+```bash
+brew tap HualiNox/tap
+brew install flowloom-agent
+brew services start flowloom-agent
+flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
+```
+
+### Windows（`.msi` / `.zip` / Scoop / WinGet）
+
+- **安装包 / 压缩包**：提供 `flowloom-agent-<version>-windows-x86_64.msi`（自动安装至 `C:\Program Files\Flowloom` 并加入系统 `PATH`）与便携版 `.zip`。
+- **包管理器清单**：Release 附件自动生成 `flowloom-agent.json`（Scoop）与 `HualiNox.FlowloomAgent*.yaml`（WinGet Portable）清单，可直接用于本地安装或同步至对应软件源。
+- **后台运行建议**：可通过计划任务在当前用户登录时静默拉起 `flowloomd`，再在同一用户终端执行注册：
+
+```powershell
+# 注册登录后后台自动启动的计划任务（也可先直接启动测试）
+$action = New-ScheduledTaskAction -Execute "flowloomd.exe" -Argument "--home `"$env:LOCALAPPDATA\Flowloom`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+Register-ScheduledTask -TaskName "FlowloomAgent" -Action $action -Trigger $trigger
+Start-ScheduledTask -TaskName "FlowloomAgent"
+
+# 注册到 Flowloom Core
+flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
+```
 
 ## 文档目录
 

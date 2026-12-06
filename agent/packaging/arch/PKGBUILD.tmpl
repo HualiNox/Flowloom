@@ -1,0 +1,41 @@
+# Maintainer: HualiNox <hualinox@gmail.com>
+pkgname=flowloom-agent-bin
+pkgver=__VERSION__
+pkgrel=1
+pkgdesc="Flowloom Agent CLI and daemon for cross-platform orchestration"
+arch=('x86_64' 'aarch64')
+url="https://github.com/HualiNox/Flowloom"
+license=('custom')
+depends=('glibc')
+provides=('flowloom-agent')
+conflicts=('flowloom-agent')
+backup=('etc/default/flowloom')
+install=flowloom-agent.install
+source_x86_64=(
+  "flowloom-agent-${pkgver}-linux-x86_64.tar.gz::https://github.com/HualiNox/Flowloom/releases/download/v${pkgver}/flowloom-agent-${pkgver}-linux-x86_64.tar.gz"
+  "flowloomd.service::https://raw.githubusercontent.com/HualiNox/Flowloom/v${pkgver}/agent/packaging/linux/flowloomd.service"
+  "flowloom.env::https://raw.githubusercontent.com/HualiNox/Flowloom/v${pkgver}/agent/packaging/linux/flowloom.env"
+)
+source_aarch64=(
+  "flowloom-agent-${pkgver}-linux-arm64.tar.gz::https://github.com/HualiNox/Flowloom/releases/download/v${pkgver}/flowloom-agent-${pkgver}-linux-arm64.tar.gz"
+  "flowloomd.service::https://raw.githubusercontent.com/HualiNox/Flowloom/v${pkgver}/agent/packaging/linux/flowloomd.service"
+  "flowloom.env::https://raw.githubusercontent.com/HualiNox/Flowloom/v${pkgver}/agent/packaging/linux/flowloom.env"
+)
+sha256sums_x86_64=(
+  '__SHA256_LINUX_X86_64__'
+  '__SHA256_SYSTEMD_UNIT__'
+  '__SHA256_ENV_FILE__'
+)
+sha256sums_aarch64=(
+  '__SHA256_LINUX_ARM64__'
+  '__SHA256_SYSTEMD_UNIT__'
+  '__SHA256_ENV_FILE__'
+)
+
+package() {
+  install -Dm755 "${srcdir}/flowloom" "${pkgdir}/usr/bin/flowloom"
+  install -Dm755 "${srcdir}/flowloomd" "${pkgdir}/usr/bin/flowloomd"
+  install -Dm644 "${srcdir}/flowloomd.service" "${pkgdir}/usr/lib/systemd/system/flowloomd.service"
+  install -Dm644 "${srcdir}/flowloom.env" "${pkgdir}/etc/default/flowloom"
+  install -dm700 "${pkgdir}/var/lib/flowloom"
+}

@@ -1,0 +1,23 @@
+[Unit]
+Description=Flowloom Agent Daemon
+Documentation=https://github.com/HualiNox/Flowloom
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FLOWLOOM_AGENT_HOME=/var/lib/flowloom
+Environment=FLOWLOOM_IPC_ADDR=/run/flowloom/flowloomd.sock
+EnvironmentFile=-/etc/default/flowloom
+StateDirectory=flowloom
+StateDirectoryMode=0700
+RuntimeDirectory=flowloom
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/flowloomd --home ${FLOWLOOM_AGENT_HOME}
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
