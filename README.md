@@ -35,15 +35,22 @@ curl -fsSL https://raw.githubusercontent.com/HualiNox/Flowloom/release/.env.exam
 
 > **数据持久化说明**：`docker-compose.yml` 默认挂载命名卷 `flowloom_core_data` 到容器内 `/data`（对应 `FLOWLOOM_LAUNCH_HOME=/data`），用于持久化保存信封加密密钥、引导配置及 SQLite 数据文件（若引导时选择外部 PostgreSQL，也可随时切换）。
 
-### 3. 启动与后续接入
+### 3. 启动与读取初始密码
 
 ```bash
 # 启动 Core 控制端
 docker compose up -d
 
-# 查看日志（首次启动会打印随机生成的初始管理员密码）
+# 查看启动日志（日志会提示初始密码文件路径，不直接输出明文）
 docker compose logs -f core
+
+# 快速读取首次启动生成的随机管理员初始密码（默认用户名：admin）
+docker compose exec core cat /data/secrets/initialAdminPassword
+# 或直接通过容器名读取
+docker exec flowloom-core cat /data/secrets/initialAdminPassword
 ```
+
+> 首次引导确认或重置管理员账号密码后，`/data/secrets/initialAdminPassword` 会自动删除。
 
 启动完成后：
 
