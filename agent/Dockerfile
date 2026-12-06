@@ -1,10 +1,16 @@
 # syntax=docker/dockerfile:1
 
 FROM rust:1-bookworm AS builder
+ARG TARGETARCH
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --workspace --bins
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
+    cargo build --release --workspace --bins && \
+    mkdir -p /out && \
+    cp /src/target/release/flowloom /src/target/release/flowloomd /out/
 
 FROM debian:bookworm-slim
 LABEL org.opencontainers.image.title="Flowloom Agent" \
@@ -16,8 +22,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     mkdir -p /data
 
-COPY --from=builder /src/target/release/flowloom /usr/local/bin/flowloom
-COPY --from=builder /src/target/release/flowloomd /usr/local/bin/flowloomd
+COPY --from=builder /out/flowloom /usr/local/bin/flowloom
+COPY --from=builder /out/flowloomd /usr/local/bin/flowloomd
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

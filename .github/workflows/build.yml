@@ -241,12 +241,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: agent
-          key: ${{ matrix.rust_target }}
+          key: ${{ matrix.rust_target }}-${{ needs.prepare.outputs.is_release == 'true' && 'release' || 'debug' }}
+          cache-on-failure: true
 
       - name: Run Agent tests
         if: matrix.cross != true
         working-directory: agent
-        run: cargo test --workspace
+        run: cargo test --workspace --target ${{ matrix.rust_target }}
 
       - name: Build Agent binaries (debug)
         if: needs.prepare.outputs.is_release != 'true'
