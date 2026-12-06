@@ -540,6 +540,13 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       subtitle:
         'Current Flowloom Core instance identifier, public URL, and runtime initialization phase.',
       notConfigured: 'Not configured',
+      statusLabel: 'Status',
+      phases: {
+        INITIALIZED: 'Operational',
+        EDITING: 'Pending Setup',
+        CONFIRMING: 'Initializing',
+        UPGRADING: 'Upgrading',
+      },
       copyId: 'Copy instance ID',
       copied: 'Copied',
     },

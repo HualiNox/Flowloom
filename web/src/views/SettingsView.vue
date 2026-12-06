@@ -398,14 +398,14 @@ onUnmounted(() => {
 
         <div class="sys-info-row">
           <dt class="sys-info-row__label">
-            {{ t('session.phaseLabel') }}
+            {{ t('settings.systemInfo.statusLabel') }}
           </dt>
           <dd class="sys-info-row__value">
             <span class="sys-info-phase">
               <span class="sys-info-phase__dot" aria-hidden="true" />
-              <code class="sys-info-row__code">
-                {{ bootstrapStatus.phase }}
-              </code>
+              <span class="sys-info-phase__text">
+                {{ t(`settings.systemInfo.phases.${bootstrapStatus.phase}`) }}
+              </span>
             </span>
           </dd>
         </div>
@@ -554,6 +554,12 @@ onUnmounted(() => {
   border-radius: var(--fl-radius-full);
   background-color: var(--fl-status-ok);
   flex-shrink: 0;
+}
+
+.sys-info-phase__text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fl-fg-primary);
 }
 
 .sys-info-copy-btn {

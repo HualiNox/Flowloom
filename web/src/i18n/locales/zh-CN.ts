@@ -509,6 +509,13 @@ export const ZH_CN_MESSAGES = {
       title: '系统基本信息',
       subtitle: '当前 Flowloom Core 实例标识、对外访问地址与初始化运行状态。',
       notConfigured: '未配置',
+      statusLabel: '运行状态',
+      phases: {
+        INITIALIZED: '正常运行',
+        EDITING: '待初始化',
+        CONFIRMING: '初始化中',
+        UPGRADING: '升级配置中',
+      },
       copyId: '复制实例 ID',
       copied: '已复制',
     },
