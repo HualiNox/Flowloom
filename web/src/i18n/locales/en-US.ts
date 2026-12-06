@@ -224,8 +224,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       'Unable to connect to the server. Verify that the service is running.',
     account: {
       title: 'Administrator Account',
-      subtitle:
-        'Update the administrator username or login password. You can keep the same username to rotate only the password.',
+      subtitle: 'Update the administrator username or login password.',
       currentUserLabel: 'Signed in as {username}',
       loadingAccount: 'Loading current account...',
       loadError: 'Failed to load administrator account details. Please retry.',

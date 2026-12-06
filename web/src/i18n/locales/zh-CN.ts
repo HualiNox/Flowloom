@@ -205,7 +205,7 @@ export const ZH_CN_MESSAGES = {
     networkError: '无法连接服务，请确认后端已启动。',
     account: {
       title: '管理员账号',
-      subtitle: '修改管理员用户名或登录密码。支持保持用户名不变，仅轮换密码。',
+      subtitle: '修改管理员用户名或登录密码。',
       currentUserLabel: '当前账号：{username}',
       loadingAccount: '正在读取当前账号...',
       loadError: '获取当前管理员账号信息失败，请重试。',
