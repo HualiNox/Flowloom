@@ -300,9 +300,20 @@ export const ZH_CN_MESSAGES = {
       updateSubmit: '更新配置',
       saving: '正在保存...',
       test: {
-        passedTitle: '数据库连接测试通过',
-        passedSummary: '连通性、读写权限与迁移预检均已通过。',
-        failedTitle: '数据库连接测试未通过',
+        passedTitle: '数据库预检通过',
+        passedSummary:
+          '{type} {version}（耗时 {latencyMs} ms），可安全用于当前实例。',
+        failedTitle: '数据库预检未通过',
+        stages: {
+          CONNECTIVITY: '连通性检查',
+          PERMISSIONS: '权限检查',
+          MIGRATION: '空库与迁移预检',
+        },
+        status: {
+          PASSED: '通过',
+          FAILED: '失败',
+          SKIPPED: '已跳过',
+        },
       },
     },
     instance: {

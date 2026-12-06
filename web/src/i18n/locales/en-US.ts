@@ -315,9 +315,9 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       hidePassword: 'Hide password',
       sslModeLabel: 'SSL/TLS Mode',
       sslModes: {
-        DISABLE: 'DISABLE (No SSL)',
-        PREFER: 'PREFER (Prefer SSL)',
-        REQUIRE: 'REQUIRE (Require SSL)',
+        DISABLE: 'DISABLE (Plaintext)',
+        PREFER: 'PREFER (Try SSL first)',
+        REQUIRE: 'REQUIRE (Force SSL)',
         VERIFY_CA: 'VERIFY_CA (Verify CA)',
         VERIFY_FULL: 'VERIFY_FULL (Verify CA & host)',
       },
@@ -327,10 +327,20 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       updateSubmit: 'Update Configuration',
       saving: 'Saving...',
       test: {
-        passedTitle: 'Database connection test passed',
+        passedTitle: 'Database pre-check passed',
         passedSummary:
-          'Connectivity, permissions, and migration checks passed.',
-        failedTitle: 'Database connection test failed',
+          '{type} {version} ({latencyMs} ms), ready for this instance.',
+        failedTitle: 'Database pre-check failed',
+        stages: {
+          CONNECTIVITY: 'Connectivity',
+          PERMISSIONS: 'Permissions',
+          MIGRATION: 'Schema & Migration',
+        },
+        status: {
+          PASSED: 'Passed',
+          FAILED: 'Failed',
+          SKIPPED: 'Skipped',
+        },
       },
     },
     instance: {
