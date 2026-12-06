@@ -3,7 +3,7 @@
  */
 
 import {computed, ref} from 'vue';
-import {login, logout} from '@/api/auth/authApi';
+import {getAdminAccount, login, logout} from '@/api/auth/authApi';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
 import type {LoginRequest} from '@/api/auth/types';
 import {getBootstrapStatus} from '@/api/bootstrap/bootstrapApi';
@@ -17,12 +17,15 @@ import {clearAgentsCache} from '@/composables/useAgentsCache';
 export type LoginNotice = 'accountReset';
 
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
+const adminUsername = ref<string | null>(null);
 const sessionChecked = ref<boolean>(false);
 const checkingSession = ref<boolean>(false);
 const loginNotice = ref<LoginNotice | null>(null);
 
 /** 合并路由守卫触发的并发初始会话探测请求。 */
 let pendingProbe: Promise<boolean> | null = null;
+/** 合并布局与页面同时发起的并发账号读取请求。 */
+let pendingAccountLoad: Promise<string | null> | null = null;
 
 /**
  * 管理 Flowloom Core 的管理员登录会话及内存引导状态快照。
@@ -85,11 +88,39 @@ export function useAuthSession() {
   }
 
   /**
+   * 读取并缓存当前已登录管理员用户名；支持合并并发请求。
+   */
+  async function loadAdminAccount(force = false): Promise<string | null> {
+    if (!force && adminUsername.value) {
+      return adminUsername.value;
+    }
+
+    if (pendingAccountLoad) {
+      return pendingAccountLoad;
+    }
+
+    pendingAccountLoad = (async () => {
+      const account = await getAdminAccount();
+      adminUsername.value = account.username;
+      return account.username;
+    })().finally(() => {
+      pendingAccountLoad = null;
+    });
+
+    return pendingAccountLoad;
+  }
+
+  /**
    * 使用最新引导状态快照同步全局会话状态（例如保存引导草稿返回新快照后）。
    */
   function applyBootstrapStatus(status: BootstrapStatusResponse): void {
     bootstrapStatus.value = status;
     sessionChecked.value = true;
+  }
+
+  /** 更新内存缓存中的当前管理员用户名。 */
+  function setAdminUsername(username: string | null): void {
+    adminUsername.value = username;
   }
 
   /**
@@ -100,6 +131,7 @@ export function useAuthSession() {
   ): Promise<BootstrapStatusResponse> {
     await login(credentials);
     loginNotice.value = null;
+    adminUsername.value = credentials.username.trim();
     return refreshStatus();
   }
 
@@ -117,6 +149,7 @@ export function useAuthSession() {
   /** 仅重置客户端本地会话状态，不发起网络请求（例如收到 401 时）。 */
   function clearLocalSession(): void {
     bootstrapStatus.value = null;
+    adminUsername.value = null;
     sessionChecked.value = true;
     clearAgentsCache();
   }
@@ -128,6 +161,7 @@ export function useAuthSession() {
 
   return {
     bootstrapStatus: computed(() => bootstrapStatus.value),
+    adminUsername: computed(() => adminUsername.value),
     isAuthenticated,
     isInitialized,
     isUpgrading,
@@ -136,7 +170,9 @@ export function useAuthSession() {
     loginNotice: computed(() => loginNotice.value),
     ensureSessionChecked,
     refreshStatus,
+    loadAdminAccount,
     applyBootstrapStatus,
+    setAdminUsername,
     signIn,
     signOut,
     clearLocalSession,

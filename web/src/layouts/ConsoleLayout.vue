@@ -12,12 +12,16 @@ import {
   LogOut,
   Menu,
   SlidersHorizontal,
+  User,
   Workflow,
   X,
 } from '@lucide/vue';
 import {computed, onMounted, onUnmounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
+import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
+import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
+import {ApiRequestError} from '@/api/common/httpClient';
 import FlButton from '@/components/base/FlButton.vue';
 import BrandMark from '@/components/common/BrandMark.vue';
 import ToolbarControls from '@/components/common/ToolbarControls.vue';
@@ -31,7 +35,13 @@ import {ROUTE_NAMES} from '@/router/routes';
 const {t} = useI18n();
 const route = useRoute();
 const router = useRouter();
-const {bootstrapStatus, signOut} = useAuthSession();
+const {
+  adminUsername,
+  loadAdminAccount,
+  refreshStatus,
+  signOut,
+  clearLocalSession,
+} = useAuthSession();
 
 const mobileNavOpen = ref<boolean>(false);
 const loggingOut = ref<boolean>(false);
@@ -138,6 +148,34 @@ async function handleLogout(): Promise<void> {
   }
 }
 
+/** 挂载外壳时加载当前登录管理员用户名用于左下角账号卡片展示。 */
+async function syncSidebarAccount(): Promise<void> {
+  try {
+    await loadAdminAccount();
+  } catch (error) {
+    if (!(error instanceof ApiRequestError)) {
+      return;
+    }
+    if (error.status === 401 || error.code === AUTH_ERROR_CODE.UNAUTHORIZED) {
+      clearLocalSession();
+      await router.replace({name: ROUTE_NAMES.LOGIN});
+      return;
+    }
+    if (
+      error.status === 403 &&
+      error.code === BOOTSTRAP_ERROR_CODE.INSTANCE_NOT_INITIALIZED
+    ) {
+      try {
+        await refreshStatus();
+        await router.replace({name: ROUTE_NAMES.BOOTSTRAP});
+      } catch {
+        clearLocalSession();
+        await router.replace({name: ROUTE_NAMES.LOGIN});
+      }
+    }
+  }
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && mobileNavOpen.value) {
     closeMobileNav();
@@ -146,6 +184,7 @@ function handleKeydown(event: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown);
+  void syncSidebarAccount();
 });
 
 onUnmounted(() => {
@@ -218,27 +257,18 @@ onUnmounted(() => {
       </nav>
 
       <div class="console-layout__sidebar-footer">
-        <div
-          v-if="bootstrapStatus?.instanceId"
-          class="console-layout__instance-box"
-        >
-          <div class="console-layout__instance-status">
-            <span class="console-layout__status-dot" aria-hidden="true" />
-            <span>{{ t('session.authenticatedBadge') }}</span>
-          </div>
-          <code
-            class="console-layout__instance-id"
-            :title="bootstrapStatus.instanceId"
-          >
-            {{ bootstrapStatus.instanceId }}
-          </code>
-          <span
-            v-if="bootstrapStatus.instanceUrl"
-            class="console-layout__instance-url"
-            :title="bootstrapStatus.instanceUrl"
-          >
-            {{ bootstrapStatus.instanceUrl }}
+        <div v-if="adminUsername" class="console-layout__account-box">
+          <span class="console-layout__account-avatar" aria-hidden="true">
+            <User :size="15" />
           </span>
+          <div class="console-layout__account-meta">
+            <span class="console-layout__account-name" :title="adminUsername">
+              {{ adminUsername }}
+            </span>
+            <span class="console-layout__account-role">
+              {{ t('session.adminRole') }}
+            </span>
+          </div>
         </div>
 
         <FlButton
@@ -419,46 +449,50 @@ onUnmounted(() => {
   gap: var(--fl-space-2);
 }
 
-.console-layout__instance-box {
-  padding: var(--fl-space-3);
+.console-layout__account-box {
+  padding: var(--fl-space-2) var(--fl-space-3);
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: var(--fl-space-3);
 }
 
-.console-layout__instance-status {
+.console-layout__account-avatar {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--fl-radius-full);
+  border: 1px solid var(--fl-border-subtle);
+  background-color: var(--fl-bg-surface);
+  color: var(--fl-fg-primary);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  justify-content: center;
+}
+
+.console-layout__account-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.console-layout__account-name {
+  font-size: 13px;
   font-weight: 500;
+  line-height: 1.35;
   color: var(--fl-fg-primary);
-}
-
-.console-layout__status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--fl-radius-full);
-  background-color: var(--fl-fg-primary);
-}
-
-.console-layout__instance-id {
-  font-size: 11.5px;
-  color: var(--fl-fg-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.console-layout__instance-url {
+.console-layout__account-role {
   font-size: 11.5px;
+  line-height: 1.3;
   color: var(--fl-fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .console-layout__content {

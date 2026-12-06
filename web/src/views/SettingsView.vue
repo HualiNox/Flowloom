@@ -4,7 +4,7 @@
  * 提供管理员账号重置（用户名与密码变更），成功后清除本地会话并引导重新登录。
  */
 
-import {RefreshCw, User} from '@lucide/vue';
+import {RefreshCw} from '@lucide/vue';
 import {onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
@@ -15,7 +15,6 @@ import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
 import AccountResetForm from '@/components/auth/AccountResetForm.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
-import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
 import {useAuthSession} from '@/composables/useAuthSession';
@@ -24,11 +23,17 @@ import {ROUTE_NAMES} from '@/router/routes';
 
 const {t} = useI18n();
 const router = useRouter();
-const {refreshStatus, clearLocalSession, setLoginNotice} = useAuthSession();
+const {
+  adminUsername,
+  refreshStatus,
+  setAdminUsername,
+  clearLocalSession,
+  setLoginNotice,
+} = useAuthSession();
 const {topbarActionsTarget, loggingOut} = useConsoleShell();
 
 const loadingAccount = ref<boolean>(false);
-const currentUsername = ref<string>('');
+const currentUsername = ref<string>(adminUsername.value ?? '');
 const loadError = ref<string | null>(null);
 
 const submitting = ref<boolean>(false);
@@ -109,7 +114,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 加载当前管理员用户名用于页面状态展示与表单预填。 */
+/** 加载当前管理员用户名用于表单预填并同步侧边栏账号展示。 */
 async function loadAccount(): Promise<void> {
   if (loadingAccount.value) {
     return;
@@ -127,6 +132,7 @@ async function loadAccount(): Promise<void> {
       return;
     }
     currentUsername.value = account.username;
+    setAdminUsername(account.username);
   } catch (error) {
     if (controller.signal.aborted) {
       return;
@@ -200,20 +206,6 @@ onUnmounted(() => {
       <h1 class="settings-view__title">
         {{ t('settings.title') }}
       </h1>
-
-      <FlBadge v-if="currentUsername" variant="outline">
-        <User :size="12" aria-hidden="true" />
-        <span>
-          {{
-            t('settings.account.currentUserLabel', {
-              username: currentUsername,
-            })
-          }}
-        </span>
-      </FlBadge>
-      <FlBadge v-else-if="loadingAccount" variant="muted">
-        <span>{{ t('settings.account.loadingAccount') }}</span>
-      </FlBadge>
     </header>
 
     <Transition name="fl-fade-slide">

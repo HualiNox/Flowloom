@@ -48,7 +48,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     note: 'Once initial setup is complete, this file is removed automatically.',
   },
   session: {
-    authenticatedBadge: 'Connected',
+    adminRole: 'Administrator',
     instanceIdLabel: 'Instance ID',
     instanceUrlLabel: 'Instance URL',
     phaseLabel: 'Phase',
@@ -225,8 +225,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     account: {
       title: 'Administrator Account',
       subtitle: 'Update the administrator username or login password.',
-      currentUserLabel: 'Signed in as {username}',
-      loadingAccount: 'Loading current account...',
       loadError: 'Failed to load administrator account details. Please retry.',
       sessionNotice:
         'For security, resetting credentials signs out all active sessions immediately and requires signing in again.',

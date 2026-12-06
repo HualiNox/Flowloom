@@ -40,7 +40,7 @@ export const ZH_CN_MESSAGES = {
     note: '完成初始化设置后，该密码文件会被自动移除。',
   },
   session: {
-    authenticatedBadge: '服务已连接',
+    adminRole: '管理员',
     instanceIdLabel: '实例 ID',
     instanceUrlLabel: '访问地址',
     phaseLabel: '运行阶段',
@@ -206,8 +206,6 @@ export const ZH_CN_MESSAGES = {
     account: {
       title: '管理员账号',
       subtitle: '修改管理员用户名或登录密码。',
-      currentUserLabel: '当前账号：{username}',
-      loadingAccount: '正在读取当前账号...',
       loadError: '获取当前管理员账号信息失败，请重试。',
       sessionNotice:
         '出于安全原因，账号重置成功后将立即注销所有客户端会话，需使用新凭据重新登录。',
