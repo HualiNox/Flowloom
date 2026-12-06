@@ -1,6 +1,8 @@
 package com.mewrix.flowloom.core.execution
 
 import com.mewrix.flowloom.core.execution.dto.WorkflowStepSpecDto
+import com.mewrix.flowloom.core.execution.persistence.RuntimeCountersSnapshot
+import com.mewrix.flowloom.core.execution.persistence.WorkflowPersistenceService
 import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
 import com.mewrix.flowloom.core.script.HostFunction
 import com.mewrix.flowloom.core.script.ScriptLogEntry
@@ -10,6 +12,8 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.context.event.ApplicationReadyEvent
+import org.springframework.context.ApplicationListener
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 import org.springframework.scheduling.support.CronExpression
 import org.springframework.scheduling.support.CronTrigger
@@ -39,7 +43,7 @@ import kotlin.concurrent.withLock
  * - **严禁在 Core 本地执行用户工作流脚本**：所有工作流运行均强制解析目标执行 Agent（显式指定或默认执行设备），
  *   通过 [RemoteWorkflowExecutor] 经加密 WebSocket 下发至目标 Agent 沙箱执行；
  * - 支持运行中任务精确取消（下发 `workflow_cancel` 至远端 Agent 并中断等待虚拟线程）；
- * - 维护单任务有界执行历史、步骤轨迹与输出变更快照；
+ * - 维护单任务有界内存执行历史 + 关系型数据库持久化存储，重启后自动恢复定义、统计计数与定时调度，并将中断运行对账为失败；
  * - 通过 [ExecutionHostContributor] 向远端 Agent 暴露受控控制面宿主 RPC 扩展点。
  */
 @Service
@@ -49,8 +53,9 @@ class ExecutionEngine private constructor(
     private val properties: ExecutionProperties,
     private val sandboxProperties: ScriptSandboxProperties,
     private val objectMapper: ObjectMapper,
+    private val persistenceService: WorkflowPersistenceService?,
     private val contributorSupplier: () -> List<ExecutionHostContributor>
-) : DisposableBean {
+) : DisposableBean, ApplicationListener<ApplicationReadyEvent> {
 
     @Autowired
     constructor(
@@ -59,13 +64,15 @@ class ExecutionEngine private constructor(
         properties: ExecutionProperties,
         sandboxProperties: ScriptSandboxProperties,
         objectMapper: ObjectMapper,
-        contributorsProvider: ObjectProvider<ExecutionHostContributor>
+        contributorsProvider: ObjectProvider<ExecutionHostContributor>,
+        persistenceServiceProvider: ObjectProvider<WorkflowPersistenceService>
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         remoteWorkflowExecutor = remoteWorkflowExecutor,
         properties = properties,
         sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
+        persistenceService = persistenceServiceProvider.ifAvailable,
         contributorSupplier = {
             contributorsProvider.orderedStream().toList().sortedBy { it.order }
         }
@@ -77,18 +84,21 @@ class ExecutionEngine private constructor(
         properties: ExecutionProperties = ExecutionProperties(),
         sandboxProperties: ScriptSandboxProperties = ScriptSandboxProperties(),
         contributors: List<ExecutionHostContributor> = emptyList(),
-        objectMapper: ObjectMapper = ObjectMapper()
+        objectMapper: ObjectMapper = ObjectMapper(),
+        persistenceService: WorkflowPersistenceService? = null
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
         remoteWorkflowExecutor = remoteWorkflowExecutor,
         properties = properties,
         sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
+        persistenceService = persistenceService,
         contributorSupplier = { contributors.sortedBy { it.order } }
     )
 
     private val log = LoggerFactory.getLogger(ExecutionEngine::class.java)
     private val shuttingDown = AtomicBoolean(false)
+    private val hydrated = AtomicBoolean(false)
     private val registryLock = ReentrantLock()
 
     private val tasks = ConcurrentHashMap<String, TaskRuntime>()
@@ -100,6 +110,9 @@ class ExecutionEngine private constructor(
     private val globalSemaphore = Semaphore(properties.maxConcurrentRuns)
 
     private val virtualExecutor: ExecutorService = Executors.newVirtualThreadPerTaskExecutor()
+    private val logFlushExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "flowloom-workflow-log-flush").apply { isDaemon = true }
+    }
     private val scheduler: ThreadPoolTaskScheduler = ThreadPoolTaskScheduler().apply {
         poolSize = properties.schedulerPoolSize
         setThreadNamePrefix("flowloom-exec-sched-")
@@ -107,10 +120,74 @@ class ExecutionEngine private constructor(
         initialize()
     }
 
+    override fun onApplicationEvent(event: ApplicationReadyEvent) {
+        ensureHydrated()
+    }
+
+    /**
+     * 延迟/启动阶段从数据库恢复工作流定义、累计统计与近期执行记录，并自动恢复已启用任务的定时调度。
+     * 若引导尚未完成（数据库尚未配置），则静默跳过，待首次业务访问时再自动触发恢复。
+     */
+    private fun ensureHydrated() {
+        val persistence = persistenceService ?: return
+        if (hydrated.get() || !persistence.isAvailable()) {
+            return
+        }
+        registryLock.withLock {
+            if (hydrated.get() || !persistence.isAvailable()) {
+                return
+            }
+            val records = runCatching {
+                persistence.hydrate(properties.historyCapacityPerTask)
+            }.onFailure { ex ->
+                log.error("Failed to hydrate workflows from database: {}", ex.message, ex)
+            }.getOrNull() ?: return
+
+            for (record in records) {
+                val def = record.definition
+                if (tasks.containsKey(def.id)) {
+                    continue
+                }
+                val runtime = TaskRuntime(def, properties.historyCapacityPerTask).apply {
+                    nextRunNumber = record.counters.nextRunNumber
+                    totalRuns = record.counters.totalRuns
+                    succeededRuns = record.counters.succeededRuns
+                    failedRuns = record.counters.failedRuns
+                    cancelledRuns = record.counters.cancelledRuns
+                    skippedRuns = record.counters.skippedRuns
+                    hasLastSucceededOutput = record.counters.hasLastSucceededOutput
+                    lastSucceededOutput = record.counters.lastSucceededOutput
+                    lastChangedOutput = record.counters.lastChangedOutput
+                    lastChangedAt = record.counters.lastChangedAt
+                    lastRun = record.recentRuns.lastOrNull()
+                    if (properties.historyCapacityPerTask > 0) {
+                        val recentToCache = if (record.recentRuns.size > properties.historyCapacityPerTask) {
+                            record.recentRuns.takeLast(properties.historyCapacityPerTask)
+                        } else {
+                            record.recentRuns
+                        }
+                        for (run in recentToCache) {
+                            history.addLast(run)
+                            runHistoryIndex[run.runId] = run
+                        }
+                    }
+                }
+                tasks[def.id] = runtime
+                attachEventIndexLocked(def)
+                runtime.lock.withLock {
+                    scheduleTriggerLocked(runtime)
+                }
+            }
+            hydrated.set(true)
+            log.info("Hydrated {} workflow definition(s) from database", records.size)
+        }
+    }
+
     /**
      * 注册新任务；若 `id` 已存在则抛出 [ExecutionException]。
      */
     fun register(definition: TaskDefinition): TaskDefinition {
+        ensureHydrated()
         validateDefinition(definition)
         registryLock.withLock {
             if (tasks.containsKey(definition.id)) {
@@ -119,6 +196,7 @@ class ExecutionEngine private constructor(
                     "Task already exists: ${definition.id}"
                 )
             }
+            persistenceService?.saveDefinition(definition)
             val runtime = TaskRuntime(definition, properties.historyCapacityPerTask)
             tasks[definition.id] = runtime
             attachEventIndexLocked(definition)
@@ -133,8 +211,10 @@ class ExecutionEngine private constructor(
      * 注册或更新任务定义；若任务已存在则平滑重置其触发器，已启动的运行继续完成。
      */
     fun upsert(definition: TaskDefinition): TaskDefinition {
+        ensureHydrated()
         validateDefinition(definition)
         registryLock.withLock {
+            persistenceService?.saveDefinition(definition)
             val existing = tasks[definition.id]
             if (existing == null) {
                 val runtime = TaskRuntime(definition, properties.historyCapacityPerTask)
@@ -163,6 +243,7 @@ class ExecutionEngine private constructor(
      * 注销任务并取消其后续调度触发；可选同时中断正在运行的实例。
      */
     fun unregister(taskId: String, cancelActive: Boolean = true): Boolean {
+        ensureHydrated()
         val removedRuntime: TaskRuntime
         val activeRunIdsSnapshot: List<String>
         val historyIdsSnapshot: List<String>
@@ -178,6 +259,7 @@ class ExecutionEngine private constructor(
                 historyIdsSnapshot = removedRuntime.history.map { it.runId }
                 removedRuntime.history.clear()
             }
+            persistenceService?.deleteDefinition(taskId)
         }
 
         historyIdsSnapshot.forEach {
@@ -194,6 +276,7 @@ class ExecutionEngine private constructor(
      * 启用或禁用任务（禁用后将停止定时调度并忽略事件触发）。
      */
     fun setEnabled(taskId: String, enabled: Boolean): TaskDefinition {
+        ensureHydrated()
         val runtime = tasks[taskId]
             ?: throw ExecutionException(ExecutionErrorCode.TASK_NOT_FOUND, "Task not found: $taskId")
         runtime.lock.withLock {
@@ -202,6 +285,7 @@ class ExecutionEngine private constructor(
             }
             val current = runtime.definition
             if (current.enabled != enabled) {
+                persistenceService?.updateEnabled(taskId, enabled)
                 val updated = current.copy(enabled = enabled)
                 runtime.definition = updated
                 scheduleTriggerLocked(runtime)
@@ -210,9 +294,15 @@ class ExecutionEngine private constructor(
         }
     }
 
-    fun getTask(taskId: String): TaskDefinition? = tasks[taskId]?.definition
+    fun getTask(taskId: String): TaskDefinition? {
+        ensureHydrated()
+        return tasks[taskId]?.definition
+    }
 
-    fun listTasks(): List<TaskDefinition> = tasks.values.map { it.definition }.sortedBy { it.id }
+    fun listTasks(): List<TaskDefinition> {
+        ensureHydrated()
+        return tasks.values.map { it.definition }.sortedBy { it.id }
+    }
 
     /**
      * 异步触发指定任务并立即返回运行句柄。
@@ -225,6 +315,7 @@ class ExecutionEngine private constructor(
         agentTagsOverride: List<String>? = null,
         message: String? = null
     ): ExecutionLaunch {
+        ensureHydrated()
         val runtime = tasks[taskId]
             ?: throw ExecutionException(ExecutionErrorCode.TASK_NOT_FOUND, "Task not found: $taskId")
         return dispatchRun(
@@ -263,6 +354,7 @@ class ExecutionEngine private constructor(
         eventType: String,
         payload: Map<String, Any?> = emptyMap()
     ): List<ExecutionLaunch> {
+        ensureHydrated()
         if (eventType.isBlank()) {
             throw ExecutionException(ExecutionErrorCode.INVALID_TRIGGER, "Event type must not be blank")
         }
@@ -293,11 +385,15 @@ class ExecutionEngine private constructor(
     fun awaitRun(runId: String): CompletableFuture<ExecutionRun>? = activeRuns[runId]?.completion
 
     /**
-     * 查询单次执行记录（活跃运行优先，其次查近期历史索引）。
+     * 查询单次执行记录（活跃运行优先，其次查近期内存索引，最后回退查询持久化数据库）。
      */
     fun getRun(runId: String): ExecutionRun? {
+        ensureHydrated()
         activeRuns[runId]?.let { return it.snapshotRun() }
-        return runHistoryIndex[runId]
+        runHistoryIndex[runId]?.let { return it }
+        return runCatching { persistenceService?.findRun(runId) }
+            .onFailure { ex -> log.warn("Failed to query run '{}' from database: {}", runId, ex.message) }
+            .getOrNull()
     }
 
     /**
@@ -308,13 +404,23 @@ class ExecutionEngine private constructor(
         afterSeq: Long = 0L,
         stepIndex: Int? = null
     ): List<StepLogChunk>? {
+        ensureHydrated()
         activeRuns[runId]?.let { return it.snapshotLogs(afterSeq, stepIndex) }
+        runLogHistory[runId]?.let { cached ->
+            return cached.filter { chunk ->
+                chunk.seq > afterSeq && (stepIndex == null || chunk.stepIndex == stepIndex)
+            }
+        }
+        val persistence = persistenceService
+        if (persistence != null && persistence.isAvailable()) {
+            return runCatching { persistence.findRunLogs(runId, afterSeq, stepIndex) }
+                .onFailure { ex -> log.warn("Failed to query logs for run '{}' from database: {}", runId, ex.message) }
+                .getOrNull()
+        }
         if (!runHistoryIndex.containsKey(runId)) {
             return null
         }
-        return runLogHistory[runId].orEmpty().filter { chunk ->
-            chunk.seq > afterSeq && (stepIndex == null || chunk.stepIndex == stepIndex)
-        }
+        return emptyList()
     }
 
     /**
@@ -324,10 +430,11 @@ class ExecutionEngine private constructor(
         runId: String,
         listener: (WorkflowRunStreamEvent) -> Unit
     ): AutoCloseable? {
+        ensureHydrated()
         val active = activeRuns[runId]
         if (active == null) {
-            val historicalRun = runHistoryIndex[runId] ?: return null
-            val historicalLogs = runLogHistory[runId].orEmpty()
+            val historicalRun = getRun(runId) ?: return null
+            val historicalLogs = getRunLogs(runId, 0L, null).orEmpty()
             listener(WorkflowRunStreamEvent.Snapshot(historicalRun, historicalLogs))
             listener(WorkflowRunStreamEvent.Done(historicalRun))
             return AutoCloseable { }
@@ -339,8 +446,8 @@ class ExecutionEngine private constructor(
         val rechecked = activeRuns[runId]
         if (rechecked == null) {
             removeRunListener(runId, listener)
-            val historicalRun = runHistoryIndex[runId] ?: return null
-            val historicalLogs = runLogHistory[runId].orEmpty()
+            val historicalRun = getRun(runId) ?: return null
+            val historicalLogs = getRunLogs(runId, 0L, null).orEmpty()
             listener(WorkflowRunStreamEvent.Snapshot(historicalRun, historicalLogs))
             listener(WorkflowRunStreamEvent.Done(historicalRun))
             return AutoCloseable { }
@@ -355,6 +462,7 @@ class ExecutionEngine private constructor(
      * 获取任务聚合运行快照。
      */
     fun getSnapshot(taskId: String): TaskSnapshot? {
+        ensureHydrated()
         val runtime = tasks[taskId] ?: return null
         return runtime.lock.withLock {
             val activeList = runtime.activeRunIds.mapNotNull { activeRuns[it]?.snapshotRun() }
@@ -364,24 +472,53 @@ class ExecutionEngine private constructor(
     }
 
     /**
-     * 获取任务近期执行历史（包含活跃中的运行，按递增构建号由旧到新顺序）。
+     * 获取任务近期执行历史（包含活跃中的运行，按递增构建号由旧到新顺序；超出内存容量时自动回查数据库）。
      */
     fun getHistory(taskId: String, limit: Int = properties.historyCapacityPerTask): List<ExecutionRun> {
+        ensureHydrated()
         val runtime = tasks[taskId] ?: return emptyList()
         if (limit <= 0) {
             return emptyList()
         }
-        return runtime.lock.withLock {
+        val (inMemoryCombined, activeMap, inMemoryEnough) = runtime.lock.withLock {
             val activeList = runtime.activeRunIds.mapNotNull { activeRuns[it]?.snapshotRun() }
                 .sortedBy { it.runNumber }
+            val activeById = activeList.associateBy { it.runId }
             val combined = ArrayList<ExecutionRun>(runtime.history.size + activeList.size)
             combined.addAll(runtime.history)
             combined.addAll(activeList)
-            if (combined.size <= limit) {
-                combined
-            } else {
-                combined.takeLast(limit)
+            val enough = limit <= combined.size || combined.size < properties.historyCapacityPerTask
+            Triple(combined, activeById, enough)
+        }
+
+        val persistence = persistenceService
+        if (!inMemoryEnough && persistence != null && persistence.isAvailable()) {
+            val dbRuns = runCatching { persistence.findHistory(taskId, limit) }
+                .onFailure { ex ->
+                    log.warn(
+                        "Failed to query history for task '{}' from database: {}",
+                        taskId,
+                        ex.message
+                    )
+                }
+                .getOrNull()
+            if (dbRuns != null) {
+                val mergedById = LinkedHashMap<String, ExecutionRun>(dbRuns.size + activeMap.size)
+                for (run in dbRuns) {
+                    mergedById[run.runId] = activeMap[run.runId] ?: run
+                }
+                for ((runId, activeRun) in activeMap) {
+                    mergedById.putIfAbsent(runId, activeRun)
+                }
+                val sorted = mergedById.values.sortedBy { it.runNumber }
+                return if (sorted.size <= limit) sorted else sorted.takeLast(limit)
             }
+        }
+
+        return if (inMemoryCombined.size <= limit) {
+            inMemoryCombined
+        } else {
+            inMemoryCombined.takeLast(limit)
         }
     }
 
@@ -401,6 +538,7 @@ class ExecutionEngine private constructor(
         }
         scheduler.shutdown()
         virtualExecutor.shutdownNow()
+        logFlushExecutor.shutdown()
     }
 
     private fun validateDefinition(definition: TaskDefinition) {
@@ -691,6 +829,14 @@ class ExecutionEngine private constructor(
             if (runtime.activeRunIds.size >= perTaskLimit) {
                 if (!failOnBusy) {
                     runtime.skippedRuns++
+                    runCatching { persistenceService?.incrementSkippedRuns(definitionSnapshot.id) }
+                        .onFailure { ex ->
+                            log.warn(
+                                "Failed to persist skippedRuns for '{}': {}",
+                                definitionSnapshot.id,
+                                ex.message
+                            )
+                        }
                     return null
                 }
                 val errorCode = if (definitionSnapshot.overlapPolicy == OverlapPolicy.SKIP) {
@@ -707,6 +853,14 @@ class ExecutionEngine private constructor(
             if (!globalSemaphore.tryAcquire()) {
                 if (!failOnBusy) {
                     runtime.skippedRuns++
+                    runCatching { persistenceService?.incrementSkippedRuns(definitionSnapshot.id) }
+                        .onFailure { ex ->
+                            log.warn(
+                                "Failed to persist skippedRuns for '{}': {}",
+                                definitionSnapshot.id,
+                                ex.message
+                            )
+                        }
                     return null
                 }
                 throw ExecutionException(
@@ -731,10 +885,19 @@ class ExecutionEngine private constructor(
                 chainDepth = chainDepth,
                 triggerEvent = triggerEvent
             )
-            handle = ActiveRunHandle(runId = runId, taskId = definitionSnapshot.id, initialRun = pendingRun, stepDepsByIndex = parseStepDependencies(definitionSnapshot))
+            handle = ActiveRunHandle(
+                runId = runId,
+                taskId = definitionSnapshot.id,
+                initialRun = pendingRun,
+                stepDepsByIndex = parseStepDependencies(definitionSnapshot)
+            )
             runtime.activeRunIds.add(runId)
             runtime.totalRuns++
             activeRuns[runId] = handle
+
+            val countersSnapshot = runtime.toCountersSnapshotLocked()
+            runCatching { persistenceService?.saveRunDispatched(pendingRun, countersSnapshot) }
+                .onFailure { ex -> log.warn("Failed to persist dispatched run '{}': {}", runId, ex.message) }
         }
 
         try {
@@ -847,6 +1010,16 @@ class ExecutionEngine private constructor(
                 resolvedHostname = resolvedTarget.hostname
                 val resolvedRunning = handle.markRunning(targetAgentId, resolvedHostname)
                 notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(resolvedRunning))
+                if (!runtime.removed) {
+                    runCatching { persistenceService?.saveRunState(resolvedRunning) }
+                        .onFailure { ex ->
+                            log.warn(
+                                "Failed to persist RUNNING state for '{}': {}",
+                                handle.runId,
+                                ex.message
+                            )
+                        }
+                }
 
                 val execContext = ExecutionContext(
                     runId = handle.runId,
@@ -927,11 +1100,15 @@ class ExecutionEngine private constructor(
                             val truncatedErr = errorMessage?.take(MAX_STEP_ERROR_CHARS)
                             val updated = handle.onStepEnd(index, name, status, attempts, summary, truncatedErr)
                             notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(updated))
+                            scheduleAsyncLogFlush(runtime, handle)
                         },
                         onLogChunk = { stepIndex, stream, text, timestamp ->
                             val chunk = handle.appendLogChunk(stepIndex, stream, text, timestamp)
                             if (chunk != null) {
                                 notifyRunListeners(handle.runId, WorkflowRunStreamEvent.LogChunk(chunk))
+                                if (chunk.seq % LOG_FLUSH_CHUNK_INTERVAL == 0L) {
+                                    scheduleAsyncLogFlush(runtime, handle)
+                                }
                             }
                         }
                     )
@@ -1082,6 +1259,36 @@ class ExecutionEngine private constructor(
         completeRun(runtime, handle, finalRun)
     }
 
+    private fun scheduleAsyncLogFlush(runtime: TaskRuntime, handle: ActiveRunHandle) {
+        val persistence = persistenceService ?: return
+        if (shuttingDown.get() || runtime.removed || !persistence.isAvailable()) {
+            return
+        }
+        if (!handle.logFlushPending.compareAndSet(false, true)) {
+            return
+        }
+        runCatching {
+            logFlushExecutor.submit {
+                handle.logFlushPending.set(false)
+                if (shuttingDown.get() || runtime.removed) {
+                    return@submit
+                }
+                val pending = handle.snapshotUnflushedLogs()
+                if (pending.isEmpty()) {
+                    return@submit
+                }
+                runCatching {
+                    persistence.flushLogChunks(handle.runId, pending)
+                    handle.markLogsFlushed(pending.last().seq)
+                }.onFailure { ex ->
+                    log.debug("Best-effort async log flush skipped for run '{}': {}", handle.runId, ex.message)
+                }
+            }
+        }.onFailure {
+            handle.logFlushPending.set(false)
+        }
+    }
+
     private fun extractHostFunctionMap(value: Any?): Map<String, HostFunction>? {
         val rawMap = value as? Map<*, *> ?: return null
         if (rawMap.isEmpty()) {
@@ -1104,6 +1311,7 @@ class ExecutionEngine private constructor(
         val persistedRun: ExecutionRun
         val finalLogs = handle.snapshotAllLogs()
         val evictedRunIds = ArrayList<String>()
+        var skipDbLogs = false
 
         try {
             persistedRun = runtime.lock.withLock {
@@ -1135,7 +1343,33 @@ class ExecutionEngine private constructor(
                         evictedRunIds.add(runtime.history.removeFirst().runId)
                     }
                 }
+                if (runtime.removed) {
+                    skipDbLogs = true
+                } else {
+                    val countersSnapshot = runtime.toCountersSnapshotLocked()
+                    runCatching { persistenceService?.saveRunCompletedMetadata(adjustedRun, countersSnapshot) }
+                        .onFailure { ex ->
+                            log.error(
+                                "Failed to persist completion metadata for run '{}': {}",
+                                handle.runId,
+                                ex.message,
+                                ex
+                            )
+                        }
+                }
                 adjustedRun
+            }
+
+            if (!skipDbLogs) {
+                val remainingLogs = handle.snapshotUnflushedLogs()
+                if (remainingLogs.isNotEmpty()) {
+                    runCatching {
+                        persistenceService?.flushLogChunks(handle.runId, remainingLogs)
+                        handle.markLogsFlushed(remainingLogs.last().seq)
+                    }.onFailure { ex ->
+                        log.warn("Failed to flush terminal log chunks for run '{}': {}", handle.runId, ex.message)
+                    }
+                }
             }
 
             for (evictedId in evictedRunIds) {
@@ -1371,6 +1605,7 @@ class ExecutionEngine private constructor(
         private val stepDepsByIndex: Map<Int, List<String>> = emptyMap()
     ) {
         val cancelled = AtomicBoolean(false)
+        val logFlushPending = AtomicBoolean(false)
 
         @Volatile
         var future: Future<*>? = null
@@ -1383,6 +1618,7 @@ class ExecutionEngine private constructor(
         private val logChunks = ArrayList<StepLogChunk>()
         private var nextLogSeq: Long = 0L
         private var totalLogChars: Int = 0
+        private var flushedLogSeq: Long = 0L
 
         @Volatile
         private var currentRun: ExecutionRun = initialRun
@@ -1502,6 +1738,24 @@ class ExecutionEngine private constructor(
             }
         }
 
+        fun snapshotUnflushedLogs(): List<StepLogChunk> {
+            return stepLock.withLock {
+                if (logChunks.isEmpty() || nextLogSeq <= flushedLogSeq) {
+                    emptyList()
+                } else {
+                    logChunks.filter { it.seq > flushedLogSeq }
+                }
+            }
+        }
+
+        fun markLogsFlushed(maxSeq: Long) {
+            stepLock.withLock {
+                if (maxSeq > flushedLogSeq) {
+                    flushedLogSeq = maxSeq
+                }
+            }
+        }
+
         fun snapshotAllLogs(): List<StepLogChunk> {
             return stepLock.withLock { logChunks.toList() }
         }
@@ -1562,6 +1816,21 @@ class ExecutionEngine private constructor(
         var lastChangedOutput: Any? = null
         var lastChangedAt: Instant? = null
 
+        fun toCountersSnapshotLocked(): RuntimeCountersSnapshot {
+            return RuntimeCountersSnapshot(
+                nextRunNumber = nextRunNumber,
+                totalRuns = totalRuns,
+                succeededRuns = succeededRuns,
+                failedRuns = failedRuns,
+                cancelledRuns = cancelledRuns,
+                skippedRuns = skippedRuns,
+                hasLastSucceededOutput = hasLastSucceededOutput,
+                lastSucceededOutput = lastSucceededOutput,
+                lastChangedOutput = lastChangedOutput,
+                lastChangedAt = lastChangedAt
+            )
+        }
+
         fun toSnapshotLocked(activeRunSnapshots: List<ExecutionRun> = emptyList()): TaskSnapshot {
             val combined = ArrayList<ExecutionRun>(history.size + activeRunSnapshots.size)
             combined.addAll(history)
@@ -1607,5 +1876,6 @@ class ExecutionEngine private constructor(
         private const val MAX_RUN_LOG_CHUNKS = 4_000
         private const val MAX_RUN_LOG_CHARS = 1_048_576
         private const val MAX_AGENT_TAGS = 16
+        private const val LOG_FLUSH_CHUNK_INTERVAL = 50L
     }
 }
