@@ -377,8 +377,6 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       cancelDelete: 'Cancel',
     },
     editorTitle: 'TypeScript Script Editor',
-    editorHint:
-      'Supports defineWorkflow(...) DSL and Agent shell capability; transpiled to ES6 and executed on the target Agent',
     tsDiagnosticsError:
       'Fix TypeScript diagnostics before deploying or running.',
     validationPassed: 'Script passed TypeScript and syntax validation.',

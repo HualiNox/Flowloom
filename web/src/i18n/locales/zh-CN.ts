@@ -352,7 +352,6 @@ export const ZH_CN_MESSAGES = {
       cancelDelete: '取消',
     },
     editorTitle: 'TypeScript 脚本工作区',
-    editorHint: '支持 defineWorkflow(...) 声明式 DSL 与 Agent shell 能力，保存与运行前转译为 ES6 并下发至目标 Agent 执行',
     tsDiagnosticsError: '请先修复 TypeScript 编译诊断错误后再保存或运行。',
     validationPassed: '语法校验通过（TypeScript 编译与语法检查均无误）。',
     validationDslPassed: 'DSL 语法校验通过，已解析 {steps} 个步骤并同步配置。',

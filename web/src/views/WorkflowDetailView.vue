@@ -1207,9 +1207,6 @@ onUnmounted(() => {
 
         <div class="bk-code-main">
           <div class="bk-code-bar">
-            <span class="bk-code-bar__hint">
-              {{ t('workflows.editorHint') }}
-            </span>
             <div class="bk-code-bar__actions">
               <FlButton
                 variant="secondary"
@@ -1836,17 +1833,12 @@ onUnmounted(() => {
 .bk-code-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 10px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);
-}
-
-.bk-code-bar__hint {
-  font-size: 12px;
-  color: var(--fl-fg-muted);
 }
 
 .bk-code-bar__actions {
