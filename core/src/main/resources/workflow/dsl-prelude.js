@@ -389,6 +389,8 @@
     var ctx = {
       runId: execMeta.runId,
       taskId: execMeta.taskId,
+      runNumber: typeof execMeta.runNumber === 'number' ? execMeta.runNumber : 0,
+      message: execMeta.message || null,
       agentId: execMeta.agentId || null,
       triggerSource: execMeta.triggerSource,
       chainDepth: execMeta.chainDepth,

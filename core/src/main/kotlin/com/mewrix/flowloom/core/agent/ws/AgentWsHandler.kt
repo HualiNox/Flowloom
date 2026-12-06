@@ -22,7 +22,7 @@ import tools.jackson.databind.ObjectMapper
  * Agent 主 WebSocket 连接处理器。
  *
  * 负责解密 Agent 上行二进制帧、将 `heartbeat` 与 `metadata` 请求路由至 [AgentService] 并回传加密 ACK 帧，
- * 将远程登录终端帧转发至 [AgentTerminalRelayService]，以及将远端工作流执行上报与宿主 RPC 帧路由至 [AgentWorkflowRelayService]。
+ * 将远程登录终端帧转发至 [AgentTerminalRelayService]，以及将远端工作流执行上报、实时日志与宿主 RPC 帧路由至 [AgentWorkflowRelayService]。
  */
 @Component
 class AgentWsHandler(
@@ -114,6 +114,12 @@ class AgentWsHandler(
             )
 
             "workflow_step" -> agentWorkflowRelayService.handleWorkflowStep(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                frame = clientFrame
+            )
+
+            "workflow_log" -> agentWorkflowRelayService.handleWorkflowLog(
                 agentId = agentId,
                 agentWsSessionId = session.id,
                 frame = clientFrame

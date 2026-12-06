@@ -2,6 +2,15 @@ package com.mewrix.flowloom.core.execution
 
 import com.mewrix.flowloom.core.script.HostFunction
 import com.mewrix.flowloom.core.script.ScriptLogEntry
+import java.time.Instant
+
+/**
+ * 解析后的在线执行目标设备信息。
+ */
+data class ResolvedExecutionTarget(
+    val agentId: String,
+    val hostname: String? = null
+)
 
 /**
  * 下发至远端 Agent 执行的单次工作流请求载荷与回调句柄。
@@ -28,7 +37,13 @@ data class RemoteWorkflowExecutionRequest(
         attempts: Int,
         output: Any?,
         errorMessage: String?
-    ) -> Unit
+    ) -> Unit,
+    val onLogChunk: (
+        stepIndex: Int?,
+        stream: LogStreamType,
+        text: String,
+        timestamp: Instant
+    ) -> Unit = { _, _, _, _ -> }
 )
 
 /**
@@ -57,7 +72,12 @@ interface RemoteWorkflowExecutor {
      *
      * @throws ExecutionException 未配置默认设备、设备不存在或设备离线时抛出，绝不回退 Core 本地执行
      */
-    fun resolveTargetAgentId(requestedAgentId: String?): String
+    fun resolveTarget(requestedAgentId: String?): ResolvedExecutionTarget
+
+    /**
+     * 兼容方法：解析目标执行设备 ID。
+     */
+    fun resolveTargetAgentId(requestedAgentId: String?): String = resolveTarget(requestedAgentId).agentId
 
     /**
      * 将工作流脚本与上下文下发至目标 Agent 执行并等待结果返回。

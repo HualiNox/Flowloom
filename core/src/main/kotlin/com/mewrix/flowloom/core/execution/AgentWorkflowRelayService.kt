@@ -27,7 +27,7 @@ import java.util.concurrent.TimeoutException
 /**
  * 基于 Agent 加密 WebSocket 主信道的远端工作流执行中继服务：
  * - 解析目标执行设备（显式 `agentId` -> 实例默认执行设备）并校验在线加密 WS 会话，绝不回退至 Core 本地执行；
- * - 下发 `workflow_execute` / `workflow_cancel` 控制帧，并接收 Agent 实时上报的 `workflow_step` 与最终 `workflow_result`；
+ * - 下发 `workflow_execute` / `workflow_cancel` 控制帧，并接收 Agent 实时上报的 `workflow_step`、`workflow_log` 与最终 `workflow_result`；
  * - 在独立虚拟线程上处理 Agent 回调的 `workflow_host_call` 控制面 RPC（`emitEvent` / `triggerTask` 等），避免阻塞 WS 收帧线程；
  * - 监听 [AgentWsDisconnectedEvent]，在设备断连时立即终止该设备上所有运行中的工作流并标记为 [ExecutionErrorCode.AGENT_DISCONNECTED]。
  */
@@ -52,6 +52,12 @@ class AgentWorkflowRelayService(
             output: Any?,
             errorMessage: String?
         ) -> Unit,
+        val onLogChunk: (
+            stepIndex: Int?,
+            stream: LogStreamType,
+            text: String,
+            timestamp: Instant
+        ) -> Unit,
         val completion: CompletableFuture<RemoteWorkflowExecutionResult> = CompletableFuture()
     )
 
@@ -59,7 +65,7 @@ class AgentWorkflowRelayService(
     private val activeRuns = ConcurrentHashMap<String, ActiveRemoteRun>()
     private val hostCallExecutor: ExecutorService = Executors.newVirtualThreadPerTaskExecutor()
 
-    override fun resolveTargetAgentId(requestedAgentId: String?): String {
+    override fun resolveTarget(requestedAgentId: String?): ResolvedExecutionTarget {
         val normalizedId = requestedAgentId?.trim()?.takeIf { it.isNotEmpty() }
         val resolved = agentService.resolveExecutionAgent(normalizedId)
         if (resolved.errorCode != CommonErrorCode.OK || resolved.data == null) {
@@ -91,7 +97,10 @@ class AgentWorkflowRelayService(
                 "Target execution device '$label' (${targetAgent.id}) is offline or not connected over WebSocket"
             )
         }
-        return targetAgent.id
+        return ResolvedExecutionTarget(
+            agentId = targetAgent.id,
+            hostname = targetAgent.hostname?.takeIf { it.isNotBlank() }
+        )
     }
 
     override fun execute(request: RemoteWorkflowExecutionRequest): RemoteWorkflowExecutionResult {
@@ -107,7 +116,8 @@ class AgentWorkflowRelayService(
             agentWsSessionId = activeSession.session.id,
             hostTargets = request.hostTargets,
             onStepBegin = request.onStepBegin,
-            onStepEnd = request.onStepEnd
+            onStepEnd = request.onStepEnd,
+            onLogChunk = request.onLogChunk
         )
         activeRuns[request.runId] = remoteRun
 
@@ -222,6 +232,31 @@ class AgentWorkflowRelayService(
                     log.debug("Failed to process workflow step end callback: runId={}", runId, ex)
                 }
             }
+        }
+    }
+
+    /**
+     * 处理 Agent 上报的工作流步骤级实时流式终端日志帧（`workflow_log`）。
+     */
+    fun handleWorkflowLog(agentId: String, agentWsSessionId: String, frame: AgentWsClientFrame) {
+        val runId = frame.runId?.takeIf { it.isNotBlank() } ?: return
+        val remoteRun = activeRuns[runId] ?: return
+        if (remoteRun.agentId != agentId || remoteRun.agentWsSessionId != agentWsSessionId) {
+            return
+        }
+
+        val text = frame.text?.takeIf { it.isNotEmpty() } ?: return
+        val stream = frame.stream?.uppercase()?.let { raw ->
+            runCatching { LogStreamType.valueOf(raw) }.getOrNull()
+        } ?: LogStreamType.STDOUT
+        val timestamp = frame.timestamp?.let { ts ->
+            runCatching { Instant.parse(ts) }.getOrNull()
+        } ?: Instant.now()
+
+        runCatching {
+            remoteRun.onLogChunk(frame.stepIndex, stream, text, timestamp)
+        }.onFailure { ex ->
+            log.debug("Failed to process workflow log chunk callback: runId={}", runId, ex)
         }
     }
 

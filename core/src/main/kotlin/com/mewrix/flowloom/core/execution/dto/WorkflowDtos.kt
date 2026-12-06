@@ -2,6 +2,7 @@ package com.mewrix.flowloom.core.execution.dto
 
 import com.mewrix.flowloom.core.execution.ExecutionRun
 import com.mewrix.flowloom.core.execution.OverlapPolicy
+import com.mewrix.flowloom.core.execution.StepLogChunk
 import com.mewrix.flowloom.core.execution.TaskSnapshot
 
 /**
@@ -90,7 +91,8 @@ data class ToggleWorkflowEnabledRequest(
 data class RunWorkflowRequest(
     val bindings: Map<String, Any?> = emptyMap(),
     val async: Boolean = false,
-    val agentId: String? = null
+    val agentId: String? = null,
+    val message: String? = null
 )
 
 /**
@@ -154,6 +156,15 @@ data class WorkflowListResponse(
  */
 data class WorkflowHistoryResponse(
     val items: List<ExecutionRun>
+)
+
+/**
+ * 工作流单次运行步骤级终端日志分片查询响应体。
+ */
+data class WorkflowRunLogsResponse(
+    val runId: String,
+    val chunks: List<StepLogChunk>,
+    val nextSeq: Long
 )
 
 /**

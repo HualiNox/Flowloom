@@ -25,7 +25,7 @@ data class AgentWsClientFrame(
     val dataB64: String? = null,
     val exitCode: Int? = null,
     val reason: String? = null,
-    // 远程工作流执行上报与宿主 RPC 调用字段
+    // 远程工作流执行上报、实时终端日志与宿主 RPC 调用字段
     val runId: String? = null,
     val stepPhase: String? = null,
     val stepIndex: Int? = null,
@@ -34,6 +34,9 @@ data class AgentWsClientFrame(
     val attempts: Int? = null,
     val output: Any? = null,
     val errorMessage: String? = null,
+    val stream: String? = null,
+    val text: String? = null,
+    val timestamp: String? = null,
     val target: String? = null,
     val method: String? = null,
     val args: List<Any?>? = null,

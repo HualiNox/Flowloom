@@ -11,6 +11,7 @@ import com.mewrix.flowloom.core.execution.dto.ValidateWorkflowScriptResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowDefinitionResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
+import com.mewrix.flowloom.core.execution.dto.WorkflowRunLogsResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
@@ -18,6 +19,7 @@ import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
 import com.mewrix.flowloom.core.script.ScriptLimits
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.ExceptionHandler
@@ -30,11 +32,17 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
+import tools.jackson.databind.ObjectMapper
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * 控制台管理员侧工作流与任务执行引擎接口控制器（受管理员会话拦截器与引导门禁保护）。
@@ -45,7 +53,8 @@ class WorkflowController(
     private val executionEngine: ExecutionEngine,
     private val workflowDslRuntime: WorkflowDslRuntime,
     private val workflowDtsProvider: WorkflowDtsProvider,
-    private val apiResponseFactory: ApiResponseFactory
+    private val apiResponseFactory: ApiResponseFactory,
+    private val objectMapper: ObjectMapper
 ) {
 
     /** 获取由 Core 下发的工作流脚本运行时 TypeScript 类型声明集合 */
@@ -125,12 +134,15 @@ class WorkflowController(
         val launch = executionEngine.submitManual(
             taskId = workflowId,
             extraBindings = bindings,
-            agentIdOverride = request?.agentId
+            agentIdOverride = request?.agentId,
+            message = request?.message
         )
         if (request?.async == true) {
             val activeSnapshot = executionEngine.getRun(launch.runId) ?: ExecutionRun(
                 runId = launch.runId,
                 taskId = launch.taskId,
+                runNumber = launch.runNumber,
+                message = request.message?.trim()?.takeIf { it.isNotEmpty() },
                 agentId = request.agentId?.trim()?.takeIf { it.isNotEmpty() } ?: definition?.agentId,
                 triggerSource = TriggerSource.MANUAL,
                 status = ExecutionStatus.PENDING,
@@ -161,6 +173,105 @@ class WorkflowController(
         val run = executionEngine.getRun(runId)
             ?: throw ExecutionException(ExecutionErrorCode.RUN_NOT_FOUND, "Execution run not found: $runId")
         return okNoStore(run)
+    }
+
+    @GetMapping("/runs/{runId}/logs")
+    fun getWorkflowRunLogs(
+        @PathVariable runId: String,
+        @RequestParam(defaultValue = "0") afterSeq: Long,
+        @RequestParam(required = false) stepIndex: Int?
+    ): ResponseEntity<ApiResponse<WorkflowRunLogsResponse>> {
+        val safeAfterSeq = afterSeq.coerceAtLeast(0L)
+        val chunks = executionEngine.getRunLogs(runId, safeAfterSeq, stepIndex)
+            ?: throw ExecutionException(ExecutionErrorCode.RUN_NOT_FOUND, "Execution run not found: $runId")
+        val nextSeq = chunks.lastOrNull()?.seq ?: safeAfterSeq
+        return okNoStore(
+            WorkflowRunLogsResponse(
+                runId = runId,
+                chunks = chunks,
+                nextSeq = nextSeq
+            )
+        )
+    }
+
+    /**
+     * 实时推送工作流单次运行的步骤进展与步骤级流式终端日志（SSE）。
+     * 事件类型：`snapshot`（初始全量运行状态 + 已有日志）、`step`（步骤/状态更新）、`log`（增量日志分片）、`done`（运行终态）。
+     */
+    @GetMapping("/runs/{runId}/stream", produces = [MediaType.TEXT_EVENT_STREAM_VALUE])
+    fun streamWorkflowRun(
+        @PathVariable runId: String
+    ): ResponseEntity<SseEmitter> {
+        val emitter = SseEmitter(0L)
+        val emitLock = ReentrantLock()
+        val closed = AtomicBoolean(false)
+        val doneSent = AtomicBoolean(false)
+        val subscriptionRef = AtomicReference<AutoCloseable?>()
+
+        fun cleanup() {
+            if (closed.compareAndSet(false, true)) {
+                subscriptionRef.getAndSet(null)?.close()
+            }
+        }
+
+        fun sendEvent(name: String, payload: Any, completeAfter: Boolean = false) {
+            emitLock.withLock {
+                if (closed.get()) {
+                    return
+                }
+                if (completeAfter && !doneSent.compareAndSet(false, true)) {
+                    return
+                }
+                try {
+                    val json = objectMapper.writeValueAsString(payload)
+                    emitter.send(SseEmitter.event().name(name).data(json))
+                    if (completeAfter) {
+                        closed.set(true)
+                        subscriptionRef.getAndSet(null)?.close()
+                        emitter.complete()
+                    }
+                } catch (_: Exception) {
+                    cleanup()
+                    runCatching { emitter.complete() }
+                }
+            }
+        }
+
+        emitter.onCompletion { cleanup() }
+        emitter.onTimeout {
+            cleanup()
+            runCatching { emitter.complete() }
+        }
+        emitter.onError { cleanup() }
+
+        val subscription = emitLock.withLock {
+            executionEngine.subscribeRun(runId) { event ->
+                when (event) {
+                    is WorkflowRunStreamEvent.Snapshot ->
+                        sendEvent("snapshot", mapOf("run" to event.run, "logs" to event.logs))
+
+                    is WorkflowRunStreamEvent.StepUpdate ->
+                        sendEvent("step", mapOf("run" to event.run))
+
+                    is WorkflowRunStreamEvent.LogChunk ->
+                        sendEvent("log", event.chunk)
+
+                    is WorkflowRunStreamEvent.Done ->
+                        sendEvent("done", mapOf("run" to event.run), completeAfter = true)
+                }
+            }
+        } ?: return ResponseEntity.status(HttpStatus.NOT_FOUND).build()
+
+        if (closed.get()) {
+            subscription.close()
+        } else {
+            subscriptionRef.set(subscription)
+        }
+
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noCache().noTransform())
+            .header("X-Accel-Buffering", "no")
+            .body(emitter)
     }
 
     @PostMapping("/runs/{runId}/cancel")

@@ -77,6 +77,49 @@ enum class StepStatus {
 }
 
 /**
+ * 步骤级流式终端日志来源类型。
+ */
+enum class LogStreamType {
+    STDOUT,
+    STDERR,
+    SYSTEM,
+    CONSOLE
+}
+
+/**
+ * 归属于工作流单次运行的流式终端日志分片（保留原始 ANSI 转义序列）。
+ */
+data class StepLogChunk(
+    val seq: Long,
+    val stepIndex: Int?,
+    val stream: LogStreamType,
+    val text: String,
+    val timestamp: Instant
+)
+
+/**
+ * 面向实时订阅者（如 SSE）推送的工作流运行事件。
+ */
+sealed interface WorkflowRunStreamEvent {
+    data class Snapshot(
+        val run: ExecutionRun,
+        val logs: List<StepLogChunk>
+    ) : WorkflowRunStreamEvent
+
+    data class StepUpdate(
+        val run: ExecutionRun
+    ) : WorkflowRunStreamEvent
+
+    data class LogChunk(
+        val chunk: StepLogChunk
+    ) : WorkflowRunStreamEvent
+
+    data class Done(
+        val run: ExecutionRun
+    ) : WorkflowRunStreamEvent
+}
+
+/**
  * 工作流单步执行轨迹记录。
  *
  * @property index 步骤在流水线中的顺序索引（从 0 开始）
@@ -147,7 +190,10 @@ data class ExecutionEvent(
 data class ExecutionRun(
     val runId: String,
     val taskId: String,
+    val runNumber: Long = 0L,
+    val message: String? = null,
     val agentId: String? = null,
+    val agentHostname: String? = null,
     val triggerSource: TriggerSource,
     val status: ExecutionStatus,
     val startedAt: Instant,
@@ -165,16 +211,28 @@ data class ExecutionRun(
 )
 
 /**
+ * 目录页构建历史柱状条所需的轻量级单次运行摘要。
+ */
+data class RecentRunSummary(
+    val runId: String,
+    val runNumber: Long,
+    val status: ExecutionStatus,
+    val durationMs: Long? = null,
+    val startedAt: Instant
+)
+
+/**
  * 异步派发任务后返回的运行句柄。
  */
 data class ExecutionLaunch(
     val runId: String,
     val taskId: String,
+    val runNumber: Long = 0L,
     val completion: CompletableFuture<ExecutionRun>
 )
 
 /**
- * 任务聚合运行快照（含高频轮询变更摘要）。
+ * 任务聚合运行快照（含高频轮询变更摘要与近期构建历史条）。
  */
 data class TaskSnapshot(
     val taskId: String,
@@ -186,6 +244,7 @@ data class TaskSnapshot(
     val cancelledRuns: Long,
     val skippedRuns: Long,
     val lastRun: ExecutionRun?,
+    val recentRuns: List<RecentRunSummary> = emptyList(),
     val lastSucceededOutput: Any?,
     val lastChangedOutput: Any?,
     val lastChangedAt: Instant?
@@ -197,6 +256,8 @@ data class TaskSnapshot(
 data class ExecutionContext(
     val runId: String,
     val taskId: String,
+    val runNumber: Long = 0L,
+    val message: String? = null,
     val agentId: String? = null,
     val triggerSource: TriggerSource,
     val chainDepth: Int,

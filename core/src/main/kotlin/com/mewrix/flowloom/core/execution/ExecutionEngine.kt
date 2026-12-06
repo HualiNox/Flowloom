@@ -21,6 +21,7 @@ import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -93,6 +94,8 @@ class ExecutionEngine private constructor(
     private val eventIndex = ConcurrentHashMap<String, MutableSet<String>>()
     private val activeRuns = ConcurrentHashMap<String, ActiveRunHandle>()
     private val runHistoryIndex = ConcurrentHashMap<String, ExecutionRun>()
+    private val runLogHistory = ConcurrentHashMap<String, List<StepLogChunk>>()
+    private val runListeners = ConcurrentHashMap<String, CopyOnWriteArrayList<(WorkflowRunStreamEvent) -> Unit>>()
     private val globalSemaphore = Semaphore(properties.maxConcurrentRuns)
 
     private val virtualExecutor: ExecutorService = Executors.newVirtualThreadPerTaskExecutor()
@@ -176,7 +179,10 @@ class ExecutionEngine private constructor(
             }
         }
 
-        historyIdsSnapshot.forEach { runHistoryIndex.remove(it) }
+        historyIdsSnapshot.forEach {
+            runHistoryIndex.remove(it)
+            runLogHistory.remove(it)
+        }
         if (cancelActive) {
             activeRunIdsSnapshot.forEach { cancelRun(it) }
         }
@@ -214,7 +220,8 @@ class ExecutionEngine private constructor(
     fun submitManual(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
-        agentIdOverride: String? = null
+        agentIdOverride: String? = null,
+        message: String? = null
     ): ExecutionLaunch {
         val runtime = tasks[taskId]
             ?: throw ExecutionException(ExecutionErrorCode.TASK_NOT_FOUND, "Task not found: $taskId")
@@ -225,7 +232,8 @@ class ExecutionEngine private constructor(
             chainDepth = 0,
             triggerEvent = null,
             failOnBusy = true,
-            agentIdOverride = agentIdOverride
+            agentIdOverride = agentIdOverride,
+            message = message
         ) ?: throw ExecutionException(
             ExecutionErrorCode.EXECUTION_CONCURRENCY_LIMIT,
             "Unable to dispatch task $taskId"
@@ -238,9 +246,10 @@ class ExecutionEngine private constructor(
     fun executeManual(
         taskId: String,
         extraBindings: Map<String, Any?> = emptyMap(),
-        agentIdOverride: String? = null
+        agentIdOverride: String? = null,
+        message: String? = null
     ): ExecutionRun {
-        return submitManual(taskId, extraBindings, agentIdOverride).completion.get()
+        return submitManual(taskId, extraBindings, agentIdOverride, message).completion.get()
     }
 
     /**
@@ -288,15 +297,70 @@ class ExecutionEngine private constructor(
     }
 
     /**
+     * 查询单次执行的步骤级流式终端日志分片（支持按 `afterSeq` 增量拉取与按 `stepIndex` 过滤）。
+     */
+    fun getRunLogs(
+        runId: String,
+        afterSeq: Long = 0L,
+        stepIndex: Int? = null
+    ): List<StepLogChunk>? {
+        activeRuns[runId]?.let { return it.snapshotLogs(afterSeq, stepIndex) }
+        if (!runHistoryIndex.containsKey(runId)) {
+            return null
+        }
+        return runLogHistory[runId].orEmpty().filter { chunk ->
+            chunk.seq > afterSeq && (stepIndex == null || chunk.stepIndex == stepIndex)
+        }
+    }
+
+    /**
+     * 订阅单次执行的实时步骤进展与终端日志流；若运行不存在返回 `null`。
+     */
+    fun subscribeRun(
+        runId: String,
+        listener: (WorkflowRunStreamEvent) -> Unit
+    ): AutoCloseable? {
+        val active = activeRuns[runId]
+        if (active == null) {
+            val historicalRun = runHistoryIndex[runId] ?: return null
+            val historicalLogs = runLogHistory[runId].orEmpty()
+            listener(WorkflowRunStreamEvent.Snapshot(historicalRun, historicalLogs))
+            listener(WorkflowRunStreamEvent.Done(historicalRun))
+            return AutoCloseable { }
+        }
+
+        val listeners = runListeners.computeIfAbsent(runId) { CopyOnWriteArrayList() }
+        listeners.add(listener)
+
+        val rechecked = activeRuns[runId]
+        if (rechecked == null) {
+            removeRunListener(runId, listener)
+            val historicalRun = runHistoryIndex[runId] ?: return null
+            val historicalLogs = runLogHistory[runId].orEmpty()
+            listener(WorkflowRunStreamEvent.Snapshot(historicalRun, historicalLogs))
+            listener(WorkflowRunStreamEvent.Done(historicalRun))
+            return AutoCloseable { }
+        }
+
+        val (runSnapshot, logsSnapshot) = rechecked.snapshotWithLogs()
+        listener(WorkflowRunStreamEvent.Snapshot(runSnapshot, logsSnapshot))
+        return AutoCloseable { removeRunListener(runId, listener) }
+    }
+
+    /**
      * 获取任务聚合运行快照。
      */
     fun getSnapshot(taskId: String): TaskSnapshot? {
         val runtime = tasks[taskId] ?: return null
-        return runtime.lock.withLock { runtime.toSnapshotLocked() }
+        return runtime.lock.withLock {
+            val activeList = runtime.activeRunIds.mapNotNull { activeRuns[it]?.snapshotRun() }
+                .sortedBy { it.runNumber }
+            runtime.toSnapshotLocked(activeList)
+        }
     }
 
     /**
-     * 获取任务近期执行历史（由旧到新顺序）。
+     * 获取任务近期执行历史（包含活跃中的运行，按递增构建号由旧到新顺序）。
      */
     fun getHistory(taskId: String, limit: Int = properties.historyCapacityPerTask): List<ExecutionRun> {
         val runtime = tasks[taskId] ?: return emptyList()
@@ -304,11 +368,15 @@ class ExecutionEngine private constructor(
             return emptyList()
         }
         return runtime.lock.withLock {
-            val size = runtime.history.size
-            if (size <= limit) {
-                runtime.history.toList()
+            val activeList = runtime.activeRunIds.mapNotNull { activeRuns[it]?.snapshotRun() }
+                .sortedBy { it.runNumber }
+            val combined = ArrayList<ExecutionRun>(runtime.history.size + activeList.size)
+            combined.addAll(runtime.history)
+            combined.addAll(activeList)
+            if (combined.size <= limit) {
+                combined
             } else {
-                runtime.history.toList().takeLast(limit)
+                combined.takeLast(limit)
             }
         }
     }
@@ -522,7 +590,8 @@ class ExecutionEngine private constructor(
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
         failOnBusy: Boolean,
-        agentIdOverride: String? = null
+        agentIdOverride: String? = null,
+        message: String? = null
     ): ExecutionLaunch? {
         if (shuttingDown.get()) {
             if (failOnBusy) {
@@ -541,18 +610,20 @@ class ExecutionEngine private constructor(
             )
         }
 
+        val normalizedMessage = message?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_RUN_MESSAGE_CHARS)
         val requestedAgentId = agentIdOverride?.trim()?.takeIf { it.isNotEmpty() }
             ?: runtime.definition.agentId?.trim()?.takeIf { it.isNotEmpty() }
 
         // 手动触发时先校验目标 Agent 可用性，未配置默认设备或目标离线时快速返回明确错误，不占用并发槽位
-        val preResolvedAgentId = if (failOnBusy) {
-            remoteWorkflowExecutor.resolveTargetAgentId(requestedAgentId)
+        val preResolvedTarget = if (failOnBusy) {
+            remoteWorkflowExecutor.resolveTarget(requestedAgentId)
         } else {
             null
         }
 
         val definitionSnapshot: TaskDefinition
         val runId: String
+        val runNumber: Long
         val startedAt = Instant.now()
         val handle: ActiveRunHandle
 
@@ -617,10 +688,14 @@ class ExecutionEngine private constructor(
             }
 
             runId = UUID.randomUUID().toString()
+            runNumber = ++runtime.nextRunNumber
             val pendingRun = ExecutionRun(
                 runId = runId,
                 taskId = definitionSnapshot.id,
-                agentId = preResolvedAgentId ?: requestedAgentId,
+                runNumber = runNumber,
+                message = normalizedMessage,
+                agentId = preResolvedTarget?.agentId ?: requestedAgentId,
+                agentHostname = preResolvedTarget?.hostname,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.PENDING,
                 startedAt = startedAt,
@@ -639,12 +714,14 @@ class ExecutionEngine private constructor(
                     runtime = runtime,
                     definition = definitionSnapshot,
                     handle = handle,
+                    runNumber = runNumber,
+                    message = normalizedMessage,
                     triggerSource = triggerSource,
                     extraBindings = extraBindings,
                     chainDepth = chainDepth,
                     triggerEvent = triggerEvent,
                     startedAt = startedAt,
-                    preResolvedAgentId = preResolvedAgentId,
+                    preResolvedTarget = preResolvedTarget,
                     requestedAgentId = requestedAgentId
                 )
             }
@@ -653,7 +730,10 @@ class ExecutionEngine private constructor(
             val failedRun = ExecutionRun(
                 runId = runId,
                 taskId = definitionSnapshot.id,
-                agentId = preResolvedAgentId ?: requestedAgentId,
+                runNumber = runNumber,
+                message = normalizedMessage,
+                agentId = preResolvedTarget?.agentId ?: requestedAgentId,
+                agentHostname = preResolvedTarget?.hostname,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.CANCELLED,
                 startedAt = startedAt,
@@ -678,6 +758,7 @@ class ExecutionEngine private constructor(
         return ExecutionLaunch(
             runId = runId,
             taskId = definitionSnapshot.id,
+            runNumber = runNumber,
             completion = handle.completion
         )
     }
@@ -686,19 +767,26 @@ class ExecutionEngine private constructor(
         runtime: TaskRuntime,
         definition: TaskDefinition,
         handle: ActiveRunHandle,
+        runNumber: Long,
+        message: String?,
         triggerSource: TriggerSource,
         extraBindings: Map<String, Any?>,
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
         startedAt: Instant,
-        preResolvedAgentId: String?,
+        preResolvedTarget: ResolvedExecutionTarget?,
         requestedAgentId: String?
     ) {
         handle.workerThread = Thread.currentThread()
-        handle.markRunning(preResolvedAgentId ?: requestedAgentId)
+        val initialRunning = handle.markRunning(
+            preResolvedTarget?.agentId ?: requestedAgentId,
+            preResolvedTarget?.hostname
+        )
+        notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(initialRunning))
 
         val startNanos = System.nanoTime()
-        var resolvedAgentId: String? = preResolvedAgentId ?: requestedAgentId
+        var resolvedAgentId: String? = preResolvedTarget?.agentId ?: requestedAgentId
+        var resolvedHostname: String? = preResolvedTarget?.hostname
         var finalRun: ExecutionRun
 
         try {
@@ -706,7 +794,10 @@ class ExecutionEngine private constructor(
                 finalRun = cancelledRun(
                     runId = handle.runId,
                     taskId = definition.id,
+                    runNumber = runNumber,
+                    message = message,
                     agentId = resolvedAgentId,
+                    agentHostname = resolvedHostname,
                     triggerSource = triggerSource,
                     startedAt = startedAt,
                     startNanos = startNanos,
@@ -714,13 +805,18 @@ class ExecutionEngine private constructor(
                     triggerEvent = triggerEvent
                 )
             } else {
-                val targetAgentId = preResolvedAgentId ?: remoteWorkflowExecutor.resolveTargetAgentId(requestedAgentId)
+                val resolvedTarget = preResolvedTarget ?: remoteWorkflowExecutor.resolveTarget(requestedAgentId)
+                val targetAgentId = resolvedTarget.agentId
                 resolvedAgentId = targetAgentId
-                handle.markRunning(targetAgentId)
+                resolvedHostname = resolvedTarget.hostname
+                val resolvedRunning = handle.markRunning(targetAgentId, resolvedHostname)
+                notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(resolvedRunning))
 
                 val execContext = ExecutionContext(
                     runId = handle.runId,
                     taskId = definition.id,
+                    runNumber = runNumber,
+                    message = message,
                     agentId = targetAgentId,
                     triggerSource = triggerSource,
                     chainDepth = chainDepth,
@@ -786,12 +882,20 @@ class ExecutionEngine private constructor(
                         enabledHosts = enabledHosts.toList(),
                         hostTargets = hostTargets,
                         onStepBegin = { index, name, attempt ->
-                            handle.onStepBegin(index, name, attempt)
+                            val updated = handle.onStepBegin(index, name, attempt)
+                            notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(updated))
                         },
                         onStepEnd = { index, name, status, attempts, output, errorMessage ->
                             val summary = serializeStepOutput(output)
                             val truncatedErr = errorMessage?.take(MAX_STEP_ERROR_CHARS)
-                            handle.onStepEnd(index, name, status, attempts, summary, truncatedErr)
+                            val updated = handle.onStepEnd(index, name, status, attempts, summary, truncatedErr)
+                            notifyRunListeners(handle.runId, WorkflowRunStreamEvent.StepUpdate(updated))
+                        },
+                        onLogChunk = { stepIndex, stream, text, timestamp ->
+                            val chunk = handle.appendLogChunk(stepIndex, stream, text, timestamp)
+                            if (chunk != null) {
+                                notifyRunListeners(handle.runId, WorkflowRunStreamEvent.LogChunk(chunk))
+                            }
                         }
                     )
                 )
@@ -805,7 +909,10 @@ class ExecutionEngine private constructor(
                     finalRun = cancelledRun(
                         runId = handle.runId,
                         taskId = definition.id,
+                        runNumber = runNumber,
+                        message = message,
                         agentId = resolvedAgentId,
+                        agentHostname = resolvedHostname,
                         triggerSource = triggerSource,
                         startedAt = startedAt,
                         startNanos = startNanos,
@@ -819,7 +926,10 @@ class ExecutionEngine private constructor(
                     finalRun = ExecutionRun(
                         runId = handle.runId,
                         taskId = definition.id,
+                        runNumber = runNumber,
+                        message = message,
                         agentId = resolvedAgentId,
+                        agentHostname = resolvedHostname,
                         triggerSource = triggerSource,
                         status = ExecutionStatus.SUCCEEDED,
                         startedAt = startedAt,
@@ -843,7 +953,10 @@ class ExecutionEngine private constructor(
                     finalRun = ExecutionRun(
                         runId = handle.runId,
                         taskId = definition.id,
+                        runNumber = runNumber,
+                        message = message,
                         agentId = resolvedAgentId,
+                        agentHostname = resolvedHostname,
                         triggerSource = triggerSource,
                         status = status,
                         startedAt = startedAt,
@@ -865,7 +978,10 @@ class ExecutionEngine private constructor(
             finalRun = cancelledRun(
                 runId = handle.runId,
                 taskId = definition.id,
+                runNumber = runNumber,
+                message = message,
                 agentId = resolvedAgentId,
+                agentHostname = resolvedHostname,
                 triggerSource = triggerSource,
                 startedAt = startedAt,
                 startNanos = startNanos,
@@ -879,7 +995,10 @@ class ExecutionEngine private constructor(
                 finalRun = cancelledRun(
                     runId = handle.runId,
                     taskId = definition.id,
+                    runNumber = runNumber,
+                    message = message,
                     agentId = resolvedAgentId,
+                    agentHostname = resolvedHostname,
                     triggerSource = triggerSource,
                     startedAt = startedAt,
                     startNanos = startNanos,
@@ -896,7 +1015,10 @@ class ExecutionEngine private constructor(
                 finalRun = ExecutionRun(
                     runId = handle.runId,
                     taskId = definition.id,
+                    runNumber = runNumber,
+                    message = message,
                     agentId = resolvedAgentId,
+                    agentHostname = resolvedHostname,
                     triggerSource = triggerSource,
                     status = ExecutionStatus.FAILED,
                     startedAt = startedAt,
@@ -937,7 +1059,8 @@ class ExecutionEngine private constructor(
         rawFinalRun: ExecutionRun
     ) {
         val persistedRun: ExecutionRun
-        var evictedRunId: String? = null
+        val finalLogs = handle.snapshotAllLogs()
+        val evictedRunIds = ArrayList<String>()
 
         try {
             persistedRun = runtime.lock.withLock {
@@ -966,30 +1089,36 @@ class ExecutionEngine private constructor(
                 if (!runtime.removed && properties.historyCapacityPerTask > 0) {
                     runtime.history.addLast(adjustedRun)
                     while (runtime.history.size > properties.historyCapacityPerTask) {
-                        evictedRunId = runtime.history.removeFirst().runId
+                        evictedRunIds.add(runtime.history.removeFirst().runId)
                     }
                 }
                 adjustedRun
             }
 
-            if (evictedRunId != null) {
-                runHistoryIndex.remove(evictedRunId)
+            for (evictedId in evictedRunIds) {
+                runHistoryIndex.remove(evictedId)
+                runLogHistory.remove(evictedId)
             }
             if (!runtime.removed && properties.historyCapacityPerTask > 0) {
                 runHistoryIndex[persistedRun.runId] = persistedRun
+                runLogHistory[persistedRun.runId] = finalLogs
             }
         } finally {
             activeRuns.remove(handle.runId)
             globalSemaphore.release()
         }
 
+        notifyRunListenersDone(handle.runId, persistedRun)
         handle.completion.complete(persistedRun)
     }
 
     private fun cancelledRun(
         runId: String,
         taskId: String,
+        runNumber: Long,
+        message: String?,
         agentId: String?,
+        agentHostname: String?,
         triggerSource: TriggerSource,
         startedAt: Instant,
         startNanos: Long,
@@ -1001,7 +1130,10 @@ class ExecutionEngine private constructor(
         return ExecutionRun(
             runId = runId,
             taskId = taskId,
+            runNumber = runNumber,
+            message = message,
             agentId = agentId,
+            agentHostname = agentHostname,
             triggerSource = triggerSource,
             status = ExecutionStatus.CANCELLED,
             startedAt = startedAt,
@@ -1020,6 +1152,8 @@ class ExecutionEngine private constructor(
         return mapOf(
             "runId" to context.runId,
             "taskId" to context.taskId,
+            "runNumber" to context.runNumber,
+            "message" to context.message,
             "agentId" to context.agentId,
             "triggerSource" to context.triggerSource.name,
             "chainDepth" to context.chainDepth,
@@ -1123,6 +1257,32 @@ class ExecutionEngine private constructor(
         return result
     }
 
+    private fun notifyRunListeners(runId: String, event: WorkflowRunStreamEvent) {
+        val listeners = runListeners[runId] ?: return
+        for (listener in listeners) {
+            runCatching { listener(event) }.onFailure { ex ->
+                log.debug("Workflow run stream listener failed: runId={}", runId, ex)
+            }
+        }
+    }
+
+    private fun notifyRunListenersDone(runId: String, finalRun: ExecutionRun) {
+        val listeners = runListeners.remove(runId) ?: return
+        val doneEvent = WorkflowRunStreamEvent.Done(finalRun)
+        for (listener in listeners) {
+            runCatching { listener(doneEvent) }.onFailure { ex ->
+                log.debug("Workflow run stream done listener failed: runId={}", runId, ex)
+            }
+        }
+    }
+
+    private fun removeRunListener(runId: String, listener: (WorkflowRunStreamEvent) -> Unit) {
+        runListeners.computeIfPresent(runId) { _, list ->
+            list.remove(listener)
+            if (list.isEmpty()) null else list
+        }
+    }
+
     private class ActiveRunHandle(
         val runId: String,
         val taskId: String,
@@ -1138,23 +1298,28 @@ class ExecutionEngine private constructor(
 
         private val stepLock = ReentrantLock()
         private val stepTraces = LinkedHashMap<Int, StepTrace>()
+        private val logChunks = ArrayList<StepLogChunk>()
+        private var nextLogSeq: Long = 0L
+        private var totalLogChars: Int = 0
 
         @Volatile
         private var currentRun: ExecutionRun = initialRun
         val completion = CompletableFuture<ExecutionRun>()
 
-        fun markRunning(agentId: String? = null) {
-            stepLock.withLock {
+        fun markRunning(agentId: String? = null, agentHostname: String? = null): ExecutionRun {
+            return stepLock.withLock {
                 currentRun = currentRun.copy(
                     agentId = agentId ?: currentRun.agentId,
+                    agentHostname = agentHostname ?: currentRun.agentHostname,
                     status = ExecutionStatus.RUNNING,
                     steps = snapshotStepsLocked()
                 )
+                currentRun
             }
         }
 
-        fun onStepBegin(index: Int, name: String, attempt: Int) {
-            stepLock.withLock {
+        fun onStepBegin(index: Int, name: String, attempt: Int): ExecutionRun {
+            return stepLock.withLock {
                 val existing = stepTraces[index]
                 val trace = if (existing != null) {
                     existing.copy(
@@ -1176,6 +1341,7 @@ class ExecutionEngine private constructor(
                 }
                 stepTraces[index] = trace
                 currentRun = currentRun.copy(steps = snapshotStepsLocked())
+                currentRun
             }
         }
 
@@ -1186,8 +1352,8 @@ class ExecutionEngine private constructor(
             attempts: Int,
             output: String?,
             errorMessage: String?
-        ) {
-            stepLock.withLock {
+        ): ExecutionRun {
+            return stepLock.withLock {
                 val now = Instant.now()
                 val existing = stepTraces[index]
                 val startedAt = existing?.startedAt ?: now
@@ -1208,7 +1374,56 @@ class ExecutionEngine private constructor(
                     errorMessage = errorMessage
                 )
                 currentRun = currentRun.copy(steps = snapshotStepsLocked())
+                currentRun
             }
+        }
+
+        fun appendLogChunk(
+            stepIndex: Int?,
+            stream: LogStreamType,
+            text: String,
+            timestamp: Instant
+        ): StepLogChunk? {
+            if (text.isEmpty()) {
+                return null
+            }
+            return stepLock.withLock {
+                if (logChunks.size >= MAX_RUN_LOG_CHUNKS || totalLogChars >= MAX_RUN_LOG_CHARS) {
+                    return@withLock null
+                }
+                val remaining = MAX_RUN_LOG_CHARS - totalLogChars
+                val clipped = if (text.length > remaining) text.take(remaining) else text
+                if (clipped.isEmpty()) {
+                    return@withLock null
+                }
+                nextLogSeq += 1L
+                totalLogChars += clipped.length
+                val chunk = StepLogChunk(
+                    seq = nextLogSeq,
+                    stepIndex = stepIndex,
+                    stream = stream,
+                    text = clipped,
+                    timestamp = timestamp
+                )
+                logChunks.add(chunk)
+                chunk
+            }
+        }
+
+        fun snapshotLogs(afterSeq: Long = 0L, stepIndex: Int? = null): List<StepLogChunk> {
+            return stepLock.withLock {
+                logChunks.filter { chunk ->
+                    chunk.seq > afterSeq && (stepIndex == null || chunk.stepIndex == stepIndex)
+                }
+            }
+        }
+
+        fun snapshotAllLogs(): List<StepLogChunk> {
+            return stepLock.withLock { logChunks.toList() }
+        }
+
+        fun snapshotWithLogs(): Pair<ExecutionRun, List<StepLogChunk>> {
+            return stepLock.withLock { currentRun to logChunks.toList() }
         }
 
         fun finalizeSteps(finalStatus: ExecutionStatus, errorMessage: String?): List<StepTrace> {
@@ -1251,6 +1466,7 @@ class ExecutionEngine private constructor(
         var scheduledFuture: ScheduledFuture<*>? = null
         val activeRunIds = LinkedHashSet<String>()
         val history = ArrayDeque<ExecutionRun>(historyCapacity.coerceAtLeast(1))
+        var nextRunNumber: Long = 0L
         var totalRuns: Long = 0L
         var succeededRuns: Long = 0L
         var failedRuns: Long = 0L
@@ -1262,7 +1478,20 @@ class ExecutionEngine private constructor(
         var lastChangedOutput: Any? = null
         var lastChangedAt: Instant? = null
 
-        fun toSnapshotLocked(): TaskSnapshot {
+        fun toSnapshotLocked(activeRunSnapshots: List<ExecutionRun> = emptyList()): TaskSnapshot {
+            val combined = ArrayList<ExecutionRun>(history.size + activeRunSnapshots.size)
+            combined.addAll(history)
+            combined.addAll(activeRunSnapshots)
+            val recent = combined.takeLast(RECENT_RUNS_LIMIT).map { run ->
+                RecentRunSummary(
+                    runId = run.runId,
+                    runNumber = run.runNumber,
+                    status = run.status,
+                    durationMs = run.durationMs,
+                    startedAt = run.startedAt
+                )
+            }
+            val latestRun = activeRunSnapshots.lastOrNull() ?: lastRun
             return TaskSnapshot(
                 taskId = definition.id,
                 enabled = definition.enabled,
@@ -1272,7 +1501,8 @@ class ExecutionEngine private constructor(
                 failedRuns = failedRuns,
                 cancelledRuns = cancelledRuns,
                 skippedRuns = skippedRuns,
-                lastRun = lastRun,
+                lastRun = latestRun,
+                recentRuns = recent,
                 lastSucceededOutput = lastSucceededOutput,
                 lastChangedOutput = lastChangedOutput,
                 lastChangedAt = lastChangedAt
@@ -1288,5 +1518,9 @@ class ExecutionEngine private constructor(
         private const val MAX_REMOTE_INSTRUCTIONS = 50_000_000L
         private const val MAX_STEP_OUTPUT_CHARS = 2_048
         private const val MAX_STEP_ERROR_CHARS = 1_024
+        private const val MAX_RUN_MESSAGE_CHARS = 200
+        private const val RECENT_RUNS_LIMIT = 30
+        private const val MAX_RUN_LOG_CHUNKS = 4_000
+        private const val MAX_RUN_LOG_CHARS = 1_048_576
     }
 }

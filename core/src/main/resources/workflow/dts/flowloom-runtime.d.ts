@@ -11,6 +11,8 @@ interface FlowloomExecutionEvent {
 declare const execution: {
   readonly runId: string;
   readonly taskId: string;
+  readonly runNumber: number;
+  readonly message: string | null;
   readonly agentId: string | null;
   readonly triggerSource: 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
   readonly chainDepth: number;

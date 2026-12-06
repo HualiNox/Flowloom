@@ -35,6 +35,10 @@ declare const trigger: {
 interface WorkflowContext {
   readonly runId: string;
   readonly taskId: string;
+  /** 本次运行在当前工作流下的递增构建号（#1, #2...） */
+  readonly runNumber: number;
+  /** 本次运行的可选备注信息 */
+  readonly message: string | null;
   /** 本次实际执行该工作流的 Agent 设备 ID */
   readonly agentId: string | null;
   readonly triggerSource: 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
