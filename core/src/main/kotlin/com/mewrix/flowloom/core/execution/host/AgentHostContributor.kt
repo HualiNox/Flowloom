@@ -13,7 +13,7 @@ import org.springframework.core.io.ClassPathResource
 import org.springframework.stereotype.Component
 
 /**
- * 向工作流脚本注入已配对 Agent 设备实时状态与系统指标查询能力（`agents.list` / `agents.online` / `agents.get`）。
+ * 向工作流脚本注入已配对 Agent 设备实时状态与系统指标查询能力（`agents.list` / `agents.online` / `agents.default` / `agents.get`）。
  */
 @Component
 class AgentHostContributor(
@@ -53,17 +53,20 @@ class AgentHostContributor(
                     .filter { it.online }
                     .map { toAgentMap(it) }
             },
-            "get" to HostFunction { args ->
-                val agentId = args.getOrNull(0)?.toString()?.trim()
-                    ?: throw IllegalArgumentException("agents.get(agentId) requires an agentId")
-                if (agentId.isEmpty()) {
-                    throw IllegalArgumentException("agents.get(agentId) requires a non-empty agentId")
-                }
+            "default" to HostFunction {
                 if (!databaseManager.isInitialized()) {
                     return@HostFunction null
                 }
                 val service = agentServiceProvider.ifAvailable ?: return@HostFunction null
-                val res = service.getAgent(agentId)
+                service.getDefaultAgent().agent?.let { toAgentMap(it) }
+            },
+            "get" to HostFunction { args ->
+                val agentId = args.getOrNull(0)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                if (!databaseManager.isInitialized()) {
+                    return@HostFunction null
+                }
+                val service = agentServiceProvider.ifAvailable ?: return@HostFunction null
+                val res = service.resolveExecutionAgent(agentId)
                 if (res.errorCode == CommonErrorCode.OK && res.data != null) {
                     toAgentMap(res.data)
                 } else {
@@ -92,6 +95,7 @@ class AgentHostContributor(
         "agentVersion" to agent.agentVersion,
         "os" to agent.os,
         "arch" to agent.arch,
+        "isDefault" to agent.isDefault,
         "online" to agent.online,
         "transport" to agent.transport.name,
         "lastHeartbeatAt" to agent.lastHeartbeatAt?.toString(),
