@@ -9,11 +9,9 @@ import jakarta.servlet.WriteListener
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import jakarta.servlet.http.HttpServletResponseWrapper
-import org.springframework.core.annotation.Order
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
-import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
 import tools.jackson.databind.ObjectMapper
 import java.io.ByteArrayOutputStream
@@ -21,14 +19,12 @@ import java.io.OutputStreamWriter
 import java.io.PrintWriter
 
 /**
- * Agent <-> Server 响应后处理加密过滤器。
+ * Agent <-> Server 响应后处理加密过滤器（由 [com.mewrix.flowloom.core.common.http.WebFilterConfig] 按路径显式挂载）。
  *
  * 在 [AgentAuthFilter] 鉴权通过后拦截下游响应字节流，使用客户端 `X-Ephemeral-Pubkey`
  * 通过 X25519 + HKDF-SHA256（`info = "flowloom-s2c-v1"`）+ AES-256-GCM 加密响应体，
  * 并设置 `X-Server-Pubkey`、`X-Nonce` 与 `Cache-Control: no-store` 响应头。
  */
-@Component
-@Order(40)
 class AgentResponseEncryptionFilter(
     private val agentChallengeCrypto: AgentChallengeCrypto,
     private val apiResponseFactory: ApiResponseFactory,
@@ -40,11 +36,8 @@ class AgentResponseEncryptionFilter(
         const val HEADER_NONCE = "X-Nonce"
     }
 
-    override fun shouldNotFilter(request: HttpServletRequest): Boolean {
-        val path = request.requestURI.removePrefix(request.contextPath)
-        return "${request.method} $path" !in AgentAuthFilter.SIGNED_AGENT_ENDPOINTS ||
-                request.getAttribute(AgentAuthFilter.ATTR_CLIENT_EPHEMERAL_PUBKEY) !is ByteArray
-    }
+    override fun shouldNotFilter(request: HttpServletRequest): Boolean =
+        request.getAttribute(AgentAuthFilter.ATTR_CLIENT_EPHEMERAL_PUBKEY) !is ByteArray
 
     override fun doFilterInternal(
         request: HttpServletRequest,

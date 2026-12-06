@@ -1,5 +1,6 @@
 package com.mewrix.flowloom.core.bootstrap.instance
 
+import com.mewrix.flowloom.core.auth.PublicEndpoint
 import com.mewrix.flowloom.core.bootstrap.BootstrapErrorCode
 import com.mewrix.flowloom.core.bootstrap.BootstrapPhase
 import com.mewrix.flowloom.core.bootstrap.BootstrapService
@@ -22,7 +23,7 @@ import org.springframework.web.bind.annotation.RestController
  * 实例基础信息与自检探测控制器。
  *
  * - `GET /api/v1/instance/ping`：公开探针，供外部 URL 可达性验证使用；
- * - `GET /api/v1/instance` 与 `PUT /api/v1/instance`：读取或更新实例配置（受登录过滤器保护）。
+ * - `GET /api/v1/instance` 与 `PUT /api/v1/instance`：读取或更新实例配置（受登录拦截器保护）。
  *
  * @param instanceService 实例信息服务
  * @param instanceProbeService 实例 URL 后端可达性探测服务
@@ -93,6 +94,7 @@ class InstanceController(
      * @param challenge 可选的随机挑战串（仅限非控制字符且长度不超过 128）
      * @return 包含实例标识与挑战串的标准响应
      */
+    @PublicEndpoint
     @GetMapping("/ping")
     fun ping(
         @RequestParam(required = false) challenge: String?

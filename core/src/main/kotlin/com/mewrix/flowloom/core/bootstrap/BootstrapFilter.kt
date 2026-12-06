@@ -5,24 +5,20 @@ import com.mewrix.flowloom.core.common.http.ErrorCode
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
-import org.springframework.core.annotation.Order
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
-import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
 import tools.jackson.databind.ObjectMapper
 
 /**
- * 根据内存中的引导阶段限制接口访问：
+ * 根据内存中的引导阶段限制接口访问（由 [com.mewrix.flowloom.core.common.http.WebFilterConfig] 显式挂载）：
  * - 未完成引导时：仅放行 `/api/v1/bootstrap/...` 引导接口、登录/登出接口及实例连通探针，其余请求返回 `INSTANCE_NOT_INITIALIZED`；
  * - 已完成引导时：拦截 `GET /api/v1/bootstrap/status` 以外的 `/api/v1/bootstrap/...` 引导接口并返回 `INSTANCE_ALREADY_INITIALIZED`，其余接口放行。
  *
  * 这里只做阶段级的拦截，不处理并发下的阶段变化（例如正在确认），
  * 那部分由 [BootstrapService] 在锁内再次检查。
  */
-@Component
-@Order(10)
 class BootstrapFilter(
     private val bootstrapService: BootstrapService,
     private val apiResponseFactory: ApiResponseFactory,

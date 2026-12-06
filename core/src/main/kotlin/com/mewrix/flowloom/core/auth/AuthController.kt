@@ -30,6 +30,7 @@ class AuthController(
     private val apiResponseFactory: ApiResponseFactory
 ) {
 
+    @PublicEndpoint
     @PostMapping("/login")
     fun login(
         @RequestBody body: LoginRequest,
@@ -45,6 +46,7 @@ class AuthController(
         return ResponseEntity.ok(apiResponseFactory.success(null))
     }
 
+    @PublicEndpoint
     @PostMapping("/logout")
     fun logout(request: HttpServletRequest, response: HttpServletResponse): ApiResponse<Nothing> {
         sessionCookieManager.read(request)?.let(sessionService::removeSession)

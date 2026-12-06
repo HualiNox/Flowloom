@@ -1,7 +1,7 @@
 package com.mewrix.flowloom.core.agent.ws
 
-import com.mewrix.flowloom.core.agent.AgentController
 import com.mewrix.flowloom.core.agent.AgentErrorCode
+import com.mewrix.flowloom.core.agent.AgentProtocolController
 import com.mewrix.flowloom.core.agent.AgentService
 import com.mewrix.flowloom.core.agent.crypto.AgentChallengeCrypto
 import com.mewrix.flowloom.core.agent.filter.AgentAuthFilter
@@ -54,7 +54,7 @@ class AgentWsHandshakeInterceptor(
         attributes: MutableMap<String, Any>
     ): Boolean {
         val timestamp = request.headers.getFirst(AgentAuthFilter.HEADER_TIMESTAMP)?.trim()?.takeIf { it.isNotEmpty() }
-        val nonce = request.headers.getFirst(AgentController.HEADER_NONCE)?.trim()?.takeIf { it.isNotEmpty() }
+        val nonce = request.headers.getFirst(AgentProtocolController.HEADER_NONCE)?.trim()?.takeIf { it.isNotEmpty() }
         val ephemeralPubKeyHeader = request.headers.getFirst(AgentAuthFilter.HEADER_EPHEMERAL_PUBKEY)
             ?.trim()?.takeIf { it.isNotEmpty() }
         val signatureHeader = request.headers.getFirst(AgentAuthFilter.HEADER_SIGNATURE)
@@ -119,7 +119,7 @@ class AgentWsHandshakeInterceptor(
             return false
         }
 
-        response.headers.set(AgentController.HEADER_SERVER_PUBKEY, handshake.serverPubKey)
+        response.headers.set(AgentProtocolController.HEADER_SERVER_PUBKEY, handshake.serverPubKey)
         response.headers.set(HttpHeaders.CACHE_CONTROL, "no-store")
         attributes[ATTR_AGENT_ID] = canonicalAgentId
         attributes[ATTR_CRYPTO_SESSION] = handshake.session
