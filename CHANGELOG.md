@@ -1,5 +1,43 @@
 # 更新日志
 
+## v1.0.1 (2026-12-06)
+
+### 实现了哪些（新增功能）
+
+#### 容器化与 CI/CD
+
+- **三端容器化支持**
+  - 新增 Core、Web 与 Agent 三端独立 `Dockerfile`、`.dockerignore` 及 Web Nginx 模板（`web/nginx.conf.template`）。
+  - 新增根目录 `docker-compose.yml` 与 `.env.example`，提供仅包含 Core 的通用容器部署模板，引导对接外部数据库与独立运行的 Agent。
+- **GHCR 镜像与 GitHub Pages 自动发布**
+  - CI 工作流（`.github/workflows/build.yml`）新增 Core / Web / Agent 多平台 Docker 镜像构建并推送至 GHCR。
+  - 发布流程新增独立 `pages` 任务（仅在 `publish=true` 发布模式下启用），自动注入 `VITE_PUBLIC_BASE` 并部署静态前端至 GitHub Pages。
+
+#### 跨源访问与 GitHub Pages 静态托管
+
+- **Core Bearer Token、动态 CORS 与 WS 握手票据**
+  - 登录与鉴权中间件新增 `Authorization: Bearer <token>` 支持（保留 HttpOnly Cookie 回退），解决跨源静态托管场景下浏览器 Cookie 受限问题。
+  - 新增动态 CORS 白名单配置（`CorsProperties` / `WebFilterConfig`），默认放行 `https://*.github.io`、`localhost` 及实例配置中的 `instance.url`。
+  - 新增一次性、30 秒有效的远程终端 WebSocket 握手票据接口（`POST /api/v1/auth/ws-ticket`），消除跨源或受限环境下依赖 Cookie 建立 WebSocket 连接的障碍。
+- **Web 动态 API 地址与静态路由适配**
+  - 登录页底部新增「API 地址」配置区，默认填充本地开发地址，支持浏览器 `localStorage` 自动持久化（输入失焦、测试连接、登录时保存）、最近 5 条历史地址 `<datalist>` 联想、后端可达性测试以及 HTTPS 页面下访问 HTTP 地址的混合内容警告。
+  - 路由切换为 Hash 模式（`createWebHashHistory`），并支持通过 `VITE_PUBLIC_BASE` 配置 GitHub Pages 子路径部署前缀。
+  - 鉴权会话与文件访问全面适配跨源 Bearer 模式：自动携带与清理 Token，管理员头像改为带鉴权拉取并管理 Blob URL 生命周期，远程终端在握手前自动申请一次性 WS 票据。
+
+---
+
+### 修改了哪些（变更、优化与修复）
+
+#### 反向代理兼容与长连接保活
+
+- **工作流 SSE 日志流保活与消费重构**
+  - Core 端 `WorkflowController` 新增后台保活调度器，每 25 秒向活跃 SSE 日志订阅发送 `:keepalive` 心跳注释帧，防止在 Cloudflare 等反向代理 100 秒空闲超时下被断开连接（含应用关闭时的优雅停机）。
+  - Web 端移除原生 `EventSource`，改为基于 `fetch` + `ReadableStream` 的流式 SSE 解析器，以支持动态 API 地址、`Authorization: Bearer` 请求头与异常断流自动重连。
+- **远程终端 WebSocket 中继保活与会话清理**
+  - Core 端 `AgentTerminalRelayService` 与 `AdminTerminalWsHandler` 新增每 25 秒一次的服务端主动 `Ping`/`Pong` 双向保活探测与活动时间戳追踪，自动清理超过 75 秒无响应或管理员会话已失效的终端中继连接。
+
+---
+
 ## v1.0.0 (2026-12-06)
 
 ### 实现了哪些（新增功能）
