@@ -6,24 +6,24 @@ package com.mewrix.flowloom.core.database
  * 重写 [toString] 以避免日志输出泄露密码。
  *
  * @property type 数据库类型
- * @property host 数据库主机地址
- * @property port 数据库端口号
- * @property database 目标数据库名称
- * @property schema 目标 Schema 名称
- * @property username 数据库登录用户名
- * @property password 数据库登录明文密码
- * @property sslMode SSL/TLS 连接模式
- * @property createIfMissing 目标数据库不存在时是否允许在引导确认阶段自动创建
+ * @property host 数据库主机地址；嵌入式数据库为空串
+ * @property port 数据库端口号；嵌入式数据库为 null
+ * @property database 目标数据库名称或 SQLite 文件路径
+ * @property schema 目标 Schema 名称；不支持 Schema 时为 null
+ * @property username 数据库登录用户名；无需认证的嵌入式数据库为空串
+ * @property password 数据库登录明文密码；无需认证的嵌入式数据库为空串
+ * @property sslMode SSL/TLS 连接模式；不支持网络传输加密时为 null
+ * @property createIfMissing 目标数据库/文件不存在时是否允许在引导确认阶段自动创建
  */
 class DatabaseConnectionSpec(
     val type: DatabaseType,
-    val host: String,
-    val port: Int,
+    val host: String = "",
+    val port: Int? = null,
     val database: String,
-    val schema: String,
-    val username: String,
-    val password: String,
-    val sslMode: DatabaseSslMode,
+    val schema: String? = null,
+    val username: String = "",
+    val password: String = "",
+    val sslMode: DatabaseSslMode? = null,
     val createIfMissing: Boolean = false
 ) {
     /**
@@ -60,23 +60,23 @@ class DatabaseConnectionSpec(
  * 不包含任何明文凭据。
  *
  * @property type 数据库类型
- * @property host 数据库主机地址
- * @property port 数据库端口号
- * @property database 目标数据库名称
- * @property schema 目标 Schema 名称
- * @property username 数据库登录用户名
- * @property encryptedPassword 经加密通道加密后的密码密文
- * @property sslMode SSL/TLS 连接模式
+ * @property host 数据库主机地址；嵌入式数据库为空串
+ * @property port 数据库端口号；嵌入式数据库为 null
+ * @property database 目标数据库名称或 SQLite 文件路径
+ * @property schema 目标 Schema 名称；不支持 Schema 时为 null
+ * @property username 数据库登录用户名；无需认证时为空串
+ * @property encryptedPassword 经加密通道加密后的密码密文；无需认证时为空串
+ * @property sslMode SSL/TLS 连接模式；不支持网络传输加密时为 null
  */
 data class DatabaseConfig(
     val type: DatabaseType,
-    val host: String,
-    val port: Int,
+    val host: String = "",
+    val port: Int? = null,
     val database: String,
-    val schema: String,
-    val username: String,
-    val encryptedPassword: String,
-    val sslMode: DatabaseSslMode
+    val schema: String? = null,
+    val username: String = "",
+    val encryptedPassword: String = "",
+    val sslMode: DatabaseSslMode? = null
 ) {
     /**
      * 结合解密后的明文密码构造运行期连接规格。
@@ -86,7 +86,7 @@ data class DatabaseConfig(
      * @return 运行期 [DatabaseConnectionSpec]
      */
     fun toConnectionSpec(
-        plainPassword: String,
+        plainPassword: String = "",
         createIfMissing: Boolean = false
     ): DatabaseConnectionSpec =
         DatabaseConnectionSpec(

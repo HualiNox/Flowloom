@@ -22,7 +22,9 @@ import com.mewrix.flowloom.core.database.DatabaseProbeService
 import com.mewrix.flowloom.core.database.DatabaseSslMode
 import com.mewrix.flowloom.core.database.DatabaseSupport
 import com.mewrix.flowloom.core.database.DatabaseType
+import com.mewrix.flowloom.core.storage.file.HomeDirectoryInitializer
 import org.springframework.stereotype.Service
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -35,6 +37,7 @@ import java.security.SecureRandom
  * @param databaseProbeService 数据库连通性、权限与空库/迁移预检服务
  * @param secretChannelManager 信封加密通道管理器，用于在保存草稿时立即加密密码
  * @param i18nService 国际化消息解析服务
+ * @param homeDirectoryInitializer Flowloom 数据根目录初始化器，用于校验 SQLite 文件路径
  */
 @Service
 class DatabaseBootstrapService(
@@ -42,7 +45,8 @@ class DatabaseBootstrapService(
     private val databaseSetupStep: DatabaseSetupStep,
     private val databaseProbeService: DatabaseProbeService,
     private val secretChannelManager: SecretChannelManager,
-    private val i18nService: I18nService
+    private val i18nService: I18nService,
+    private val homeDirectoryInitializer: HomeDirectoryInitializer
 ) {
     companion object {
         private const val PASSWORD_PLACEHOLDER_PREFIX = "__flowloom_saved_"
@@ -64,6 +68,8 @@ class DatabaseBootstrapService(
                     displayName = type.displayName,
                     defaultPort = type.defaultPort,
                     defaultSchema = type.defaultSchema,
+                    supportsNetwork = type.supportsNetwork,
+                    supportsCredentials = type.supportsCredentials,
                     supportsSchema = type.supportsSchema,
                     supportsCreateIfMissing = type.supportsCreateIfMissing,
                     minimumMajorVersion = type.minimumMajorVersion,
@@ -151,10 +157,18 @@ class DatabaseBootstrapService(
         }
 
         return bootstrapService.saveDraft(databaseSetupStep) {
-            val encryptedPassword = secretChannelManager
-                .getChannel(SecretChannelSpec.DATABASE)
-                .encryptText(spec.password)
-            val placeholderPassword = generatePasswordPlaceholder()
+            val encryptedPassword = if (spec.type.supportsCredentials) {
+                secretChannelManager
+                    .getChannel(SecretChannelSpec.DATABASE)
+                    .encryptText(spec.password)
+            } else {
+                ""
+            }
+            val placeholderPassword = if (spec.type.supportsCredentials) {
+                generatePasswordPlaceholder()
+            } else {
+                ""
+            }
 
             Result.success(
                 DatabaseDraft(
@@ -174,49 +188,88 @@ class DatabaseBootstrapService(
     }
 
     /**
-     * 校验并规范化数据库配置请求，为未填写的端口、Schema 和 SSL 模式填充默认值；
+     * 校验并规范化数据库配置请求，按所选数据库类型的能力填充默认值并清理无关字段；
      * 若密码与当前草稿占位符一致则解密草稿密文还原真实密码。
      *
      * @param request 原始数据库配置请求
      * @return 校验通过时返回规范化的 [DatabaseConnectionSpec]，否则返回 [DatabaseErrorCode.DATABASE_INVALID_CONFIG]
      */
     private fun validateAndNormalize(request: DatabaseConfigRequest): Result<DatabaseConnectionSpec> {
-        val host = request.host.trim()
-        if (!DatabaseSupport.isValidHost(host)) {
-            return invalidConfig("host is blank or contains invalid characters")
-        }
+        val host: String
+        val port: Int?
+        val sslMode: DatabaseSslMode?
+        if (request.type.supportsNetwork) {
+            host = (request.host ?: "").trim()
+            if (!DatabaseSupport.isValidHost(host)) {
+                return invalidConfig("host is blank or contains invalid characters")
+            }
 
-        val port = request.port ?: request.type.defaultPort
-        if (port !in 1..65535) {
-            return invalidConfig("port must be between 1 and 65535")
+            port = request.port ?: request.type.defaultPort
+            if (port == null || port !in 1..65535) {
+                return invalidConfig("port must be between 1 and 65535")
+            }
+
+            sslMode = request.sslMode ?: DatabaseSslMode.PREFER
+            if (sslMode !in request.type.supportedSslModes) {
+                return invalidConfig("sslMode '$sslMode' is not supported for ${request.type.displayName}")
+            }
+        } else {
+            host = ""
+            port = null
+            sslMode = null
         }
 
         val database = request.database.trim()
-        if (!DatabaseSupport.isValidDatabaseName(database)) {
-            return invalidConfig("database name is invalid")
+        when (request.type) {
+            DatabaseType.POSTGRESQL -> {
+                if (!DatabaseSupport.isValidDatabaseName(database)) {
+                    return invalidConfig("database name is invalid")
+                }
+            }
+
+            DatabaseType.SQLITE -> {
+                if (!DatabaseSupport.isValidSqliteDatabasePath(database)) {
+                    return invalidConfig("SQLite database file path is invalid")
+                }
+                val resolvedPath = try {
+                    DatabaseSupport.resolveSqliteDatabasePath(database, homeDirectoryInitializer.homeDir)
+                } catch (ex: IllegalArgumentException) {
+                    return invalidConfig(ex.message ?: "SQLite database file path is invalid")
+                }
+                if (Files.isDirectory(resolvedPath)) {
+                    return invalidConfig("SQLite database path '$resolvedPath' points to a directory")
+                }
+            }
         }
 
-        val schema = request.schema?.trim()?.takeIf { it.isNotEmpty() }
-            ?: request.type.defaultSchema
-            ?: "public"
-        if (request.type.supportsSchema && !DatabaseSupport.isValidSchemaName(schema)) {
-            return invalidConfig("schema name is invalid")
+        val schema = if (request.type.supportsSchema) {
+            val normalizedSchema = request.schema?.trim()?.takeIf { it.isNotEmpty() }
+                ?: request.type.defaultSchema
+                ?: "public"
+            if (!DatabaseSupport.isValidSchemaName(normalizedSchema)) {
+                return invalidConfig("schema name is invalid")
+            }
+            normalizedSchema
+        } else {
+            null
         }
 
-        val username = request.username.trim()
-        if (username.isEmpty()) {
-            return invalidConfig("username must not be blank")
-        }
+        val username: String
+        val plainPassword: String
+        if (request.type.supportsCredentials) {
+            username = (request.username ?: "").trim()
+            if (username.isEmpty()) {
+                return invalidConfig("username must not be blank")
+            }
 
-        val resolvedPassword = resolvePassword(request.password)
-        if (resolvedPassword.errorCode != CommonErrorCode.OK) {
-            return Result.error(resolvedPassword.errorCode, *resolvedPassword.args)
-        }
-        val plainPassword = checkNotNull(resolvedPassword.data)
-
-        val sslMode = request.sslMode ?: DatabaseSslMode.PREFER
-        if (sslMode !in request.type.supportedSslModes) {
-            return invalidConfig("sslMode '$sslMode' is not supported for ${request.type.displayName}")
+            val resolvedPassword = resolvePassword(request.password ?: "")
+            if (resolvedPassword.errorCode != CommonErrorCode.OK) {
+                return Result.error(resolvedPassword.errorCode, *resolvedPassword.args)
+            }
+            plainPassword = checkNotNull(resolvedPassword.data)
+        } else {
+            username = ""
+            plainPassword = ""
         }
 
         if (request.createIfMissing && !request.type.supportsCreateIfMissing) {
@@ -250,7 +303,10 @@ class DatabaseBootstrapService(
         }
 
         val draft = bootstrapService.getDraft(databaseSetupStep)
-        if (draft != null && isPlaceholderPassword(rawPassword, draft.passwordPlaceholder)) {
+        if (draft != null &&
+            draft.passwordPlaceholder.isNotEmpty() &&
+            isPlaceholderPassword(rawPassword, draft.passwordPlaceholder)
+        ) {
             return try {
                 val plainPassword = secretChannelManager
                     .getChannel(SecretChannelSpec.DATABASE)

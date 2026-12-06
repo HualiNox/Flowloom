@@ -11,26 +11,26 @@ import com.mewrix.flowloom.core.database.DatabaseType
  * 使前端回退到数据库配置页重新测试或保存时无需强制重输密码。
  *
  * @property type 数据库类型
- * @property host 数据库主机地址
- * @property port 数据库端口号
- * @property database 目标数据库名称
- * @property schema 目标 Schema 名称
- * @property username 数据库用户名
- * @property encryptedPassword 经加密通道加密后的密码密文
- * @property passwordPlaceholder 供状态摘要展示与回传识别的随机占位密码
- * @property sslMode SSL/TLS 连接模式
- * @property createIfMissing 引导确认阶段若目标数据库不存在是否自动创建
+ * @property host 数据库主机地址；嵌入式数据库为空串
+ * @property port 数据库端口号；嵌入式数据库为 null
+ * @property database 目标数据库名称或 SQLite 文件路径
+ * @property schema 目标 Schema 名称；不支持 Schema 时为 null
+ * @property username 数据库用户名；无需认证时为空串
+ * @property encryptedPassword 经加密通道加密后的密码密文；无需认证时为空串
+ * @property passwordPlaceholder 供状态摘要展示与回传识别的随机占位密码；无需认证时为空串
+ * @property sslMode SSL/TLS 连接模式；不支持时为 null
+ * @property createIfMissing 引导确认阶段若目标数据库/文件不存在是否自动创建
  */
 data class DatabaseDraft(
     val type: DatabaseType,
     val host: String,
-    val port: Int,
+    val port: Int?,
     val database: String,
-    val schema: String,
+    val schema: String?,
     val username: String,
     val encryptedPassword: String,
     val passwordPlaceholder: String,
-    val sslMode: DatabaseSslMode,
+    val sslMode: DatabaseSslMode?,
     val createIfMissing: Boolean = false
 ) {
     /**
@@ -85,24 +85,24 @@ data class DatabaseDraft(
  * 前端回填后可直接用于连接测试或再次保存而无需重新输入原密码。
  *
  * @property type 数据库类型
- * @property host 数据库主机地址
- * @property port 数据库端口号
- * @property database 目标数据库名称
- * @property schema 目标 Schema 名称
- * @property username 数据库用户名
- * @property password 随机占位密码
- * @property sslMode SSL/TLS 连接模式
- * @property createIfMissing 引导确认阶段若目标数据库不存在是否自动创建
+ * @property host 数据库主机地址；嵌入式数据库为空串
+ * @property port 数据库端口号；嵌入式数据库为 null
+ * @property database 目标数据库名称或 SQLite 文件路径
+ * @property schema 目标 Schema 名称；不支持 Schema 时为 null
+ * @property username 数据库用户名；无需认证时为空串
+ * @property password 随机占位密码；无需认证时为空串
+ * @property sslMode SSL/TLS 连接模式；不支持时为 null
+ * @property createIfMissing 引导确认阶段若目标数据库/文件不存在是否自动创建
  */
 data class DatabaseDraftSummary(
     val type: DatabaseType,
     val host: String,
-    val port: Int,
+    val port: Int?,
     val database: String,
-    val schema: String,
+    val schema: String?,
     val username: String,
     val password: String,
-    val sslMode: DatabaseSslMode,
+    val sslMode: DatabaseSslMode?,
     val createIfMissing: Boolean
 ) {
     /**

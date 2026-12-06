@@ -10,12 +10,17 @@ import java.sql.Types
 import java.util.UUID
 
 /**
- * MyBatis / PostgreSQL 的 [UUID] 类型处理器，统一处理 `uuid` 列与 [UUID] 对象之间的双向映射。
+ * MyBatis 多方言（PostgreSQL / SQLite）的 [UUID] 类型处理器，
+ * 在 PostgreSQL 上绑定 `Types.OTHER` 原生 `uuid` 列，在 SQLite 上以标准 UUID 字符串绑定与读取。
  */
 @MappedTypes(UUID::class)
 class UuidTypeHandler : BaseTypeHandler<UUID>() {
     override fun setNonNullParameter(ps: PreparedStatement, i: Int, parameter: UUID, jdbcType: JdbcType?) {
-        ps.setObject(i, parameter, Types.OTHER)
+        if (isSqlite(ps)) {
+            ps.setString(i, parameter.toString())
+        } else {
+            ps.setObject(i, parameter, Types.OTHER)
+        }
     }
 
     override fun getNullableResult(rs: ResultSet, columnName: String): UUID? =
@@ -26,6 +31,11 @@ class UuidTypeHandler : BaseTypeHandler<UUID>() {
 
     override fun getNullableResult(cs: CallableStatement, columnIndex: Int): UUID? =
         toUuid(cs.getObject(columnIndex))
+
+    private fun isSqlite(ps: PreparedStatement): Boolean =
+        runCatching {
+            ps.connection.metaData.databaseProductName.equals("SQLite", ignoreCase = true)
+        }.getOrDefault(false)
 
     private fun toUuid(value: Any?): UUID? =
         when (value) {

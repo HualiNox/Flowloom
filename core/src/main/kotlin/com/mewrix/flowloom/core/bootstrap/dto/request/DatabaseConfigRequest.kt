@@ -8,23 +8,23 @@ import com.mewrix.flowloom.core.database.DatabaseType
  * 重写 [toString] 以避免密码意外输出到日志中。
  *
  * @property type 数据库类型
- * @property host 数据库主机名或 IP 地址
+ * @property host 数据库主机名或 IP 地址；嵌入式数据库（如 SQLite）可省略或为 null
  * @property port 数据库端口号；为 null 时使用所选数据库类型的默认端口
- * @property database 目标数据库名称
+ * @property database 目标数据库名称或 SQLite 数据库文件路径
  * @property schema 目标 Schema 名称；为空或 null 时使用所选数据库类型的默认 Schema
- * @property username 数据库登录用户名
- * @property password 数据库登录明文密码
- * @property sslMode SSL/TLS 连接模式；为 null 时默认使用 [DatabaseSslMode.PREFER]
- * @property createIfMissing 目标数据库不存在时是否允许自动创建（默认 false）
+ * @property username 数据库登录用户名；无需认证的嵌入式数据库可省略或为 null
+ * @property password 数据库登录明文密码；无需认证的嵌入式数据库可省略或为 null
+ * @property sslMode SSL/TLS 连接模式；支持网络 SSL 时为 null 默认使用 [DatabaseSslMode.PREFER]
+ * @property createIfMissing 目标数据库或文件不存在时是否允许自动创建（默认 false）
  */
 class DatabaseConfigRequest(
     val type: DatabaseType,
-    val host: String,
+    val host: String? = null,
     val port: Int? = null,
     val database: String,
     val schema: String? = null,
-    val username: String,
-    val password: String,
+    val username: String? = null,
+    val password: String? = null,
     val sslMode: DatabaseSslMode? = null,
     val createIfMissing: Boolean = false
 ) {

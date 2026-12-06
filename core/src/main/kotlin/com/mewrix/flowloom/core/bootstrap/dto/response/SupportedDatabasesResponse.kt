@@ -17,18 +17,22 @@ data class SupportedDatabasesResponse(
  *
  * @property type 数据库类型枚举值
  * @property displayName 展示名称
- * @property defaultPort 默认端口号
+ * @property defaultPort 默认端口号；嵌入式数据库不使用端口时为 null
  * @property defaultSchema 默认 Schema 名称；不支持 Schema 时为 null
+ * @property supportsNetwork 是否需要配置网络主机与端口
+ * @property supportsCredentials 是否需要配置数据库用户名与密码
  * @property supportsSchema 是否支持配置 Schema
- * @property supportsCreateIfMissing 是否支持目标数据库不存在时自动创建
+ * @property supportsCreateIfMissing 是否支持目标数据库/文件不存在时自动创建
  * @property minimumMajorVersion 要求的最低主版本号
  * @property sslModes 支持的 SSL/TLS 连接模式列表
  */
 data class SupportedDatabaseDescriptor(
     val type: DatabaseType,
     val displayName: String,
-    val defaultPort: Int,
+    val defaultPort: Int?,
     val defaultSchema: String?,
+    val supportsNetwork: Boolean,
+    val supportsCredentials: Boolean,
     val supportsSchema: Boolean,
     val supportsCreateIfMissing: Boolean,
     val minimumMajorVersion: Int,
