@@ -1,4 +1,6 @@
-use std::fs::{self, OpenOptions};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -100,6 +102,7 @@ impl DeviceIdentity {
             }
             4 => {
                 let identity = Self::load_all(&paths)?;
+                harden_existing_keys(&keys_dir, &paths)?;
                 Ok(InitOutcome {
                     identity,
                     created: false,
@@ -232,12 +235,53 @@ impl KeyPaths {
     }
 }
 
+#[cfg(unix)]
 fn ensure_keys_dir(keys_dir: &Path) -> Result<(), IdentityError> {
     if !keys_dir.exists() {
         fs::create_dir_all(keys_dir)?;
-        #[cfg(unix)]
-        fs::set_permissions(keys_dir, fs::Permissions::from_mode(0o700))?;
     }
+    fs::set_permissions(keys_dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_keys_dir(keys_dir: &Path) -> Result<(), IdentityError> {
+    if let Some(parent) = keys_dir.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    win_acl::create_or_harden_keys_dir(keys_dir)?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn ensure_keys_dir(keys_dir: &Path) -> Result<(), IdentityError> {
+    if !keys_dir.exists() {
+        fs::create_dir_all(keys_dir)?;
+    }
+    Ok(())
+}
+
+fn harden_existing_keys(keys_dir: &Path, paths: &KeyPaths) -> Result<(), IdentityError> {
+    #[cfg(unix)]
+    {
+        fs::set_permissions(keys_dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&paths.ed25519_priv, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&paths.x25519_priv, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&paths.ed25519_pub, fs::Permissions::from_mode(0o644))?;
+        fs::set_permissions(&paths.x25519_pub, fs::Permissions::from_mode(0o644))?;
+    }
+    #[cfg(windows)]
+    {
+        win_acl::harden_keys_dir(keys_dir)?;
+        win_acl::harden_key_file(&paths.ed25519_priv, true)?;
+        win_acl::harden_key_file(&paths.x25519_priv, true)?;
+        win_acl::harden_key_file(&paths.ed25519_pub, false)?;
+        win_acl::harden_key_file(&paths.x25519_pub, false)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (keys_dir, paths);
     Ok(())
 }
 
@@ -256,16 +300,276 @@ fn write_all_files(
 }
 
 fn write_key_file(path: &Path, content: &str, private: bool) -> Result<(), IdentityError> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(if private { 0o600 } else { 0o644 });
-
-    let mut file = opts.open(path)?;
+    let mut file = open_new_key_file(path, private)?;
     file.write_all(content.as_bytes())?;
     file.write_all(b"\n")?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn open_new_key_file(path: &Path, private: bool) -> Result<File, std::io::Error> {
+    let mode = if private { 0o600 } else { 0o644 };
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true).mode(mode);
+    let file = opts.open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_new_key_file(path: &Path, private: bool) -> Result<File, std::io::Error> {
+    win_acl::create_new_key_file(path, private)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_new_key_file(path: &Path, _private: bool) -> Result<File, std::io::Error> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+#[cfg(windows)]
+mod win_acl {
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::path::Path;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, FALSE, GetLastError, HANDLE, HLOCAL,
+        INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateDirectoryW, CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const SYSTEM_SID: &str = "S-1-5-18";
+
+    struct OwnedSecurityDescriptor {
+        ptr: PSECURITY_DESCRIPTOR,
+    }
+
+    impl Drop for OwnedSecurityDescriptor {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                unsafe {
+                    LocalFree(self.ptr as HLOCAL);
+                }
+            }
+        }
+    }
+
+    impl OwnedSecurityDescriptor {
+        fn from_sddl(sddl: &str) -> io::Result<Self> {
+            let sddl_w = to_wide_null(sddl);
+            let mut ptr: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl_w.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut ptr,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 || ptr.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { ptr })
+        }
+
+        fn as_security_attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.ptr,
+                bInheritHandle: FALSE,
+            }
+        }
+
+        fn apply_protected_dacl(&self, path: &Path) -> io::Result<()> {
+            let mut present = FALSE;
+            let mut defaulted = FALSE;
+            let mut dacl: *mut ACL = ptr::null_mut();
+            let ok = unsafe {
+                GetSecurityDescriptorDacl(self.ptr, &mut present, &mut dacl, &mut defaulted)
+            };
+            if ok == 0 || present == FALSE || dacl.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut path_w = to_wide_null_os(path.as_os_str());
+            let status = unsafe {
+                SetNamedSecurityInfoW(
+                    path_w.as_mut_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    dacl,
+                    ptr::null_mut(),
+                )
+            };
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn create_or_harden_keys_dir(keys_dir: &Path) -> io::Result<()> {
+        let sd = build_dir_sd()?;
+        let sa = sd.as_security_attributes();
+        let dir_w = to_wide_null_os(keys_dir.as_os_str());
+        let ok = unsafe { CreateDirectoryW(dir_w.as_ptr(), &sa) };
+        if ok != 0 {
+            return Ok(());
+        }
+
+        let err = unsafe { GetLastError() };
+        if err == ERROR_ALREADY_EXISTS {
+            if !keys_dir.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "keys path exists and is not a directory",
+                ));
+            }
+            return sd.apply_protected_dacl(keys_dir);
+        }
+
+        Err(io::Error::from_raw_os_error(err as i32))
+    }
+
+    pub(super) fn harden_keys_dir(keys_dir: &Path) -> io::Result<()> {
+        let sd = build_dir_sd()?;
+        sd.apply_protected_dacl(keys_dir)
+    }
+
+    pub(super) fn create_new_key_file(path: &Path, private: bool) -> io::Result<File> {
+        let sd = build_file_sd(private)?;
+        let sa = sd.as_security_attributes();
+        let path_w = to_wide_null_os(path.as_os_str());
+        let handle = unsafe {
+            CreateFileW(
+                path_w.as_ptr(),
+                FILE_GENERIC_WRITE,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+    }
+
+    pub(super) fn harden_key_file(path: &Path, private: bool) -> io::Result<()> {
+        let sd = build_file_sd(private)?;
+        sd.apply_protected_dacl(path)
+    }
+
+    fn build_dir_sd() -> io::Result<OwnedSecurityDescriptor> {
+        let user_sid = current_user_sid_string()?;
+        let sddl = if user_sid == SYSTEM_SID {
+            "D:P(A;OICI;FA;;;SY)".to_string()
+        } else {
+            format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user_sid})")
+        };
+        OwnedSecurityDescriptor::from_sddl(&sddl)
+    }
+
+    fn build_file_sd(private: bool) -> io::Result<OwnedSecurityDescriptor> {
+        let user_sid = current_user_sid_string()?;
+        let sddl = match (private, user_sid == SYSTEM_SID) {
+            (true, true) => "D:P(A;;FA;;;SY)".to_string(),
+            (true, false) => format!("D:P(A;;FA;;;SY)(A;;FA;;;{user_sid})"),
+            (false, true) => "D:P(A;;FA;;;SY)(A;;FR;;;AU)".to_string(),
+            (false, false) => format!("D:P(A;;FA;;;SY)(A;;FA;;;{user_sid})(A;;FR;;;AU)"),
+        };
+        OwnedSecurityDescriptor::from_sddl(&sddl)
+    }
+
+    fn current_user_sid_string() -> io::Result<String> {
+        let mut token: HANDLE = ptr::null_mut();
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if opened == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let sid_result = read_token_user_sid(token);
+        unsafe {
+            CloseHandle(token);
+        }
+        sid_result
+    }
+
+    fn read_token_user_sid(token: HANDLE) -> io::Result<String> {
+        let mut needed: u32 = 0;
+        unsafe {
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                needed,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let token_user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+        let mut sid_w: *mut u16 = ptr::null_mut();
+        let converted = unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_w) };
+        if converted == 0 || sid_w.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+
+        let sid_str = unsafe {
+            let mut len = 0usize;
+            while *sid_w.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(sid_w, len);
+            let s = String::from_utf16_lossy(slice);
+            LocalFree(sid_w as HLOCAL);
+            s
+        };
+
+        Ok(sid_str)
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn to_wide_null_os(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(Some(0)).collect()
+    }
 }
 
 fn read_key_32(path: &Path) -> Result<Zeroizing<[u8; 32]>, IdentityError> {
