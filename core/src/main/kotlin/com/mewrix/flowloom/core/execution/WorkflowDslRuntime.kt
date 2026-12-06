@@ -31,8 +31,8 @@ data class WorkflowDslInspectionResult(
 /**
  * Flowloom TypeScript/ES6 工作流定义语法（DSL）运行时解析器与校验服务：
  * - 通过受控 ES6 前导脚本向沙箱作用域注入 `defineWorkflow`、`trigger`、`step` 构造原语；
- * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、策略、超时与步骤清单；
- * - 在 `execute` 模式下构建统一 `ctx` 并顺序编排执行工作流步骤，同时保持用户源码行号零偏移。
+ * - 支持在不执行业务步骤副作用的 `inspect` 模式下提取触发器、执行设备、策略、超时与步骤清单；
+ * - 在远端 Agent 的 `execute` 模式下复用同一份前导脚本构建统一 `ctx` 并顺序编排执行工作流步骤，同时保持用户源码行号零偏移。
  */
 @Service
 class WorkflowDslRuntime(
@@ -41,7 +41,7 @@ class WorkflowDslRuntime(
 ) {
 
     /**
-     * 校验脚本文本并在检测到 `defineWorkflow(...)` 时提取结构化工作流元数据。
+     * 校验脚本文本并在检测到 `defineWorkflow(...)` 时提取结构化工作流元数据（只读，绝不执行业务步骤）。
      */
     fun inspect(script: String, sourceName: String = "workflow.js"): WorkflowDslInspectionResult {
         val syntax = scriptSandboxEngine.validate(script, sourceName)
@@ -61,6 +61,7 @@ class WorkflowDslRuntime(
             "execution" to mapOf(
                 "runId" to "inspect",
                 "taskId" to "inspect",
+                "agentId" to null,
                 "triggerSource" to TriggerSource.MANUAL.name,
                 "chainDepth" to 0,
                 "event" to null
@@ -120,6 +121,7 @@ class WorkflowDslRuntime(
     private fun mapCapturedSpec(raw: Map<String, Any?>): WorkflowDslMetadataDto {
         val id = (raw["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val name = (raw["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val agentId = (raw["agentId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
         val rawTrigger = raw["trigger"] as? Map<*, *>
         val triggerDto = rawTrigger?.let { parseTriggerDto(it) }
@@ -163,6 +165,7 @@ class WorkflowDslRuntime(
         return WorkflowDslMetadataDto(
             id = id,
             name = name,
+            agentId = agentId,
             trigger = triggerDto,
             overlapPolicy = overlapPolicy,
             maxConcurrentRuns = maxConcurrentRuns,

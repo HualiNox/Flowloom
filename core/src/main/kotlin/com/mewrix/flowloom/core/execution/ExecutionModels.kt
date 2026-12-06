@@ -107,6 +107,7 @@ data class StepTrace(
  * @property id 任务唯一标识
  * @property name 任务显示名称
  * @property script 可执行的 ES6 脚本源码
+ * @property agentId 可选指定执行目标 Agent ID；为 null 时使用当前实例默认执行设备
  * @property trigger 触发器配置
  * @property overlapPolicy 重叠触发策略
  * @property maxConcurrentRuns 单任务并发上限（仅在 [OverlapPolicy.ALLOW_PARALLEL] 下生效）
@@ -119,6 +120,7 @@ data class TaskDefinition(
     val id: String,
     val name: String = id,
     val script: String,
+    val agentId: String? = null,
     val trigger: TaskTrigger = TaskTrigger.Manual,
     val overlapPolicy: OverlapPolicy = OverlapPolicy.SKIP,
     val maxConcurrentRuns: Int? = null,
@@ -145,6 +147,7 @@ data class ExecutionEvent(
 data class ExecutionRun(
     val runId: String,
     val taskId: String,
+    val agentId: String? = null,
     val triggerSource: TriggerSource,
     val status: ExecutionStatus,
     val startedAt: Instant,
@@ -194,6 +197,7 @@ data class TaskSnapshot(
 data class ExecutionContext(
     val runId: String,
     val taskId: String,
+    val agentId: String? = null,
     val triggerSource: TriggerSource,
     val chainDepth: Int,
     val event: ExecutionEvent?,

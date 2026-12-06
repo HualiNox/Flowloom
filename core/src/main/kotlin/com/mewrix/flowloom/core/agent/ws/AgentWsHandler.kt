@@ -7,6 +7,7 @@ import com.mewrix.flowloom.core.agent.dto.request.AgentHeartbeatRequest
 import com.mewrix.flowloom.core.agent.dto.request.UpdateAgentMetadataRequest
 import com.mewrix.flowloom.core.agent.terminal.AgentTerminalRelayService
 import com.mewrix.flowloom.core.common.http.CommonErrorCode
+import com.mewrix.flowloom.core.execution.AgentWorkflowRelayService
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import org.springframework.web.socket.BinaryMessage
@@ -21,13 +22,14 @@ import tools.jackson.databind.ObjectMapper
  * Agent 主 WebSocket 连接处理器。
  *
  * 负责解密 Agent 上行二进制帧、将 `heartbeat` 与 `metadata` 请求路由至 [AgentService] 并回传加密 ACK 帧，
- * 同时将远程登录终端帧转发至 [AgentTerminalRelayService]。
+ * 将远程登录终端帧转发至 [AgentTerminalRelayService]，以及将远端工作流执行上报与宿主 RPC 帧路由至 [AgentWorkflowRelayService]。
  */
 @Component
 class AgentWsHandler(
     private val agentWsRegistry: AgentWsRegistry,
     private val agentService: AgentService,
     private val agentTerminalRelayService: AgentTerminalRelayService,
+    private val agentWorkflowRelayService: AgentWorkflowRelayService,
     private val objectMapper: ObjectMapper
 ) : AbstractWebSocketHandler() {
 
@@ -109,6 +111,24 @@ class AgentWsHandler(
                 sessionId = clientFrame.sessionId,
                 exitCode = clientFrame.exitCode,
                 reason = clientFrame.reason
+            )
+
+            "workflow_step" -> agentWorkflowRelayService.handleWorkflowStep(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                frame = clientFrame
+            )
+
+            "workflow_host_call" -> agentWorkflowRelayService.handleWorkflowHostCall(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                frame = clientFrame
+            )
+
+            "workflow_result" -> agentWorkflowRelayService.handleWorkflowResult(
+                agentId = agentId,
+                agentWsSessionId = session.id,
+                frame = clientFrame
             )
 
             "ping" -> sendFrame(active, AgentWsServerFrame(type = "pong", id = clientFrame.id, ok = true))

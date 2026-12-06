@@ -35,6 +35,8 @@ declare const trigger: {
 interface WorkflowContext {
   readonly runId: string;
   readonly taskId: string;
+  /** 本次实际执行该工作流的 Agent 设备 ID */
+  readonly agentId: string | null;
   readonly triggerSource: 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
   readonly chainDepth: number;
   readonly event: FlowloomExecutionEvent | null;
@@ -110,6 +112,8 @@ type WorkflowDefinitionSpec<TResult = unknown> =
       id?: string;
       /** 工作流名称（同步至任务名称） */
       name: string;
+      /** 可选指定执行目标设备 ID（未指定时自动使用默认执行设备） */
+      agentId?: string | null;
       /** 触发器（默认 MANUAL） */
       trigger?: WorkflowTriggerSpec;
       /** 并发重叠策略 */
@@ -133,6 +137,8 @@ type WorkflowDefinitionSpec<TResult = unknown> =
   | {
       id?: string;
       name: string;
+      /** 可选指定执行目标设备 ID（未指定时自动使用默认执行设备） */
+      agentId?: string | null;
       trigger?: WorkflowTriggerSpec;
       overlap?: WorkflowOverlapPolicy;
       maxConcurrentRuns?: number;
@@ -149,7 +155,7 @@ type WorkflowDefinitionSpec<TResult = unknown> =
 
 /**
  * Flowloom 声明式工作流定义入口。
- * 在校验与部署阶段自动向 Core 同步工作流配置，在运行阶段编排并执行步骤或处理器。
+ * 在校验与部署阶段自动向 Core 同步工作流配置，在运行阶段下发至目标 Agent 执行。
  */
 declare function defineWorkflow<TResult = unknown>(
   spec: WorkflowDefinitionSpec<TResult>,

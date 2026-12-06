@@ -5,7 +5,7 @@
   var stepBeginFn = typeof global.__flowloomStepBegin === 'function' ? global.__flowloomStepBegin : null;
   var stepEndFn = typeof global.__flowloomStepEnd === 'function' ? global.__flowloomStepEnd : null;
   var sleepHostFn = typeof global.__flowloomSleep === 'function' ? global.__flowloomSleep : null;
-  var execMeta = global.execution || { runId: '', taskId: '', triggerSource: 'MANUAL', chainDepth: 0, event: null };
+  var execMeta = global.execution || { runId: '', taskId: '', agentId: null, triggerSource: 'MANUAL', chainDepth: 0, event: null };
   var emitFn = typeof global.emitEvent === 'function' ? global.emitEvent : function () { return 0; };
   var triggerFn = typeof global.triggerTask === 'function' ? global.triggerTask : function () { return null; };
   var consoleObj = global.console || {
@@ -276,6 +276,9 @@
         throw new Error('workflow.name must be a non-empty string');
       }
     }
+    if (spec.agentId !== undefined && spec.agentId !== null && typeof spec.agentId !== 'string') {
+      throw new Error('workflow.agentId must be a string');
+    }
     if (spec.overlap !== undefined && spec.overlap !== null && spec.overlap !== 'SKIP' && spec.overlap !== 'ALLOW_PARALLEL') {
       throw new Error('workflow.overlap must be "SKIP" or "ALLOW_PARALLEL"');
     }
@@ -356,6 +359,7 @@
         captureSpec({
           id: typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : null,
           name: typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim() : null,
+          agentId: typeof spec.agentId === 'string' && spec.agentId.trim() ? spec.agentId.trim() : null,
           trigger: normalizedTrigger,
           overlapPolicy: spec.overlap || null,
           maxConcurrentRuns: spec.maxConcurrentRuns != null ? spec.maxConcurrentRuns : null,
@@ -385,6 +389,7 @@
     var ctx = {
       runId: execMeta.runId,
       taskId: execMeta.taskId,
+      agentId: execMeta.agentId || null,
       triggerSource: execMeta.triggerSource,
       chainDepth: execMeta.chainDepth,
       event: execMeta.event,
@@ -493,4 +498,4 @@
   Object.defineProperty(global, 'trigger', { value: triggerApi, enumerable: false, writable: false, configurable: false });
   Object.defineProperty(global, 'step', { value: step, enumerable: false, writable: false, configurable: false });
   Object.defineProperty(global, 'defineWorkflow', { value: defineWorkflow, enumerable: false, writable: false, configurable: false });
-})(this);
+})(typeof globalThis !== 'undefined' ? globalThis : this);

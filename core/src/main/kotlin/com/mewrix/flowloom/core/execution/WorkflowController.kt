@@ -11,11 +11,7 @@ import com.mewrix.flowloom.core.execution.dto.ValidateWorkflowScriptResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowDefinitionResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowHistoryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowListResponse
-import com.mewrix.flowloom.core.execution.dto.PutWorkflowSecretRequest
 import com.mewrix.flowloom.core.execution.dto.WorkflowRuntimeDtsResponse
-import com.mewrix.flowloom.core.execution.dto.WorkflowSecretItemDto
-import com.mewrix.flowloom.core.execution.dto.WorkflowSecretListResponse
-import com.mewrix.flowloom.core.execution.host.WorkflowSecretService
 import com.mewrix.flowloom.core.execution.dto.WorkflowSummaryResponse
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerDto
 import com.mewrix.flowloom.core.execution.dto.WorkflowTriggerType
@@ -49,7 +45,6 @@ class WorkflowController(
     private val executionEngine: ExecutionEngine,
     private val workflowDslRuntime: WorkflowDslRuntime,
     private val workflowDtsProvider: WorkflowDtsProvider,
-    private val workflowSecretService: WorkflowSecretService,
     private val apiResponseFactory: ApiResponseFactory
 ) {
 
@@ -57,28 +52,6 @@ class WorkflowController(
     @GetMapping("/runtime/dts")
     fun getRuntimeDts(): ResponseEntity<ApiResponse<WorkflowRuntimeDtsResponse>> =
         okNoStore(workflowDtsProvider.buildRuntimeDts())
-
-    /** 列出已配置的工作流密钥元数据（仅名称与更新时间，绝不返回明文值） */
-    @GetMapping("/secrets")
-    fun listSecrets(): ResponseEntity<ApiResponse<WorkflowSecretListResponse>> =
-        okNoStore(WorkflowSecretListResponse(workflowSecretService.listSecrets()))
-
-    /** 新增或覆盖指定名称的工作流密钥 */
-    @PutMapping("/secrets/{name}")
-    fun putSecret(
-        @PathVariable name: String,
-        @RequestBody request: PutWorkflowSecretRequest
-    ): ResponseEntity<ApiResponse<WorkflowSecretItemDto>> =
-        okNoStore(workflowSecretService.putSecret(name, request.value))
-
-    /** 删除指定名称的工作流密钥 */
-    @DeleteMapping("/secrets/{name}")
-    fun deleteSecret(
-        @PathVariable name: String
-    ): ResponseEntity<ApiResponse<Unit>> {
-        workflowSecretService.deleteSecret(name)
-        return okNoStore(Unit)
-    }
 
     @GetMapping
     fun listWorkflows(): ResponseEntity<ApiResponse<WorkflowListResponse>> {
@@ -148,18 +121,25 @@ class WorkflowController(
         @RequestBody(required = false) request: RunWorkflowRequest?
     ): ResponseEntity<ApiResponse<ExecutionRun>> {
         val bindings = request?.bindings ?: emptyMap()
-        val launch = executionEngine.submitManual(workflowId, bindings)
+        val definition = executionEngine.getTask(workflowId)
+        val launch = executionEngine.submitManual(
+            taskId = workflowId,
+            extraBindings = bindings,
+            agentIdOverride = request?.agentId
+        )
         if (request?.async == true) {
             val activeSnapshot = executionEngine.getRun(launch.runId) ?: ExecutionRun(
                 runId = launch.runId,
                 taskId = launch.taskId,
+                agentId = request.agentId?.trim()?.takeIf { it.isNotEmpty() } ?: definition?.agentId,
                 triggerSource = TriggerSource.MANUAL,
                 status = ExecutionStatus.PENDING,
                 startedAt = Instant.now()
             )
             return okNoStore(activeSnapshot)
         }
-        val run = launch.completion.get(60, TimeUnit.SECONDS)
+        val waitMs = maxOf(60_000L, (definition?.limits?.timeout?.toMillis() ?: 30_000L) + 15_000L)
+        val run = launch.completion.get(waitMs, TimeUnit.MILLISECONDS)
         return okNoStore(run)
     }
 
@@ -214,18 +194,22 @@ class WorkflowController(
         val status = when (ex.errorCode) {
             ExecutionErrorCode.TASK_NOT_FOUND,
             ExecutionErrorCode.RUN_NOT_FOUND,
-            ExecutionErrorCode.SECRET_NOT_FOUND -> HttpStatus.NOT_FOUND
+            ExecutionErrorCode.AGENT_NOT_FOUND -> HttpStatus.NOT_FOUND
 
             ExecutionErrorCode.TASK_ALREADY_EXISTS,
             ExecutionErrorCode.TASK_ALREADY_RUNNING -> HttpStatus.CONFLICT
 
             ExecutionErrorCode.EXECUTION_CONCURRENCY_LIMIT -> HttpStatus.TOO_MANY_REQUESTS
 
+            ExecutionErrorCode.AGENT_OFFLINE,
+            ExecutionErrorCode.AGENT_EXECUTION_DISPATCH_FAILED,
+            ExecutionErrorCode.AGENT_DISCONNECTED -> HttpStatus.SERVICE_UNAVAILABLE
+
             ExecutionErrorCode.TASK_DISABLED,
             ExecutionErrorCode.EVENT_CHAIN_DEPTH_EXCEEDED,
             ExecutionErrorCode.INVALID_TRIGGER,
             ExecutionErrorCode.INVALID_SCRIPT,
-            ExecutionErrorCode.INVALID_SECRET -> HttpStatus.BAD_REQUEST
+            ExecutionErrorCode.DEFAULT_AGENT_NOT_CONFIGURED -> HttpStatus.BAD_REQUEST
         }
         return ResponseEntity.status(status)
             .cacheControl(CacheControl.noStore())
@@ -263,6 +247,9 @@ class WorkflowController(
         if (effectiveName.isBlank()) {
             throw ExecutionException(ExecutionErrorCode.INVALID_TRIGGER, "Workflow name must not be blank")
         }
+
+        val effectiveAgentId = dsl?.agentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.agentId?.trim()?.takeIf { it.isNotEmpty() }
 
         val effectiveTriggerDto = dsl?.trigger ?: request.trigger
         val trigger = when (effectiveTriggerDto.type) {
@@ -335,6 +322,7 @@ class WorkflowController(
             id = id,
             name = effectiveName,
             script = request.script,
+            agentId = effectiveAgentId,
             trigger = trigger,
             overlapPolicy = effectiveOverlap,
             maxConcurrentRuns = effectiveMaxConcurrent,
@@ -396,6 +384,7 @@ class WorkflowController(
             name = definition.name,
             script = definition.script,
             sourceCode = definition.metadata["sourceCode"] ?: definition.script,
+            agentId = definition.agentId,
             trigger = triggerDto,
             overlapPolicy = definition.overlapPolicy,
             maxConcurrentRuns = definition.maxConcurrentRuns,

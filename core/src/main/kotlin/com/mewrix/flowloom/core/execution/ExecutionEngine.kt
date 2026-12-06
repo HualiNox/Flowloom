@@ -2,13 +2,9 @@ package com.mewrix.flowloom.core.execution
 
 import com.mewrix.flowloom.core.execution.properties.ExecutionProperties
 import com.mewrix.flowloom.core.script.HostFunction
-import com.mewrix.flowloom.core.script.ScriptErrorCode
+import com.mewrix.flowloom.core.script.ScriptLogEntry
 import com.mewrix.flowloom.core.script.ScriptSandboxEngine
-import com.mewrix.flowloom.core.script.SandboxContext
-import com.mewrix.flowloom.core.script.SandboxTerminationError
-import com.mewrix.flowloom.core.script.ScriptSandboxException
-import org.mozilla.javascript.Context
-import tools.jackson.databind.ObjectMapper
+import com.mewrix.flowloom.core.script.properties.ScriptSandboxProperties
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.ObjectProvider
@@ -17,6 +13,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 import org.springframework.scheduling.support.CronExpression
 import org.springframework.scheduling.support.CronTrigger
 import org.springframework.stereotype.Service
+import tools.jackson.databind.ObjectMapper
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -35,17 +32,20 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Core 异步编排与调度执行引擎基础：
- * - 基于 JDK Virtual Thread 执行脚本任务，支持毫秒级高频轮询、Cron 定时与事件触发；
- * - 内置全局并发信号量与单任务重叠策略（SKIP / ALLOW_PARALLEL）；
- * - 支持运行中任务精确取消（中断虚拟线程并强制中止 Rhino 沙箱执行）；
- * - 维护单任务有界执行历史与输出变更快照；
- * - 通过 [ExecutionHostContributor] 为 Agent RPC、状态存储等上层能力预留受控宿主扩展点。
+ * Core 异步编排与调度控制面引擎：
+ * - 负责工作流定义注册、Cron / 间隔 / 事件触发调度、并发信号量与重叠策略控制；
+ * - **严禁在 Core 本地执行用户工作流脚本**：所有工作流运行均强制解析目标执行 Agent（显式指定或默认执行设备），
+ *   通过 [RemoteWorkflowExecutor] 经加密 WebSocket 下发至目标 Agent 沙箱执行；
+ * - 支持运行中任务精确取消（下发 `workflow_cancel` 至远端 Agent 并中断等待虚拟线程）；
+ * - 维护单任务有界执行历史、步骤轨迹与输出变更快照；
+ * - 通过 [ExecutionHostContributor] 向远端 Agent 暴露受控控制面宿主 RPC 扩展点。
  */
 @Service
 class ExecutionEngine private constructor(
     private val scriptSandboxEngine: ScriptSandboxEngine,
+    private val remoteWorkflowExecutor: RemoteWorkflowExecutor,
     private val properties: ExecutionProperties,
+    private val sandboxProperties: ScriptSandboxProperties,
     private val objectMapper: ObjectMapper,
     private val contributorSupplier: () -> List<ExecutionHostContributor>
 ) : DisposableBean {
@@ -53,12 +53,16 @@ class ExecutionEngine private constructor(
     @Autowired
     constructor(
         scriptSandboxEngine: ScriptSandboxEngine,
+        remoteWorkflowExecutor: RemoteWorkflowExecutor,
         properties: ExecutionProperties,
+        sandboxProperties: ScriptSandboxProperties,
         objectMapper: ObjectMapper,
         contributorsProvider: ObjectProvider<ExecutionHostContributor>
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
+        remoteWorkflowExecutor = remoteWorkflowExecutor,
         properties = properties,
+        sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
         contributorSupplier = {
             contributorsProvider.orderedStream().toList().sortedBy { it.order }
@@ -67,12 +71,16 @@ class ExecutionEngine private constructor(
 
     constructor(
         scriptSandboxEngine: ScriptSandboxEngine,
+        remoteWorkflowExecutor: RemoteWorkflowExecutor,
         properties: ExecutionProperties = ExecutionProperties(),
+        sandboxProperties: ScriptSandboxProperties = ScriptSandboxProperties(),
         contributors: List<ExecutionHostContributor> = emptyList(),
         objectMapper: ObjectMapper = ObjectMapper()
     ) : this(
         scriptSandboxEngine = scriptSandboxEngine,
+        remoteWorkflowExecutor = remoteWorkflowExecutor,
         properties = properties,
+        sandboxProperties = sandboxProperties,
         objectMapper = objectMapper,
         contributorSupplier = { contributors.sortedBy { it.order } }
     )
@@ -201,10 +209,12 @@ class ExecutionEngine private constructor(
 
     /**
      * 异步触发指定任务并立即返回运行句柄。
+     * 手动触发会在派发前校验目标执行设备是否已配置且在线，不满足时直接失败，绝不回退 Core 本地执行。
      */
     fun submitManual(
         taskId: String,
-        extraBindings: Map<String, Any?> = emptyMap()
+        extraBindings: Map<String, Any?> = emptyMap(),
+        agentIdOverride: String? = null
     ): ExecutionLaunch {
         val runtime = tasks[taskId]
             ?: throw ExecutionException(ExecutionErrorCode.TASK_NOT_FOUND, "Task not found: $taskId")
@@ -214,7 +224,8 @@ class ExecutionEngine private constructor(
             extraBindings = extraBindings,
             chainDepth = 0,
             triggerEvent = null,
-            failOnBusy = true
+            failOnBusy = true,
+            agentIdOverride = agentIdOverride
         ) ?: throw ExecutionException(
             ExecutionErrorCode.EXECUTION_CONCURRENCY_LIMIT,
             "Unable to dispatch task $taskId"
@@ -226,9 +237,10 @@ class ExecutionEngine private constructor(
      */
     fun executeManual(
         taskId: String,
-        extraBindings: Map<String, Any?> = emptyMap()
+        extraBindings: Map<String, Any?> = emptyMap(),
+        agentIdOverride: String? = null
     ): ExecutionRun {
-        return submitManual(taskId, extraBindings).completion.get()
+        return submitManual(taskId, extraBindings, agentIdOverride).completion.get()
     }
 
     /**
@@ -251,11 +263,12 @@ class ExecutionEngine private constructor(
     }
 
     /**
-     * 取消正在运行或排队中的执行实例，并中断其虚拟线程以终止脚本沙箱。
+     * 取消正在运行或排队中的执行实例，向远端 Agent 下发取消指令并中断等待虚拟线程。
      */
     fun cancelRun(runId: String): Boolean {
         val handle = activeRuns[runId] ?: return false
         handle.cancelled.set(true)
+        remoteWorkflowExecutor.cancel(runId, "cancelled")
         handle.workerThread?.interrupt()
         handle.future?.cancel(true)
         return true
@@ -310,6 +323,7 @@ class ExecutionEngine private constructor(
         }
         activeRuns.values.forEach { handle ->
             handle.cancelled.set(true)
+            remoteWorkflowExecutor.cancel(handle.runId, "core_shutdown")
             handle.workerThread?.interrupt()
             handle.future?.cancel(true)
         }
@@ -374,6 +388,7 @@ class ExecutionEngine private constructor(
             }
         }
 
+        // 仅做静态语法校验，不执行任何用户脚本逻辑
         val validation = scriptSandboxEngine.validate(
             source = definition.script,
             sourceName = "${definition.id}.js"
@@ -506,7 +521,8 @@ class ExecutionEngine private constructor(
         extraBindings: Map<String, Any?>,
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
-        failOnBusy: Boolean
+        failOnBusy: Boolean,
+        agentIdOverride: String? = null
     ): ExecutionLaunch? {
         if (shuttingDown.get()) {
             if (failOnBusy) {
@@ -523,6 +539,16 @@ class ExecutionEngine private constructor(
                 ExecutionErrorCode.EVENT_CHAIN_DEPTH_EXCEEDED,
                 "Execution chain depth exceeds limit (${properties.maxEventChainDepth})"
             )
+        }
+
+        val requestedAgentId = agentIdOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runtime.definition.agentId?.trim()?.takeIf { it.isNotEmpty() }
+
+        // 手动触发时先校验目标 Agent 可用性，未配置默认设备或目标离线时快速返回明确错误，不占用并发槽位
+        val preResolvedAgentId = if (failOnBusy) {
+            remoteWorkflowExecutor.resolveTargetAgentId(requestedAgentId)
+        } else {
+            null
         }
 
         val definitionSnapshot: TaskDefinition
@@ -594,6 +620,7 @@ class ExecutionEngine private constructor(
             val pendingRun = ExecutionRun(
                 runId = runId,
                 taskId = definitionSnapshot.id,
+                agentId = preResolvedAgentId ?: requestedAgentId,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.PENDING,
                 startedAt = startedAt,
@@ -616,7 +643,9 @@ class ExecutionEngine private constructor(
                     extraBindings = extraBindings,
                     chainDepth = chainDepth,
                     triggerEvent = triggerEvent,
-                    startedAt = startedAt
+                    startedAt = startedAt,
+                    preResolvedAgentId = preResolvedAgentId,
+                    requestedAgentId = requestedAgentId
                 )
             }
             handle.future = future
@@ -624,6 +653,7 @@ class ExecutionEngine private constructor(
             val failedRun = ExecutionRun(
                 runId = runId,
                 taskId = definitionSnapshot.id,
+                agentId = preResolvedAgentId ?: requestedAgentId,
                 triggerSource = triggerSource,
                 status = ExecutionStatus.CANCELLED,
                 startedAt = startedAt,
@@ -660,165 +690,201 @@ class ExecutionEngine private constructor(
         extraBindings: Map<String, Any?>,
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
-        startedAt: Instant
+        startedAt: Instant,
+        preResolvedAgentId: String?,
+        requestedAgentId: String?
     ) {
         handle.workerThread = Thread.currentThread()
-        handle.markRunning()
+        handle.markRunning(preResolvedAgentId ?: requestedAgentId)
 
         val startNanos = System.nanoTime()
+        var resolvedAgentId: String? = preResolvedAgentId ?: requestedAgentId
         var finalRun: ExecutionRun
 
         try {
             if (handle.cancelled.get() || Thread.interrupted()) {
                 finalRun = cancelledRun(
-                    handle.runId,
-                    definition.id,
-                    triggerSource,
-                    startedAt,
-                    startNanos,
-                    chainDepth,
-                    triggerEvent
+                    runId = handle.runId,
+                    taskId = definition.id,
+                    agentId = resolvedAgentId,
+                    triggerSource = triggerSource,
+                    startedAt = startedAt,
+                    startNanos = startNanos,
+                    chainDepth = chainDepth,
+                    triggerEvent = triggerEvent
                 )
             } else {
+                val targetAgentId = preResolvedAgentId ?: remoteWorkflowExecutor.resolveTargetAgentId(requestedAgentId)
+                resolvedAgentId = targetAgentId
+                handle.markRunning(targetAgentId)
+
                 val execContext = ExecutionContext(
                     runId = handle.runId,
                     taskId = definition.id,
+                    agentId = targetAgentId,
                     triggerSource = triggerSource,
                     chainDepth = chainDepth,
                     event = triggerEvent,
                     isCancelled = { handle.cancelled.get() }
                 )
 
-                val mergedBindings = LinkedHashMap<String, Any?>()
-                mergedBindings.putAll(definition.defaultBindings)
+                val plainBindings = LinkedHashMap<String, Any?>()
+                plainBindings.putAll(definition.defaultBindings)
 
-                val mergedFunctions = LinkedHashMap<String, HostFunction>()
+                val hostTargets = LinkedHashMap<String, MutableMap<String, HostFunction>>()
+                val enabledHosts = linkedSetOf("shell")
+
                 for (contributor in contributorSupplier()) {
-                    mergedBindings.putAll(contributor.contributeBindings(execContext))
-                    mergedFunctions.putAll(contributor.contributeFunctions(execContext))
+                    val contributedBindings = contributor.contributeBindings(execContext)
+                    for ((key, value) in contributedBindings) {
+                        val fnMap = extractHostFunctionMap(value)
+                        if (fnMap != null) {
+                            enabledHosts.add(key)
+                            hostTargets.computeIfAbsent(key) { LinkedHashMap() }.putAll(fnMap)
+                        } else {
+                            plainBindings[key] = value
+                        }
+                    }
+
+                    val contributedFunctions = contributor.contributeFunctions(execContext)
+                    if (contributedFunctions.isNotEmpty()) {
+                        hostTargets.computeIfAbsent("core") { LinkedHashMap() }.putAll(contributedFunctions)
+                    }
                 }
-                mergedBindings.putAll(extraBindings)
+                plainBindings.putAll(extraBindings)
 
                 val paramsMap = LinkedHashMap<String, Any?>()
                 paramsMap.putAll(definition.defaultBindings)
                 paramsMap.putAll(extraBindings)
 
-                // 核心内置执行上下文、DSL 运行时参数与编排函数始终优先保留
-                mergedBindings["execution"] = buildExecutionBinding(execContext)
-                mergedBindings[WorkflowDslRuntime.BINDING_DSL_MODE] = WorkflowDslRuntime.MODE_EXECUTE
-                mergedBindings[WorkflowDslRuntime.BINDING_PARAMS] = paramsMap
-                mergedFunctions["emitEvent"] = buildEmitEventFunction(execContext)
-                mergedFunctions["triggerTask"] = buildTriggerTaskFunction(execContext)
-                mergedFunctions[FUNCTION_STEP_BEGIN] = buildStepBeginFunction(handle)
-                mergedFunctions[FUNCTION_STEP_END] = buildStepEndFunction(handle)
-                mergedFunctions[FUNCTION_SLEEP] = buildSleepFunction(handle)
+                val coreFunctions = hostTargets.computeIfAbsent("core") { LinkedHashMap() }
+                coreFunctions["emitEvent"] = buildEmitEventFunction(execContext)
+                coreFunctions["triggerTask"] = buildTriggerTaskFunction(execContext)
 
-                val result = scriptSandboxEngine.execute(
-                    source = definition.script,
-                    bindings = mergedBindings,
-                    hostFunctions = mergedFunctions,
-                    limits = definition.limits,
-                    sourceName = "${definition.id}.js",
-                    preludes = listOf(WorkflowDslRuntime.DSL_PRELUDE)
+                val effectiveTimeoutMs = (
+                        definition.limits?.timeout?.toMillis()
+                            ?: maxOf(sandboxProperties.executionTimeout.toMillis(), DEFAULT_REMOTE_TIMEOUT_MS)
+                        ).coerceIn(MIN_REMOTE_TIMEOUT_MS, MAX_REMOTE_TIMEOUT_MS)
+
+                val effectiveMaxInstructions = (
+                        definition.limits?.maxInstructions ?: sandboxProperties.maxInstructions
+                        ).coerceIn(MIN_REMOTE_INSTRUCTIONS, MAX_REMOTE_INSTRUCTIONS)
+
+                val remoteResult = remoteWorkflowExecutor.execute(
+                    RemoteWorkflowExecutionRequest(
+                        runId = handle.runId,
+                        taskId = definition.id,
+                        agentId = targetAgentId,
+                        script = definition.script,
+                        prelude = WorkflowDslRuntime.DSL_PRELUDE.source,
+                        sourceName = "${definition.id}.js",
+                        timeoutMs = effectiveTimeoutMs,
+                        maxInstructions = effectiveMaxInstructions,
+                        execution = buildExecutionBinding(execContext),
+                        params = paramsMap,
+                        bindings = plainBindings,
+                        enabledHosts = enabledHosts.toList(),
+                        hostTargets = hostTargets,
+                        onStepBegin = { index, name, attempt ->
+                            handle.onStepBegin(index, name, attempt)
+                        },
+                        onStepEnd = { index, name, status, attempts, output, errorMessage ->
+                            val summary = serializeStepOutput(output)
+                            val truncatedErr = errorMessage?.take(MAX_STEP_ERROR_CHARS)
+                            handle.onStepEnd(index, name, status, attempts, summary, truncatedErr)
+                        }
+                    )
                 )
 
-                if (handle.cancelled.get()) {
+                val finishedAt = Instant.now()
+                val durationMs = remoteResult.durationMs
+                    ?: Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
+
+                if (handle.cancelled.get() || remoteResult.status == ExecutionStatus.CANCELLED) {
                     val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
                     finalRun = cancelledRun(
                         runId = handle.runId,
                         taskId = definition.id,
+                        agentId = resolvedAgentId,
                         triggerSource = triggerSource,
                         startedAt = startedAt,
                         startNanos = startNanos,
                         chainDepth = chainDepth,
                         triggerEvent = triggerEvent,
-                        logs = result.logs,
+                        logs = remoteResult.logs,
                         steps = steps
                     )
-                } else {
-                    val finishedAt = Instant.now()
-                    val durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
+                } else if (remoteResult.status == ExecutionStatus.SUCCEEDED) {
                     val steps = handle.finalizeSteps(ExecutionStatus.SUCCEEDED, null)
                     finalRun = ExecutionRun(
                         runId = handle.runId,
                         taskId = definition.id,
+                        agentId = resolvedAgentId,
                         triggerSource = triggerSource,
                         status = ExecutionStatus.SUCCEEDED,
                         startedAt = startedAt,
                         finishedAt = finishedAt,
                         durationMs = durationMs,
-                        instructionsExecuted = result.instructionsExecuted,
-                        output = result.value,
-                        logs = result.logs,
+                        instructionsExecuted = remoteResult.instructionsExecuted,
+                        output = remoteResult.output,
+                        logs = remoteResult.logs,
                         steps = steps,
+                        chainDepth = chainDepth,
+                        triggerEvent = triggerEvent
+                    )
+                } else {
+                    val status = if (remoteResult.status == ExecutionStatus.TIMEOUT) {
+                        ExecutionStatus.TIMEOUT
+                    } else {
+                        ExecutionStatus.FAILED
+                    }
+                    val errMsg = remoteResult.errorMessage ?: "Workflow execution failed on agent"
+                    val steps = handle.finalizeSteps(status, errMsg)
+                    finalRun = ExecutionRun(
+                        runId = handle.runId,
+                        taskId = definition.id,
+                        agentId = resolvedAgentId,
+                        triggerSource = triggerSource,
+                        status = status,
+                        startedAt = startedAt,
+                        finishedAt = finishedAt,
+                        durationMs = durationMs,
+                        instructionsExecuted = remoteResult.instructionsExecuted,
+                        logs = remoteResult.logs,
+                        steps = steps,
+                        errorCode = remoteResult.errorCode ?: "SCRIPT_RUNTIME_ERROR",
+                        errorMessage = errMsg,
                         chainDepth = chainDepth,
                         triggerEvent = triggerEvent
                     )
                 }
             }
-        } catch (ex: ScriptSandboxException) {
-            val finishedAt = Instant.now()
-            val durationMs = Duration.ofNanos(System.nanoTime() - startNanos).toMillis()
-            if (handle.cancelled.get()) {
-                val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
-                finalRun = cancelledRun(
-                    runId = handle.runId,
-                    taskId = definition.id,
-                    triggerSource = triggerSource,
-                    startedAt = startedAt,
-                    startNanos = startNanos,
-                    chainDepth = chainDepth,
-                    triggerEvent = triggerEvent,
-                    logs = ex.logs,
-                    steps = steps
-                )
-            } else {
-                val status = if (ex.errorCode == ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT) {
-                    ExecutionStatus.TIMEOUT
-                } else {
-                    ExecutionStatus.FAILED
-                }
-                val steps = handle.finalizeSteps(status, ex.message)
-                finalRun = ExecutionRun(
-                    runId = handle.runId,
-                    taskId = definition.id,
-                    triggerSource = triggerSource,
-                    status = status,
-                    startedAt = startedAt,
-                    finishedAt = finishedAt,
-                    durationMs = durationMs,
-                    logs = ex.logs,
-                    steps = steps,
-                    errorCode = ex.errorCode.getCode(),
-                    errorMessage = ex.message,
-                    chainDepth = chainDepth,
-                    triggerEvent = triggerEvent
-                )
-            }
         } catch (ex: InterruptedException) {
             Thread.currentThread().interrupt()
             val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
             finalRun = cancelledRun(
-                handle.runId,
-                definition.id,
-                triggerSource,
-                startedAt,
-                startNanos,
-                chainDepth,
-                triggerEvent,
+                runId = handle.runId,
+                taskId = definition.id,
+                agentId = resolvedAgentId,
+                triggerSource = triggerSource,
+                startedAt = startedAt,
+                startNanos = startNanos,
+                chainDepth = chainDepth,
+                triggerEvent = triggerEvent,
                 steps = steps
             )
         } catch (ex: Throwable) {
             if (handle.cancelled.get()) {
                 val steps = handle.finalizeSteps(ExecutionStatus.CANCELLED, "Execution was cancelled")
                 finalRun = cancelledRun(
-                    handle.runId,
-                    definition.id,
-                    triggerSource,
-                    startedAt,
-                    startNanos,
-                    chainDepth,
-                    triggerEvent,
+                    runId = handle.runId,
+                    taskId = definition.id,
+                    agentId = resolvedAgentId,
+                    triggerSource = triggerSource,
+                    startedAt = startedAt,
+                    startNanos = startNanos,
+                    chainDepth = chainDepth,
+                    triggerEvent = triggerEvent,
                     steps = steps
                 )
             } else {
@@ -830,6 +896,7 @@ class ExecutionEngine private constructor(
                 finalRun = ExecutionRun(
                     runId = handle.runId,
                     taskId = definition.id,
+                    agentId = resolvedAgentId,
                     triggerSource = triggerSource,
                     status = ExecutionStatus.FAILED,
                     startedAt = startedAt,
@@ -848,6 +915,20 @@ class ExecutionEngine private constructor(
         }
 
         completeRun(runtime, handle, finalRun)
+    }
+
+    private fun extractHostFunctionMap(value: Any?): Map<String, HostFunction>? {
+        val rawMap = value as? Map<*, *> ?: return null
+        if (rawMap.isEmpty()) {
+            return null
+        }
+        val result = LinkedHashMap<String, HostFunction>(rawMap.size)
+        for ((k, v) in rawMap) {
+            val key = k?.toString() ?: return null
+            val fn = v as? HostFunction ?: return null
+            result[key] = fn
+        }
+        return result
     }
 
     private fun completeRun(
@@ -908,17 +989,19 @@ class ExecutionEngine private constructor(
     private fun cancelledRun(
         runId: String,
         taskId: String,
+        agentId: String?,
         triggerSource: TriggerSource,
         startedAt: Instant,
         startNanos: Long,
         chainDepth: Int,
         triggerEvent: ExecutionEvent?,
-        logs: List<com.mewrix.flowloom.core.script.ScriptLogEntry> = emptyList(),
+        logs: List<ScriptLogEntry> = emptyList(),
         steps: List<StepTrace> = emptyList()
     ): ExecutionRun {
         return ExecutionRun(
             runId = runId,
             taskId = taskId,
+            agentId = agentId,
             triggerSource = triggerSource,
             status = ExecutionStatus.CANCELLED,
             startedAt = startedAt,
@@ -937,6 +1020,7 @@ class ExecutionEngine private constructor(
         return mapOf(
             "runId" to context.runId,
             "taskId" to context.taskId,
+            "agentId" to context.agentId,
             "triggerSource" to context.triggerSource.name,
             "chainDepth" to context.chainDepth,
             "event" to context.event?.let { ev ->
@@ -1009,61 +1093,6 @@ class ExecutionEngine private constructor(
         }
     }
 
-    private fun buildStepBeginFunction(handle: ActiveRunHandle): HostFunction {
-        return HostFunction { args ->
-            val index = (args.getOrNull(0) as? Number)?.toInt() ?: return@HostFunction null
-            val name = args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() } ?: "step-"
-            val attempt = ((args.getOrNull(2) as? Number)?.toInt() ?: 1).coerceAtLeast(1)
-            handle.onStepBegin(index, name, attempt)
-            null
-        }
-    }
-
-    private fun buildStepEndFunction(handle: ActiveRunHandle): HostFunction {
-        return HostFunction { args ->
-            val index = (args.getOrNull(0) as? Number)?.toInt() ?: return@HostFunction null
-            val name = args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() } ?: "step-"
-            val statusRaw = args.getOrNull(2)?.toString()?.uppercase() ?: StepStatus.SUCCEEDED.name
-            val status = runCatching { StepStatus.valueOf(statusRaw) }.getOrDefault(StepStatus.SUCCEEDED)
-            val attempts = ((args.getOrNull(3) as? Number)?.toInt() ?: 1).coerceAtLeast(0)
-            val outputSummary = serializeStepOutput(args.getOrNull(4))
-            val errorMessage = args.getOrNull(5)?.toString()?.take(MAX_STEP_ERROR_CHARS)
-            handle.onStepEnd(index, name, status, attempts, outputSummary, errorMessage)
-            null
-        }
-    }
-
-    private fun buildSleepFunction(handle: ActiveRunHandle): HostFunction {
-        return HostFunction { args ->
-            val requestedMs = (args.getOrNull(0) as? Number)?.toLong() ?: 0L
-            if (requestedMs <= 0L) {
-                return@HostFunction null
-            }
-            val boundedMs = requestedMs.coerceAtMost(MAX_SINGLE_SLEEP_MS)
-            val scx = Context.getCurrentContext() as? SandboxContext
-            val effectiveMs = if (scx != null && scx.deadlineNanos != Long.MAX_VALUE) {
-                val remainingMs = (scx.deadlineNanos - System.nanoTime()) / 1_000_000L
-                if (remainingMs <= 0L) {
-                    scx.terminationErrorCode = ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT
-                    throw SandboxTerminationError(ScriptErrorCode.SCRIPT_EXECUTION_TIMEOUT)
-                }
-                minOf(boundedMs, remainingMs)
-            } else {
-                boundedMs
-            }
-
-            if (handle.cancelled.get()) {
-                throw InterruptedException("Execution was cancelled")
-            }
-            Thread.sleep(effectiveMs)
-            if (handle.cancelled.get()) {
-                throw InterruptedException("Execution was cancelled")
-            }
-            scx?.checkBudget()
-            null
-        }
-    }
-
     private fun serializeStepOutput(value: Any?): String? {
         if (value == null) {
             return null
@@ -1114,9 +1143,10 @@ class ExecutionEngine private constructor(
         private var currentRun: ExecutionRun = initialRun
         val completion = CompletableFuture<ExecutionRun>()
 
-        fun markRunning() {
+        fun markRunning(agentId: String? = null) {
             stepLock.withLock {
                 currentRun = currentRun.copy(
+                    agentId = agentId ?: currentRun.agentId,
                     status = ExecutionStatus.RUNNING,
                     steps = snapshotStepsLocked()
                 )
@@ -1251,10 +1281,11 @@ class ExecutionEngine private constructor(
     }
 
     companion object {
-        private const val FUNCTION_STEP_BEGIN = "__flowloomStepBegin"
-        private const val FUNCTION_STEP_END = "__flowloomStepEnd"
-        private const val FUNCTION_SLEEP = "__flowloomSleep"
-        private const val MAX_SINGLE_SLEEP_MS = 30_000L
+        private const val DEFAULT_REMOTE_TIMEOUT_MS = 30_000L
+        private const val MIN_REMOTE_TIMEOUT_MS = 100L
+        private const val MAX_REMOTE_TIMEOUT_MS = 600_000L
+        private const val MIN_REMOTE_INSTRUCTIONS = 1_000L
+        private const val MAX_REMOTE_INSTRUCTIONS = 50_000_000L
         private const val MAX_STEP_OUTPUT_CHARS = 2_048
         private const val MAX_STEP_ERROR_CHARS = 1_024
     }

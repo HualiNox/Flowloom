@@ -32,6 +32,7 @@ data class WorkflowTriggerDto(
 data class WorkflowDslMetadataDto(
     val id: String? = null,
     val name: String? = null,
+    val agentId: String? = null,
     val trigger: WorkflowTriggerDto? = null,
     val overlapPolicy: OverlapPolicy? = null,
     val maxConcurrentRuns: Int? = null,
@@ -59,28 +60,6 @@ data class WorkflowRuntimeDtsResponse(
 )
 
 /**
- * 工作流密钥元数据（不包含明文值）。
- */
-data class WorkflowSecretItemDto(
-    val name: String,
-    val updatedAt: String? = null
-)
-
-/**
- * 工作流密钥列表响应体。
- */
-data class WorkflowSecretListResponse(
-    val items: List<WorkflowSecretItemDto>
-)
-
-/**
- * 新增或更新工作流密钥请求体。
- */
-data class PutWorkflowSecretRequest(
-    val value: String
-)
-
-/**
  * 创建或更新工作流任务请求体。
  */
 data class SaveWorkflowRequest(
@@ -88,6 +67,7 @@ data class SaveWorkflowRequest(
     val name: String,
     val script: String,
     val sourceCode: String? = null,
+    val agentId: String? = null,
     val trigger: WorkflowTriggerDto = WorkflowTriggerDto(),
     val overlapPolicy: OverlapPolicy = OverlapPolicy.SKIP,
     val maxConcurrentRuns: Int? = null,
@@ -109,7 +89,8 @@ data class ToggleWorkflowEnabledRequest(
  */
 data class RunWorkflowRequest(
     val bindings: Map<String, Any?> = emptyMap(),
-    val async: Boolean = false
+    val async: Boolean = false,
+    val agentId: String? = null
 )
 
 /**
@@ -140,6 +121,7 @@ data class WorkflowDefinitionResponse(
     val name: String,
     val script: String,
     val sourceCode: String,
+    val agentId: String? = null,
     val trigger: WorkflowTriggerDto,
     val overlapPolicy: OverlapPolicy,
     val maxConcurrentRuns: Int?,

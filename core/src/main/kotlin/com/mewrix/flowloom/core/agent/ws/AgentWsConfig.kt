@@ -41,8 +41,8 @@ class AgentWsConfig(
     @Bean
     fun createWebSocketContainer(): ServletServerContainerFactoryBean {
         return ServletServerContainerFactoryBean().apply {
-            setMaxTextMessageBufferSize(256 * 1024)
-            setMaxBinaryMessageBufferSize(256 * 1024)
+            setMaxTextMessageBufferSize(1024 * 1024)
+            setMaxBinaryMessageBufferSize(1024 * 1024)
         }
     }
 }

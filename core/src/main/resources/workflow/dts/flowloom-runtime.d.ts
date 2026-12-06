@@ -7,10 +7,11 @@ interface FlowloomExecutionEvent {
   readonly sourceRunId?: string | null;
 }
 
-/** 当前任务执行上下文元数据（由 Flowloom Core 只读注入） */
+/** 当前任务执行上下文元数据（由 Flowloom Core 注入并随执行下发至 Agent） */
 declare const execution: {
   readonly runId: string;
   readonly taskId: string;
+  readonly agentId: string | null;
   readonly triggerSource: 'MANUAL' | 'SCHEDULE' | 'EVENT' | 'TASK_CALL';
   readonly chainDepth: number;
   readonly event: FlowloomExecutionEvent | null;
