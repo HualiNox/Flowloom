@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 控制台主工作台持久化黑白极简外壳布局。
- * 作为控制台嵌套路由的父级布局常驻挂载：在页面切换时保持左侧导航栏、顶部工具栏与网格画布稳定不重绘，
- * 仅在主舞台区按路由渲染对应子视图，并通过控制台上下文接收子页面投送的顶部操作与动态标题。
+ * 控制台主工作台持久化高对比外壳布局。
+ * 左侧固定深色高对比导航栏作为视觉锚点，右侧承载高对比顶栏与主内容舞台，
+ * 并在页面切换时保持外壳稳定不重绘。
  */
 
 import {
@@ -77,7 +77,11 @@ watch(
   () => route.name,
   (name) => {
     closeMobileNav();
-    if (name !== ROUTE_NAMES.DEVICE_DETAIL) {
+    if (
+      name !== ROUTE_NAMES.DEVICE_DETAIL &&
+      name !== ROUTE_NAMES.WORKFLOW_DETAIL &&
+      name !== ROUTE_NAMES.WORKFLOW_NEW
+    ) {
       titleOverride.value = null;
     }
   },
@@ -219,15 +223,14 @@ onUnmounted(() => {
     >
       <div class="console-layout__sidebar-header">
         <BrandMark />
-        <FlButton
+        <button
+          type="button"
           class="console-layout__close-btn"
-          variant="ghost"
-          size="sm"
           :aria-label="t('dashboard.closeNav')"
           @click="closeMobileNav"
         >
-          <X :size="16" aria-hidden="true" />
-        </FlButton>
+          <X :size="15" aria-hidden="true" />
+        </button>
       </div>
 
       <nav
@@ -253,7 +256,7 @@ onUnmounted(() => {
               @click="handleNavSelect(item.routeName)"
             >
               <span class="console-layout__nav-leading">
-                <component :is="item.icon" :size="16" aria-hidden="true" />
+                <component :is="item.icon" :size="15" aria-hidden="true" />
                 <span>{{ item.label }}</span>
               </span>
               <span v-if="!item.enabled" class="console-layout__soon-tag">
@@ -280,7 +283,7 @@ onUnmounted(() => {
               class="console-layout__account-avatar-img"
               @error="avatarLoadError = true"
             />
-            <User v-else :size="15" />
+            <User v-else :size="14" />
           </span>
           <div class="console-layout__account-meta">
             <span class="console-layout__account-name" :title="adminUsername">
@@ -292,18 +295,17 @@ onUnmounted(() => {
           </div>
         </button>
 
-        <FlButton
-          variant="ghost"
-          size="sm"
-          block
-          :loading="loggingOut"
+        <button
+          type="button"
+          class="console-layout__logout-btn"
+          :disabled="loggingOut"
           @click="handleLogout"
         >
-          <LogOut v-if="!loggingOut" :size="14" aria-hidden="true" />
+          <LogOut :size="13" aria-hidden="true" />
           <span>
             {{ loggingOut ? t('session.loggingOut') : t('session.logout') }}
           </span>
-        </FlButton>
+        </button>
       </div>
     </aside>
 
@@ -317,7 +319,7 @@ onUnmounted(() => {
             :aria-label="t('dashboard.openNav')"
             @click="mobileNavOpen = true"
           >
-            <Menu :size="17" aria-hidden="true" />
+            <Menu :size="16" aria-hidden="true" />
           </FlButton>
           <span class="console-layout__topbar-title">{{ resolvedTitle }}</span>
         </div>
@@ -334,11 +336,6 @@ onUnmounted(() => {
           {'console-layout__main--full': isFullWidthStage},
         ]"
       >
-        <div
-          v-if="!isFullWidthStage"
-          class="console-layout__grid"
-          aria-hidden="true"
-        />
         <div
           :class="[
             'console-layout__stage',
@@ -371,21 +368,22 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 20;
-  background-color: rgba(9, 9, 11, 0.45);
-  backdrop-filter: blur(2px);
+  background-color: rgba(1, 4, 9, 0.55);
 }
 
+/* 跟随主题的纯中性侧边栏 */
 .console-layout__sidebar {
   position: sticky;
   top: 0;
   z-index: 30;
-  width: 248px;
+  width: 224px;
   height: 100svh;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-surface);
+  border-right: 1px solid var(--fl-sidebar-border);
+  background-color: var(--fl-sidebar-bg);
+  color: var(--fl-sidebar-fg);
   transition:
     transform var(--fl-transition-base),
     background-color var(--fl-transition-base),
@@ -393,23 +391,35 @@ onUnmounted(() => {
 }
 
 .console-layout__sidebar-header {
-  height: 60px;
-  padding: 0 var(--fl-space-4);
+  height: 48px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--fl-border-subtle);
+  border-bottom: 1px solid var(--fl-sidebar-border);
   flex-shrink: 0;
 }
 
 .console-layout__close-btn {
   display: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--fl-radius-sm);
+  color: var(--fl-sidebar-fg-secondary);
+  cursor: pointer;
+}
+
+.console-layout__close-btn:hover {
+  background-color: var(--fl-sidebar-hover);
+  color: var(--fl-sidebar-fg);
 }
 
 .console-layout__nav {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: var(--fl-space-4) var(--fl-space-3);
+  padding: 12px 10px;
 }
 
 .console-layout__nav-list {
@@ -418,81 +428,98 @@ onUnmounted(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .console-layout__nav-item {
+  position: relative;
   width: 100%;
-  height: 36px;
-  padding: 0 var(--fl-space-3);
+  height: 34px;
+  padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid transparent;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-2);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--fl-fg-secondary);
+  color: var(--fl-sidebar-fg-secondary);
   cursor: pointer;
   transition:
     background-color var(--fl-transition-fast),
-    border-color var(--fl-transition-fast),
     color var(--fl-transition-fast);
 }
 
 .console-layout__nav-item:hover:not(:disabled) {
-  background-color: var(--fl-bg-hover);
-  color: var(--fl-fg-primary);
+  background-color: var(--fl-sidebar-hover);
+  color: var(--fl-sidebar-fg);
 }
 
 .console-layout__nav-item--active {
-  background-color: var(--fl-bg-muted);
-  border-color: var(--fl-border-subtle);
-  color: var(--fl-fg-primary);
+  background-color: var(--fl-sidebar-active-bg);
+  border-color: var(--fl-sidebar-border);
+  box-shadow: var(--fl-shadow-card);
+  color: var(--fl-sidebar-fg);
+  font-weight: 600;
+}
+
+.console-layout__nav-item--active .console-layout__nav-leading :deep(svg) {
+  color: var(--fl-sidebar-accent);
+}
+
+.console-layout__nav-item--active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background-color: var(--fl-sidebar-accent);
 }
 
 .console-layout__nav-item--disabled {
-  color: var(--fl-fg-muted);
-  opacity: 0.65;
+  color: var(--fl-sidebar-fg-muted);
+  opacity: 0.7;
   cursor: not-allowed;
 }
 
 .console-layout__nav-leading {
   display: inline-flex;
   align-items: center;
-  gap: var(--fl-space-3);
+  gap: 9px;
   min-width: 0;
 }
 
 .console-layout__soon-tag {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
-  color: var(--fl-fg-muted);
+  color: var(--fl-sidebar-fg-muted);
   padding: 1px 6px;
   border-radius: var(--fl-radius-full);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
+  border: 1px solid var(--fl-sidebar-border);
+  background-color: var(--fl-sidebar-surface);
   white-space: nowrap;
 }
 
 .console-layout__sidebar-footer {
-  padding: var(--fl-space-3);
-  border-top: 1px solid var(--fl-border-subtle);
+  padding: 10px;
+  border-top: 1px solid var(--fl-sidebar-border);
   display: flex;
   flex-direction: column;
-  gap: var(--fl-space-2);
+  gap: 6px;
 }
 
 .console-layout__account-box {
   width: 100%;
-  padding: var(--fl-space-2) var(--fl-space-3);
+  padding: 7px 8px;
   border-radius: var(--fl-radius-md);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-subtle);
+  border: 1px solid var(--fl-sidebar-border);
+  background-color: var(--fl-sidebar-surface);
   display: flex;
   align-items: center;
-  gap: var(--fl-space-3);
+  gap: 9px;
   text-align: left;
   cursor: pointer;
   transition:
@@ -501,18 +528,18 @@ onUnmounted(() => {
 }
 
 .console-layout__account-box:hover {
-  background-color: var(--fl-bg-hover);
+  background-color: var(--fl-sidebar-hover);
   border-color: var(--fl-border-default);
 }
 
 .console-layout__account-avatar {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   border-radius: var(--fl-radius-full);
-  border: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-surface);
-  color: var(--fl-fg-primary);
+  border: 1px solid var(--fl-sidebar-border);
+  background-color: var(--fl-sidebar-bg);
+  color: var(--fl-sidebar-fg-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -530,23 +557,50 @@ onUnmounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
 }
 
 .console-layout__account-name {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
-  color: var(--fl-fg-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--fl-sidebar-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .console-layout__account-role {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.3;
-  color: var(--fl-fg-muted);
+  color: var(--fl-sidebar-fg-muted);
+}
+
+.console-layout__logout-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--fl-radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fl-sidebar-fg-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--fl-transition-fast),
+    color var(--fl-transition-fast);
+}
+
+.console-layout__logout-btn:hover:not(:disabled) {
+  background-color: var(--fl-sidebar-hover);
+  color: var(--fl-sidebar-fg);
+}
+
+.console-layout__logout-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .console-layout__content {
@@ -560,10 +614,10 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   z-index: 10;
-  height: 60px;
-  padding: 0 var(--fl-space-6);
+  height: 48px;
+  padding: 0 var(--fl-space-5);
   border-bottom: 1px solid var(--fl-border-subtle);
-  background-color: var(--fl-bg-canvas);
+  background-color: var(--fl-bg-surface);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -576,7 +630,7 @@ onUnmounted(() => {
 .console-layout__topbar-left {
   display: flex;
   align-items: center;
-  gap: var(--fl-space-3);
+  gap: var(--fl-space-2);
   min-width: 0;
 }
 
@@ -586,7 +640,7 @@ onUnmounted(() => {
 
 .console-layout__topbar-title {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--fl-fg-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -596,14 +650,14 @@ onUnmounted(() => {
 .console-layout__topbar-right {
   display: inline-flex;
   align-items: center;
-  gap: var(--fl-space-2);
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .console-layout__topbar-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--fl-space-2);
+  gap: 6px;
 }
 
 .console-layout__topbar-actions:empty {
@@ -613,7 +667,7 @@ onUnmounted(() => {
 .console-layout__main {
   position: relative;
   flex: 1 1 auto;
-  padding: var(--fl-space-8) var(--fl-space-6) var(--fl-space-10);
+  padding: var(--fl-space-5) var(--fl-space-6) var(--fl-space-10);
 }
 
 .console-layout__main--full {
@@ -623,24 +677,14 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-.console-layout__grid {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image: radial-gradient(var(--fl-grid-dot) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: linear-gradient(to bottom, #000 0%, transparent 85%);
-}
-
 .console-layout__stage {
   position: relative;
-  z-index: 1;
   width: 100%;
-  max-width: 1080px;
+  max-width: 1180px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: var(--fl-space-6);
+  gap: var(--fl-space-5);
 }
 
 .console-layout__stage--full {
@@ -653,8 +697,8 @@ onUnmounted(() => {
 
 @media (min-width: 1025px) {
   .console-layout__main--full {
-    height: calc(100svh - 60px);
-    overflow: hidden;
+    min-height: calc(100svh - 48px);
+    overflow-y: auto;
   }
 
   .console-layout__stage--full {
@@ -662,16 +706,15 @@ onUnmounted(() => {
   }
 }
 
-/* 仅保留克制的入场微过渡，避免 leave 阶段留白导致闪白 */
 .fl-stage-enter-active {
   transition:
-    opacity 140ms cubic-bezier(0.2, 0, 0, 1),
-    transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    opacity 120ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .fl-stage-enter-from {
-  opacity: 0.45;
-  transform: translateY(4px);
+  opacity: 0.5;
+  transform: translateY(3px);
 }
 
 @media (max-width: 768px) {
@@ -680,7 +723,7 @@ onUnmounted(() => {
     left: 0;
     top: 0;
     transform: translateX(-100%);
-    box-shadow: var(--fl-shadow-card);
+    box-shadow: var(--fl-shadow-popover);
   }
 
   .console-layout__sidebar--open {
@@ -697,7 +740,7 @@ onUnmounted(() => {
   }
 
   .console-layout__main:not(.console-layout__main--full) {
-    padding: var(--fl-space-6) var(--fl-space-4) var(--fl-space-8);
+    padding: var(--fl-space-4) var(--fl-space-4) var(--fl-space-8);
   }
 }
 </style>

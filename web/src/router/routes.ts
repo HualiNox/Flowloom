@@ -9,5 +9,7 @@ export const ROUTE_NAMES = {
   DEVICES: 'devices',
   DEVICE_DETAIL: 'device-detail',
   WORKFLOWS: 'workflows',
+  WORKFLOW_NEW: 'workflow-new',
+  WORKFLOW_DETAIL: 'workflow-detail',
   SETTINGS: 'settings',
 } as const;
