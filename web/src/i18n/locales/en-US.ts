@@ -207,12 +207,51 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       networkTxLabel: 'Outbound Rate',
       networkTotal: 'Total {total}',
     },
+    terminal: {
+      title: 'Remote Terminal',
+      offlineNotice:
+        'This device is currently offline. Connect once the device comes back online.',
+      wsRequiredNotice:
+        'This device is currently using HTTP fallback heartbeats without an active WebSocket primary channel.',
+      disconnectedNotice: 'Terminal disconnected',
+      idleTitle: 'Open Remote Login Terminal',
+      idleDescription:
+        'Connect to open a native system login prompt over the encrypted agent WebSocket tunnel.',
+      connectAction: 'Connect Terminal',
+      reconnectAction: 'Reconnect',
+      disconnectAction: 'Disconnect',
+      clearAction: 'Clear',
+      fullscreen: 'Fullscreen',
+      exitFullscreen: 'Exit Fullscreen',
+      exitedWithCode: 'Session exited with code {code}',
+      sessionEnded: 'Terminal session ended',
+      status: {
+        idle: 'Disconnected',
+        connecting: 'Connecting...',
+        connected: 'Connected',
+        closed: 'Closed',
+        error: 'Error',
+      },
+      errors: {
+        AGENT_OFFLINE:
+          'Device does not have an active WebSocket connection or is offline.',
+        TERMINAL_SESSION_LIMIT:
+          'Maximum number of concurrent terminal sessions reached for this device.',
+        TERMINAL_OPEN_TIMEOUT:
+          'Timed out waiting for the device to open a login terminal.',
+        TERMINAL_UNAVAILABLE:
+          'The target device could not launch a native OS login terminal.',
+        UNAUTHORIZED:
+          'Administrator session expired. Refresh the page and sign in again.',
+        WS_FAILED:
+          'Terminal WebSocket connection failed or closed unexpectedly.',
+        UNKNOWN: 'Unable to start remote terminal session. Please try again.',
+      },
+    },
     empty: {
       title: 'More Features Coming Soon',
-      description:
-        'Remote terminal and automation tasks will be available here soon.',
+      description: 'Automation tasks and scheduled workflows will appear here.',
       modules: {
-        terminal: 'Remote Terminal',
         tasks: 'Automation Tasks',
       },
     },

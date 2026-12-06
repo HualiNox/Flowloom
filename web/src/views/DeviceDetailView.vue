@@ -2,7 +2,7 @@
 /**
  * 已注册设备节点详情视图。
  * 对接 Flowloom Core `GET /api/v1/agents/{agentId}` 与 `DELETE /api/v1/agents/{agentId}` 接口，
- * 展示设备基本信息（主机名、操作系统 Logo、平台、版本、标签、指纹、ID、时间记录）与系统运行状态快照，
+ * 展示设备基本信息（主机名、操作系统 Logo、平台、版本、标签、指纹、ID、时间记录）、系统运行状态快照与远程登录终端，
  * 并结合内存缓存与定时静默轮询实现零闪屏切入与实时同步。
  */
 
@@ -12,7 +12,6 @@ import {
   Laptop,
   LoaderCircle,
   RefreshCw,
-  Terminal,
   Trash2,
   Workflow,
 } from '@lucide/vue';
@@ -27,6 +26,7 @@ import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
 import AgentOsIcon from '@/components/agent/AgentOsIcon.vue';
 import AgentSnapshotCard from '@/components/agent/AgentSnapshotCard.vue';
+import AgentTerminalCard from '@/components/agent/AgentTerminalCard.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlBadge from '@/components/base/FlBadge.vue';
 import FlButton from '@/components/base/FlButton.vue';
@@ -696,6 +696,12 @@ onUnmounted(() => {
 
       <AgentSnapshotCard :snapshot="agent.snapshot" />
 
+      <AgentTerminalCard
+        :agent-id="agent.id"
+        :online="isOnline"
+        :transport="agent.transport"
+      />
+
       <section class="device-detail-empty">
         <div class="device-detail-empty__emblem" aria-hidden="true">
           <Laptop :size="20" />
@@ -708,10 +714,6 @@ onUnmounted(() => {
         </p>
 
         <div class="device-detail-empty__modules">
-          <span class="device-detail-empty__chip">
-            <Terminal :size="13" aria-hidden="true" />
-            <span>{{ t('deviceDetail.empty.modules.terminal') }}</span>
-          </span>
           <span class="device-detail-empty__chip">
             <Workflow :size="13" aria-hidden="true" />
             <span>{{ t('deviceDetail.empty.modules.tasks') }}</span>
