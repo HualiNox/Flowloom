@@ -27,7 +27,7 @@ class FileAdminAccountStore(
     }
 
     override fun saveInitialPassword(password: String): String {
-        fileService.saveToText(INITIAL_PASSWORD_PATH, "$password\n", ownerOnlyAccess = true)
+        fileService.saveToText(INITIAL_PASSWORD_PATH, password, ownerOnlyAccess = true)
         return fileService.describeLocation(INITIAL_PASSWORD_PATH)
     }
 
