@@ -307,6 +307,7 @@ jobs:
           $binDir = "agent/target/$env:RUST_TARGET/release"
           Compress-Archive -Path "$binDir/flowloom.exe", "$binDir/flowloomd.exe" -DestinationPath "dist/flowloom-agent-$env:VERSION-$env:TARGET.zip" -Force
           dotnet tool install --global wix --version 4.0.6
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           wix build agent/packaging/windows/flowloom-agent.wxs -arch x64 -d Version="$env:VERSION" -d BinDir="$binDir" -o "dist/flowloom-agent-$env:VERSION-$env:TARGET.msi"
 
       - name: Upload Agent artifact
@@ -441,7 +442,7 @@ jobs:
           )
           match = heading_re.search(changelog)
           if not match:
-              sys.exit(f"CHANGELOG.md 中未找到版本 v{version} 的章节")
+              sys.exit(f"CHANGELOG.md 中未找到版本 v{version} 的变更章节")
 
           after_heading = changelog[match.end():]
           next_heading = re.search(r"^##\s+", after_heading, re.MULTILINE)
@@ -465,12 +466,16 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Publish Homebrew Tap formula
-        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' && !inputs.draft && !inputs.prerelease }}
+        if: ${{ !inputs.draft && !inputs.prerelease }}
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN 未配置，跳过 Homebrew Tap 更新"
+            exit 0
+          fi
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" homebrew-tap
           mkdir -p homebrew-tap/Formula
           cp release-assets/flowloom-agent.rb homebrew-tap/Formula/flowloom-agent.rb
