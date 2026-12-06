@@ -109,7 +109,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 加载当前管理员用户名用于卡片展示与表单预填。 */
+/** 加载当前管理员用户名用于页面状态展示与表单预填。 */
 async function loadAccount(): Promise<void> {
   if (loadingAccount.value) {
     return;
@@ -224,19 +224,13 @@ onUnmounted(() => {
 
     <FlCard padding="lg" :elevated="false">
       <template #header>
-        <div class="settings-card__header">
-          <div class="settings-card__heading">
-            <h2 class="settings-card__title">
-              {{ t('settings.account.title') }}
-            </h2>
-            <p class="settings-card__subtitle">
-              {{ t('settings.account.subtitle') }}
-            </p>
-          </div>
-
-          <FlBadge v-if="currentUsername" variant="muted">
-            <code>{{ currentUsername }}</code>
-          </FlBadge>
+        <div class="settings-card__heading">
+          <h2 class="settings-card__title">
+            {{ t('settings.account.title') }}
+          </h2>
+          <p class="settings-card__subtitle">
+            {{ t('settings.account.subtitle') }}
+          </p>
         </div>
       </template>
 
@@ -271,14 +265,6 @@ onUnmounted(() => {
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--fl-fg-primary);
-}
-
-.settings-card__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--fl-space-4);
-  flex-wrap: wrap;
 }
 
 .settings-card__heading {
