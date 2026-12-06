@@ -1,8 +1,3 @@
-# Flowloom Core 通用 Docker Compose 编排模板
-#
-# 仅启动 Flowloom Core 控制端（数据库类型/连接与 Agent 注册均通过控制台引导配置）：
-#   docker compose up -d
-
 services:
   core:
     image: ${FLOWLOOM_CORE_IMAGE:-ghcr.io/hualinox/flowloom-core:latest}

@@ -1,6 +1,54 @@
 # Flowloom
 
-Flowloom（`v1.0.0`）是一个面向跨平台主机设备编排、远程终端与声明式流水线执行的轻量级控制系统，包含 **Core 控制端（Kotlin / Spring Boot）**、**Agent 终端代理与 CLI（Rust）** 以及 **Web 管理控制台（Vue 3 / TypeScript）**。
+Flowloom（`v1.0.1`）是一个面向跨平台主机设备编排、远程终端与声明式流水线执行的轻量级控制系统，包含 **Core 控制端（Kotlin / Spring Boot）**、**Agent 终端代理与 CLI（Rust）** 以及 **Web 管理控制台（Vue 3 / TypeScript）**。
+
+## Docker 快速部署（Core 控制端）
+
+仓库根目录的 [docker-compose.yml](./docker-compose.yml) 仅用于启动 **Flowloom Core 控制端**（数据库类型选择与连接、管理员初始化及 Agent 注册均在启动后通过控制台引导完成，无需预先配置数据库服务）。
+
+### 1. 需要下载哪些文件
+
+无需克隆整个仓库，只需创建一个部署目录并下载以下文件：
+
+- 必选：[docker-compose.yml](./docker-compose.yml) —— Core 容器编排文件
+- 可选：[`.env.example`](./.env.example) —— 环境变量模板（需重命名为 `.env`；若全部保持默认配置可不下载）
+
+```bash
+mkdir -p flowloom && cd flowloom
+curl -fsSLO https://raw.githubusercontent.com/HualiNox/Flowloom/release/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/HualiNox/Flowloom/release/.env.example -o .env
+```
+
+### 2. 需要修改哪些配置
+
+按实际部署需求编辑 `.env`（未设置时均会自动回退到默认值）：
+
+| 变量名 | 默认值 | 说明与修改建议 |
+| --- | --- | --- |
+| `FLOWLOOM_CORE_IMAGE` | `ghcr.io/hualinox/flowloom-core:latest` | Core 镜像地址与版本标签，生产环境建议固定为具体版本（如 `:1.0.1`） |
+| `FLOWLOOM_CORE_PORT` | `8080` | 宿主机对外映射端口，如 `8080` 已被占用可改为其他端口 |
+| `TZ` | `Asia/Shanghai` | 容器时区，影响日志时间戳与 Cron 调度触发时间 |
+| `FLOWLOOM_JAVA_OPTS` | `-Xms256m -Xmx512m` | Core JVM 内存参数，可根据宿主机可用内存调整 |
+| `FLOWLOOM_SESSION_TIMEOUT` | `30m` | Web 管理员登录会话超时时间（支持 `m` / `h` 等 Spring Duration 格式） |
+| `FLOWLOOM_SESSION_SECURE_COOKIE` | `false` | 是否为会话 Cookie 添加 `Secure` 标记；通过 **HTTPS 反向代理**对外提供服务时建议改为 `true` |
+| `FLOWLOOM_EXECUTION_MAX_CONCURRENT_RUNS` | `64` | Core 同时允许调度的最大并发工作流运行数 |
+
+> **数据持久化说明**：`docker-compose.yml` 默认挂载命名卷 `flowloom_core_data` 到容器内 `/data`（对应 `FLOWLOOM_LAUNCH_HOME=/data`），用于持久化保存信封加密密钥、引导配置及 SQLite 数据文件（若引导时选择外部 PostgreSQL，也可随时切换）。
+
+### 3. 启动与后续接入
+
+```bash
+# 启动 Core 控制端
+docker compose up -d
+
+# 查看日志（首次启动会打印随机生成的初始管理员密码）
+docker compose logs -f core
+```
+
+启动完成后：
+
+1. **打开 Web 控制台**：可直接使用托管在 GitHub Pages 的静态控制台（`https://hualinox.github.io/Flowloom/`），在底部「API 地址」填入 Core 的访问地址（如 `http://localhost:8080` 或反向代理后的 HTTPS 域名）完成引导与登录；如需自托管前端，也可单独运行 `ghcr.io/hualinox/flowloom-web:latest`（通过 `CORE_UPSTREAM` 指向 Core 地址）。
+2. **接入 Agent 节点**：在目标主机运行二进制版 `flowloomd` + `flowloom register` 完成注册；如需以容器运行 Agent，可使用 `ghcr.io/hualinox/flowloom-agent:latest`（支持通过 `FLOWLOOM_CORE_URL`、`FLOWLOOM_REGISTER_TOKEN`、`FLOWLOOM_AGENT_TAGS` 自动注册并绑定标签）。
 
 ## 文档目录
 
