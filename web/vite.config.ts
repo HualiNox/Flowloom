@@ -25,11 +25,12 @@ export default defineConfig(({command, mode}) => {
       },
     },
     server: {
-      // 开发环境下将 /api 请求代理至 Flowloom Core 后端
+      // 开发环境下将 /api HTTP 与 WebSocket 请求代理至 Flowloom Core 后端
       proxy: {
         '/api': {
           target: apiProxyTarget,
           changeOrigin: true,
+          ws: true,
         },
       },
     },
