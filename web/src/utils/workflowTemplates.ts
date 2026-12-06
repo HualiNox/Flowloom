@@ -41,8 +41,7 @@ export interface ParsedWorkflowOutline {
   readonly isDagMode: boolean;
 }
 
-export const BASIC_TEMPLATE = `// Flowloom 声明式工作流示例：在目标 Agent 上通过 shell.exec / shell.run 执行系统巡检
-interface HostProbeResult {
+export const BASIC_TEMPLATE = `interface HostProbeResult {
   hostname: string;
   cwd: string;
   checkedAt: string;
@@ -88,8 +87,7 @@ defineWorkflow({
 });
 `;
 
-export const DAG_TEMPLATE = `// 并行 DAG 编排示例：通过 dependsOn 声明步骤依赖关系，无依赖冲突的步骤将在 Agent 上并发执行
-defineWorkflow({
+export const DAG_TEMPLATE = `defineWorkflow({
   name: 'Parallel Host Diagnostics',
   trigger: trigger.manual(),
   overlap: 'SKIP',
@@ -135,8 +133,7 @@ defineWorkflow({
 });
 `;
 
-export const POLLING_TEMPLATE = `// 定时轮询 DSL 示例：在目标 Agent 上周期执行 Shell 探测，Core 自动比对 outputChanged
-defineWorkflow({
+export const POLLING_TEMPLATE = `defineWorkflow({
   id: 'shell-poll',
   name: 'Shell Health Poll',
   trigger: trigger.interval(10000),
@@ -154,8 +151,7 @@ defineWorkflow({
 });
 `;
 
-export const EVENT_TEMPLATE = `// 事件响应 DSL 示例：可通过事件总线或脚本 emitEvent(...) 发送 device.alert 事件触发并在 Agent 执行诊断命令
-interface AlertInspection {
+export const EVENT_TEMPLATE = `interface AlertInspection {
   triggered: boolean;
   severity: string;
   eventType?: string;
