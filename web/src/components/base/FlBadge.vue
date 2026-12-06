@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 通用黑白状态徽章组件。
+ * 通用紧凑状态徽章组件。
  */
 
 interface FlBadgeProps {
@@ -22,14 +22,16 @@ const props = withDefaults(defineProps<FlBadgeProps>(), {
 .fl-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 10px;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--fl-radius-full);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: 0.01em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   border: 1px solid transparent;
+  white-space: nowrap;
 }
 
 .fl-badge--solid {
@@ -38,9 +40,9 @@ const props = withDefaults(defineProps<FlBadgeProps>(), {
 }
 
 .fl-badge--outline {
-  background-color: transparent;
+  background-color: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
-  border-color: var(--fl-border-default);
+  border-color: var(--fl-border-subtle);
 }
 
 .fl-badge--muted {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 通用黑白风格按钮组件，支持 primary、secondary、ghost 与 danger 变体及加载状态。
+ * 通用工程化按钮组件，支持 primary、secondary、ghost 与 danger 变体及加载状态。
  */
 
 import {LoaderCircle} from '@lucide/vue';
@@ -54,7 +54,7 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
     <LoaderCircle
       v-if="props.loading"
       class="fl-button__spinner"
-      :size="16"
+      :size="14"
       aria-hidden="true"
     />
     <span class="fl-button__content">
@@ -68,11 +68,11 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--fl-space-2);
+  gap: 6px;
   border-radius: var(--fl-radius-md);
   border: 1px solid transparent;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.005em;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
@@ -80,12 +80,7 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
     background-color var(--fl-transition-fast),
     border-color var(--fl-transition-fast),
     color var(--fl-transition-fast),
-    transform var(--fl-transition-fast),
     opacity var(--fl-transition-fast);
-}
-
-.fl-button:active:not(:disabled) {
-  transform: translateY(0.5px);
 }
 
 .fl-button:disabled {
@@ -93,23 +88,23 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
   cursor: not-allowed;
 }
 
-/* 尺寸规格 */
+/* 紧凑工程化尺寸规格 */
 .fl-button--sm {
-  height: 32px;
-  padding: 0 var(--fl-space-3);
-  font-size: 13px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
 }
 
 .fl-button--md {
-  height: 38px;
-  padding: 0 var(--fl-space-4);
-  font-size: 14px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
 }
 
 .fl-button--lg {
-  height: 44px;
-  padding: 0 var(--fl-space-5);
-  font-size: 14px;
+  height: 38px;
+  padding: 0 16px;
+  font-size: 13.5px;
 }
 
 /* 视觉变体 */
@@ -128,11 +123,12 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
   background-color: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
   border-color: var(--fl-border-default);
+  box-shadow: var(--fl-shadow-card);
 }
 
 .fl-button--secondary:hover:not(:disabled) {
   background-color: var(--fl-bg-hover);
-  border-color: var(--fl-border-strong);
+  border-color: var(--fl-fg-muted);
 }
 
 .fl-button--ghost {
@@ -165,7 +161,7 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
 .fl-button__content {
   display: inline-flex;
   align-items: center;
-  gap: var(--fl-space-2);
+  gap: 6px;
 }
 
 .fl-button__spinner {

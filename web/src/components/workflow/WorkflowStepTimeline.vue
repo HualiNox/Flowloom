@@ -226,7 +226,7 @@ async function copyText(key: string, text: string): Promise<void> {
 .wf-timeline__title {
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   color: var(--fl-fg-secondary);
 }
 
@@ -243,10 +243,10 @@ async function copyText(key: string, text: string): Promise<void> {
 .wf-step__row {
   width: 100%;
   display: grid;
-  grid-template-columns: 14px 20px 16px minmax(90px, auto) auto auto minmax(48px, 1fr) 68px;
+  grid-template-columns: 14px 18px 15px minmax(90px, auto) auto auto minmax(48px, 1fr) 64px;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
@@ -277,16 +277,26 @@ async function copyText(key: string, text: string): Promise<void> {
 .wf-step__icon {
   display: inline-flex;
   align-items: center;
-  color: var(--fl-fg-secondary);
+  color: var(--fl-status-neutral);
+}
+
+.wf-step--succeeded .wf-step__icon {
+  color: var(--fl-status-ok);
+}
+
+.wf-step--running .wf-step__icon,
+.wf-step--running .wf-step__status {
+  color: var(--fl-status-info);
 }
 
 .wf-step--failed .wf-step__icon,
 .wf-step--failed .wf-step__status {
-  color: var(--fl-alert-error-fg);
+  color: var(--fl-status-error);
 }
 
 .wf-step--skipped .wf-step__name,
-.wf-step--skipped .wf-step__status {
+.wf-step--skipped .wf-step__status,
+.wf-step--cancelled .wf-step__status {
   color: var(--fl-fg-muted);
 }
 
@@ -315,32 +325,29 @@ async function copyText(key: string, text: string): Promise<void> {
 .wf-step__status {
   font-size: 11px;
   color: var(--fl-fg-secondary);
-  padding: 1px 6px;
-  border-radius: var(--fl-radius-full);
-  background-color: var(--fl-bg-muted);
   white-space: nowrap;
 }
 
-.wf-step--failed .wf-step__status {
-  background-color: var(--fl-alert-error-bg);
-  border: 1px solid var(--fl-alert-error-border);
+.wf-step--succeeded .wf-step__status {
+  color: var(--fl-status-ok);
 }
 
 .wf-step__retry {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
-  color: var(--fl-fg-secondary);
-  padding: 1px 6px;
-  border-radius: var(--fl-radius-full);
-  border: 1px solid var(--fl-border-default);
+  font-size: 10.5px;
+  color: var(--fl-status-warn);
+  padding: 1px 5px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-status-warn-border);
+  background-color: var(--fl-status-warn-bg);
   white-space: nowrap;
 }
 
 .wf-step__bar-wrap {
-  height: 4px;
-  border-radius: var(--fl-radius-full);
+  height: 3px;
+  border-radius: 2px;
   background-color: var(--fl-bg-muted);
   overflow: hidden;
 }
@@ -348,13 +355,21 @@ async function copyText(key: string, text: string): Promise<void> {
 .wf-step__bar {
   display: block;
   height: 100%;
-  border-radius: var(--fl-radius-full);
-  background-color: var(--fl-fg-secondary);
+  border-radius: 2px;
+  background-color: var(--fl-fg-muted);
   transition: width 180ms ease;
 }
 
+.wf-step--succeeded .wf-step__bar {
+  background-color: var(--fl-status-ok);
+}
+
+.wf-step--running .wf-step__bar {
+  background-color: var(--fl-status-info);
+}
+
 .wf-step--failed .wf-step__bar {
-  background-color: var(--fl-alert-error-fg);
+  background-color: var(--fl-status-error);
 }
 
 .wf-step__duration {
@@ -367,7 +382,7 @@ async function copyText(key: string, text: string): Promise<void> {
 
 .wf-step__detail {
   padding: 8px 12px 10px 44px;
-  border-top: 1px dashed var(--fl-border-subtle);
+  border-top: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-canvas);
   display: flex;
   flex-direction: column;

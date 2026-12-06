@@ -253,15 +253,16 @@ const diskPercent = computed<number>(() =>
 
 .agent-snapshot__card-value {
   font-family: var(--fl-font-mono);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--fl-fg-primary);
 }
 
 .agent-snapshot__bar {
   width: 100%;
-  height: 5px;
-  border-radius: var(--fl-radius-full);
+  height: 4px;
+  border-radius: 2px;
   background-color: var(--fl-bg-muted);
   overflow: hidden;
 }

@@ -147,14 +147,14 @@ function updateMenuPosition(): void {
 
   const rect = trigger.getBoundingClientRect();
   const viewportHeight = window.innerHeight;
-  const gap = 6;
+  const gap = 4;
   const edgePadding = 8;
   const spaceBelow = Math.max(
     0,
     viewportHeight - rect.bottom - gap - edgePadding,
   );
   const spaceAbove = Math.max(0, rect.top - gap - edgePadding);
-  const estimatedHeight = Math.min(260, props.options.length * 38 + 10);
+  const estimatedHeight = Math.min(260, props.options.length * 32 + 10);
 
   const openAbove =
     spaceBelow < Math.min(estimatedHeight, 160) && spaceAbove > spaceBelow;
@@ -410,7 +410,7 @@ onBeforeUnmount(() => {
         ]"
         aria-hidden="true"
       >
-        <ChevronDown :size="15" />
+        <ChevronDown :size="14" />
       </span>
     </button>
 
@@ -450,7 +450,7 @@ onBeforeUnmount(() => {
             <Check
               v-if="option.value === props.modelValue"
               class="fl-select-option__check"
-              :size="14"
+              :size="13"
               :stroke-width="2.25"
               aria-hidden="true"
             />
@@ -472,14 +472,14 @@ onBeforeUnmount(() => {
 .fl-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .fl-field__label {
   display: inline-flex;
   align-items: center;
   gap: var(--fl-space-1);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -489,13 +489,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--fl-space-2);
-  height: 42px;
-  padding: 0 var(--fl-space-3);
+  height: 34px;
+  padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
-  font-size: 14px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
   transition:
@@ -510,7 +510,7 @@ onBeforeUnmount(() => {
 
 .fl-select-trigger:focus-visible:not(.fl-select-trigger--disabled),
 .fl-select-trigger--open:not(.fl-select-trigger--disabled) {
-  border-color: var(--fl-border-strong);
+  border-color: var(--fl-accent);
   box-shadow: var(--fl-focus-ring);
 }
 
@@ -577,7 +577,7 @@ onBeforeUnmount(() => {
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-surface);
-  box-shadow: var(--fl-shadow-card);
+  box-shadow: var(--fl-shadow-popover);
 }
 
 .fl-select-menu--bottom {
@@ -594,10 +594,10 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-3);
-  min-height: 36px;
-  padding: 7px 10px;
+  min-height: 30px;
+  padding: 5px 8px;
   border-radius: var(--fl-radius-sm);
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.4;
   color: var(--fl-fg-primary);
   text-align: left;
@@ -637,25 +637,25 @@ onBeforeUnmount(() => {
 
 .fl-select-option__check {
   flex-shrink: 0;
-  color: var(--fl-fg-primary);
+  color: var(--fl-accent);
 }
 
 .fl-select-pop-enter-active,
 .fl-select-pop-leave-active {
   transition:
-    opacity 140ms cubic-bezier(0.2, 0, 0, 1),
-    transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    opacity 120ms cubic-bezier(0.2, 0, 0, 1),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .fl-select-pop-enter-from,
 .fl-select-pop-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.985);
+  transform: translateY(-3px) scale(0.99);
 }
 
 .fl-select-menu--top.fl-select-pop-enter-from,
 .fl-select-menu--top.fl-select-pop-leave-to {
-  transform: translateY(4px) scale(0.985);
+  transform: translateY(3px) scale(0.99);
 }
 
 .fl-field__error {

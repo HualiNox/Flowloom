@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 通用黑白极简卡片容器组件，提供 header、默认内容区与 footer 插槽。
+ * 通用扁平细边框容器组件，提供 header、默认内容区与 footer 插槽。
  */
 
 interface FlCardProps {
@@ -50,26 +50,26 @@ const props = withDefaults(defineProps<FlCardProps>(), {
 }
 
 .fl-card--md {
-  padding: var(--fl-space-5);
+  padding: var(--fl-space-4);
 }
 
 .fl-card--lg {
-  padding: var(--fl-space-8);
+  padding: var(--fl-space-5);
 }
 
 .fl-card__header {
-  margin-bottom: var(--fl-space-6);
+  margin-bottom: var(--fl-space-4);
 }
 
 .fl-card__footer {
-  margin-top: var(--fl-space-6);
-  padding-top: var(--fl-space-5);
+  margin-top: var(--fl-space-5);
+  padding-top: var(--fl-space-4);
   border-top: 1px solid var(--fl-border-subtle);
 }
 
 @media (max-width: 480px) {
   .fl-card--lg {
-    padding: var(--fl-space-6);
+    padding: var(--fl-space-4);
   }
 }
 </style>

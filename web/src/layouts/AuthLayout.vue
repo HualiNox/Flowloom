@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 认证与引导阶段通用的黑白极简布局外壳。
+ * 认证与引导阶段通用的工程化简洁布局外壳。
  */
 
 import {useI18n} from 'vue-i18n';
@@ -21,8 +21,6 @@ const {t} = useI18n();
 
 <template>
   <div class="auth-layout">
-    <div class="auth-layout__grid" aria-hidden="true" />
-
     <header class="auth-layout__header">
       <BrandMark :subtitle="t('brand.tagline')" />
       <ToolbarControls />
@@ -50,26 +48,11 @@ const {t} = useI18n();
     color var(--fl-transition-base);
 }
 
-.auth-layout__grid {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background-image: radial-gradient(var(--fl-grid-dot) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: radial-gradient(
-    ellipse 70% 65% at 50% 45%,
-    #000 35%,
-    transparent 100%
-  );
-}
-
 .auth-layout__header {
-  position: relative;
-  z-index: 1;
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  padding: var(--fl-space-5) var(--fl-space-6);
+  padding: var(--fl-space-4) var(--fl-space-6);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -77,8 +60,6 @@ const {t} = useI18n();
 }
 
 .auth-layout__main {
-  position: relative;
-  z-index: 1;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
@@ -94,11 +75,11 @@ const {t} = useI18n();
 }
 
 .auth-layout__stage--sm {
-  max-width: 420px;
+  max-width: 400px;
 }
 
 .auth-layout__stage--md {
-  max-width: 560px;
+  max-width: 540px;
 }
 
 @media (max-width: 480px) {

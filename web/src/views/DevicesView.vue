@@ -657,9 +657,9 @@ onUnmounted(() => {
 }
 
 .devices-view__title {
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
 }
 
@@ -699,7 +699,7 @@ onUnmounted(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--fl-space-4);
-  padding: var(--fl-space-4) 0;
+  padding: 12px 0;
   border-bottom: 1px solid var(--fl-border-subtle);
 }
 
@@ -798,16 +798,16 @@ onUnmounted(() => {
 
 .devices-list__status-dot {
   position: relative;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--fl-radius-full);
-  background-color: var(--fl-fg-muted);
-  opacity: 0.5;
+  background-color: var(--fl-status-neutral);
+  opacity: 0.55;
   flex-shrink: 0;
 }
 
 .devices-list__status-dot--online {
-  background-color: #22c55e;
+  background-color: var(--fl-status-ok);
   opacity: 1;
 }
 
@@ -816,7 +816,7 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background-color: #22c55e;
+  background-color: var(--fl-status-ok);
   animation: devices-online-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 

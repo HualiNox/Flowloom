@@ -125,14 +125,14 @@ function handleInput(event: Event): void {
 .fl-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .fl-field__label {
   display: inline-flex;
   align-items: center;
   gap: var(--fl-space-1);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -141,8 +141,8 @@ function handleInput(event: Event): void {
   display: flex;
   align-items: center;
   gap: var(--fl-space-2);
-  height: 42px;
-  padding: 0 var(--fl-space-3);
+  height: 34px;
+  padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-surface);
@@ -157,7 +157,7 @@ function handleInput(event: Event): void {
 }
 
 .fl-input-wrap:focus-within:not(.fl-input-wrap--disabled) {
-  border-color: var(--fl-border-strong);
+  border-color: var(--fl-accent);
   box-shadow: var(--fl-focus-ring);
 }
 
@@ -194,7 +194,7 @@ function handleInput(event: Event): void {
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
-  font-size: 14px;
+  font-size: 13px;
   outline: none;
 }
 

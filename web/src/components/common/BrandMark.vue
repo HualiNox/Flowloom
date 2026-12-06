@@ -1,19 +1,22 @@
 <script setup lang="ts">
 /**
- * 黑白几何风格 Flowloom 品牌标识与名称组件。
+ * 工程几何风格 Flowloom 品牌标识与名称组件。
+ * 支持在深色侧边栏中切换反色（inverted）高对比展示。
  */
 
 interface BrandMarkProps {
   subtitle?: string;
+  inverted?: boolean;
 }
 
 const props = withDefaults(defineProps<BrandMarkProps>(), {
   subtitle: undefined,
+  inverted: false,
 });
 </script>
 
 <template>
-  <div class="brand-mark">
+  <div :class="['brand-mark', {'brand-mark--inverted': props.inverted}]">
     <div class="brand-mark__emblem" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" class="brand-mark__svg">
         <path
@@ -38,24 +41,29 @@ const props = withDefaults(defineProps<BrandMarkProps>(), {
 .brand-mark {
   display: inline-flex;
   align-items: center;
-  gap: var(--fl-space-3);
+  gap: 10px;
 }
 
 .brand-mark__emblem {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--fl-radius-md);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--fl-radius-sm);
   background-color: var(--fl-bg-inverse);
   color: var(--fl-fg-inverse);
   flex-shrink: 0;
 }
 
+.brand-mark--inverted .brand-mark__emblem {
+  background-color: #ffffff;
+  color: #09090b;
+}
+
 .brand-mark__svg {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
 }
 
 .brand-mark__text {
@@ -65,14 +73,22 @@ const props = withDefaults(defineProps<BrandMarkProps>(), {
 }
 
 .brand-mark__name {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 14.5px;
+  font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
 }
 
+.brand-mark--inverted .brand-mark__name {
+  color: var(--fl-sidebar-fg);
+}
+
 .brand-mark__subtitle {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--fl-fg-muted);
+}
+
+.brand-mark--inverted .brand-mark__subtitle {
+  color: var(--fl-sidebar-fg-muted);
 }
 </style>

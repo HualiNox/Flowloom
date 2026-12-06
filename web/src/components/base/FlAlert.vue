@@ -9,7 +9,7 @@ import {CheckCircle2, Info, ShieldAlert} from '@lucide/vue';
 export type FlAlertVariant = 'error' | 'info' | 'success';
 
 interface FlAlertProps {
-  /** 提示级别：error 使用红色语义强调色与 alert 角色，info/success 使用中性极简样式。 */
+  /** 提示级别：error 使用红色语义提示，success 使用绿色语义提示，info 使用克制中性/蓝色图标提示。 */
   variant?: FlAlertVariant;
   /** 可选加粗标题。 */
   title?: string;
@@ -27,9 +27,9 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
     :role="props.variant === 'error' ? 'alert' : 'status'"
   >
     <span class="fl-alert__icon" aria-hidden="true">
-      <ShieldAlert v-if="props.variant === 'error'" :size="16" />
-      <CheckCircle2 v-else-if="props.variant === 'success'" :size="16" />
-      <Info v-else :size="16" />
+      <ShieldAlert v-if="props.variant === 'error'" :size="15" />
+      <CheckCircle2 v-else-if="props.variant === 'success'" :size="15" />
+      <Info v-else :size="15" />
     </span>
     <div class="fl-alert__body">
       <p v-if="props.title" class="fl-alert__title">{{ props.title }}</p>
@@ -44,12 +44,12 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
 .fl-alert {
   display: flex;
   align-items: flex-start;
-  gap: var(--fl-space-3);
-  padding: var(--fl-space-3) var(--fl-space-4);
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-alert-info-border);
   background-color: var(--fl-alert-info-bg);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
   color: var(--fl-fg-primary);
 }
@@ -60,16 +60,26 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
   color: var(--fl-alert-error-fg);
 }
 
+.fl-alert--success {
+  border-color: var(--fl-status-ok-border);
+  background-color: var(--fl-status-ok-bg);
+  color: var(--fl-fg-primary);
+}
+
 .fl-alert__icon {
   display: inline-flex;
   align-items: center;
   padding-top: 2px;
   flex-shrink: 0;
-  color: var(--fl-fg-primary);
+  color: var(--fl-status-info);
 }
 
 .fl-alert--error .fl-alert__icon {
   color: var(--fl-fg-error);
+}
+
+.fl-alert--success .fl-alert__icon {
+  color: var(--fl-status-ok);
 }
 
 .fl-alert__body {
@@ -77,6 +87,7 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .fl-alert__title {
@@ -90,5 +101,9 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
 
 .fl-alert--error .fl-alert__message {
   color: var(--fl-alert-error-fg);
+}
+
+.fl-alert--success .fl-alert__message {
+  color: var(--fl-fg-primary);
 }
 </style>

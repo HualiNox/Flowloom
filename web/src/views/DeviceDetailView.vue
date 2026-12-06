@@ -477,7 +477,7 @@ onUnmounted(() => {
         <h1 class="device-detail-view__title">{{ displayTitle }}</h1>
       </div>
 
-      <FlBadge v-if="agent" :variant="isOnline ? 'solid' : 'muted'">
+      <FlBadge v-if="agent" :variant="isOnline ? 'outline' : 'muted'">
         <span
           :class="[
             'device-detail-view__badge-dot',
@@ -760,23 +760,23 @@ onUnmounted(() => {
 }
 
 .device-detail-view__title {
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
 }
 
 .device-detail-view__badge-dot {
   position: relative;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: var(--fl-radius-full);
-  background-color: currentColor;
-  opacity: 0.65;
+  background-color: var(--fl-status-neutral);
+  opacity: 0.6;
 }
 
 .device-detail-view__badge-dot--online {
-  background-color: #22c55e;
+  background-color: var(--fl-status-ok);
   opacity: 1;
 }
 
@@ -785,7 +785,7 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background-color: #22c55e;
+  background-color: var(--fl-status-ok);
   animation: device-detail-online-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
