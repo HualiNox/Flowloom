@@ -205,8 +205,7 @@ export const ZH_CN_MESSAGES = {
     networkError: '无法连接服务，请确认后端已启动。',
     account: {
       title: '管理员账号',
-      subtitle:
-        '修改管理员用户名或登录密码。支持保持用户名不变，仅轮换密码。',
+      subtitle: '修改管理员用户名或登录密码。支持保持用户名不变，仅轮换密码。',
       currentUserLabel: '当前账号：{username}',
       loadingAccount: '正在读取当前账号...',
       loadError: '获取当前管理员账号信息失败，请重试。',
@@ -257,7 +256,7 @@ export const ZH_CN_MESSAGES = {
     },
     database: {
       title: '配置数据库',
-      subtitle: '配置数据库连接信息',
+      subtitle: '选择数据库类型并完成连接设置',
       loadingCatalog: '正在加载受支持的数据库...',
       loadError: '加载受支持的数据库列表失败，请重试。',
       retryLoad: '重新加载',
@@ -274,6 +273,7 @@ export const ZH_CN_MESSAGES = {
       databasePlaceholder: '例如 flowloom',
       databaseRequired: '请输入目标数据库名称。',
       databaseInvalid: '数据库名仅支持 1~63 位字母、数字、下划线、点或连字符。',
+      sqliteFixedPathLabel: '数据库文件位置',
       schemaLabel: 'Schema',
       schemaInvalid:
         'Schema 须以字母或下划线开头，支持最多 63 位字母、数字、_、$ 或 -。',
@@ -296,14 +296,26 @@ export const ZH_CN_MESSAGES = {
       },
       testAction: '测试连接',
       testing: '正在测试...',
+      checkAction: '检查状态',
+      checking: '正在检查...',
       submit: '保存配置',
       updateSubmit: '更新配置',
       saving: '正在保存...',
       test: {
         passedTitle: '数据库预检通过',
         passedSummary:
-          '{type} {version}（耗时 {latencyMs} ms），可安全用于当前实例。',
+          '引擎版本 {version}，待执行 {pendingMigrations} 项迁移，可安全用于当前实例。',
         failedTitle: '数据库预检未通过',
+        sqlitePassedTitle: '数据库状态检查通过',
+        sqlitePassedExistingSummary:
+          '数据库文件可正常读写，可安全用于当前实例。',
+        sqlitePassedMissingSummary:
+          '存储路径可正常读写，完成设置后将自动创建数据库文件。',
+        sqliteFailedTitle: '数据库状态检查未通过',
+        sqlitePermissionDeniedSummary:
+          '当前没有读写权限，请检查该目录或文件的访问权限后重试。',
+        sqliteHasExistingDataSummary:
+          '该数据库文件中已有数据，为避免覆盖或冲突，请先备份并清理后再试。',
         stages: {
           CONNECTIVITY: '连通性检查',
           PERMISSIONS: '权限检查',

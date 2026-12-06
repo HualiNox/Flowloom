@@ -149,6 +149,12 @@ const databaseSummaryText = computed<string | null>(() => {
   }
   const descriptor = databases.value.find((item) => item.type === summary.type);
   const displayName = descriptor?.displayName ?? summary.type;
+  if (
+    (descriptor ? !descriptor.supportsNetwork : !summary.host) ||
+    summary.port == null
+  ) {
+    return `${displayName} · ${summary.database}`;
+  }
   return `${displayName} · ${summary.host}:${summary.port} / ${summary.database}`;
 });
 

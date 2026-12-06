@@ -40,6 +40,7 @@ export type BootstrapStepId =
 /** 受支持的数据库类型，对应 DatabaseType。 */
 export const DATABASE_TYPE = {
   POSTGRESQL: 'POSTGRESQL',
+  SQLITE: 'SQLITE',
 } as const;
 
 export type DatabaseType = (typeof DATABASE_TYPE)[keyof typeof DATABASE_TYPE];
@@ -80,13 +81,13 @@ export type DatabaseCheckStatus =
 export interface DatabaseDraftSummary {
   readonly type: DatabaseType;
   readonly host: string;
-  readonly port: number;
+  readonly port: number | null;
   readonly database: string;
-  readonly schema: string;
+  readonly schema: string | null;
   readonly username: string;
-  /** 当前草稿绑定的随机占位密码，用于回填表单并支持免密重测或保存。 */
+  /** 当前草稿绑定的随机占位密码（无需认证时为空串），用于回填表单并支持免密重测或保存。 */
   readonly password: string;
-  readonly sslMode: DatabaseSslMode;
+  readonly sslMode: DatabaseSslMode | null;
   readonly createIfMissing: boolean;
 }
 
@@ -119,10 +120,14 @@ export interface BootstrapStatusResponse {
 export interface SupportedDatabaseDescriptor {
   readonly type: DatabaseType;
   readonly displayName: string;
-  readonly defaultPort: number;
+  readonly defaultPort: number | null;
   readonly defaultSchema: string | null;
+  readonly supportsNetwork: boolean;
+  readonly supportsCredentials: boolean;
   readonly supportsSchema: boolean;
+  readonly supportsCustomDatabase: boolean;
   readonly supportsCreateIfMissing: boolean;
+  readonly fixedDatabasePath?: string | null;
   readonly minimumMajorVersion: number;
   readonly sslModes: readonly DatabaseSslMode[];
 }
@@ -135,12 +140,12 @@ export interface SupportedDatabasesResponse {
 /** PUT /api/v1/bootstrap/database 与 POST /api/v1/bootstrap/database/test 请求体，对应 DatabaseConfigRequest。 */
 export interface DatabaseConfigRequest {
   readonly type: DatabaseType;
-  readonly host: string;
+  readonly host?: string | null;
   readonly port?: number | null;
-  readonly database: string;
+  readonly database?: string | null;
   readonly schema?: string | null;
-  readonly username: string;
-  readonly password: string;
+  readonly username?: string | null;
+  readonly password?: string | null;
   readonly sslMode?: DatabaseSslMode | null;
   readonly createIfMissing?: boolean;
 }
@@ -154,12 +159,21 @@ export interface DatabaseCheckItemResponse {
   readonly detail?: string;
 }
 
+/** SQLite 固定路径数据库文件的专项检查结果，对应 SqliteInspectionResponse。 */
+export interface SqliteInspectionResponse {
+  readonly path: string;
+  readonly exists: boolean;
+  readonly writable: boolean;
+  readonly hasExistingData?: boolean | null;
+}
+
 /** POST /api/v1/bootstrap/database/test 数据库连接测试响应体，对应 DatabaseTestResponse。 */
 export interface DatabaseTestResponse {
   readonly success: boolean;
   readonly databaseVersion?: string;
-  readonly pendingMigrations: number;
+  readonly pendingMigrations?: number | null;
   readonly checks: readonly DatabaseCheckItemResponse[];
+  readonly sqlite?: SqliteInspectionResponse | null;
   readonly failureCode?: DatabaseErrorCode;
   readonly failureMessage?: string;
   readonly failureDetail?: string;

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
  * 可复用数据库引导配置表单组件。
- * 负责依据 Core 返回的受支持数据库目录联动填充默认端口、Schema 与 SSL 模式，
- * 回填已保存草稿摘要（含后端返回的占位密码），并按 DatabaseSupport 规则校验；
- * 测试与保存动作交由上层视图处理。
+ * 负责依据 Core 返回的受支持数据库目录（network/credentials/schema/sslModes/customDatabase/createIfMissing）
+ * 动态渲染所需表单项并联动填充默认值，回填已保存草稿摘要，并按 DatabaseSupport 规则校验；
+ * 对于固定存储路径的数据库（如 SQLite），不提供自定义配置项，仅简洁展示文件位置。
  */
 
 import {
@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  HardDrive,
   KeyRound,
   Layers,
   PlugZap,
@@ -40,14 +41,18 @@ const HOST_FORBIDDEN_CHAR_PATTERN = /[\s/?&#\\@]/;
 const DATABASE_NAME_PATTERN = /^[a-zA-Z0-9_.-]{1,63}$/;
 const SCHEMA_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_$-]{0,62}$/;
 
+function hasControlChars(value: string): boolean {
+  return [...value].some((char) => {
+    const code = char.charCodeAt(0);
+    return code < 32 || code === 127;
+  });
+}
+
 function isValidHost(value: string): boolean {
   if (!value || HOST_FORBIDDEN_CHAR_PATTERN.test(value)) {
     return false;
   }
-  return ![...value].some((char) => {
-    const code = char.charCodeAt(0);
-    return code < 32 || code === 127;
-  });
+  return !hasControlChars(value);
 }
 
 interface DatabaseConfigFormProps {
@@ -57,7 +62,7 @@ interface DatabaseConfigFormProps {
   initialSummary?: DatabaseDraftSummary | null;
   /** 是否处于保存配置提交中。 */
   loading?: boolean;
-  /** 是否处于连接测试中。 */
+  /** 是否处于连接/状态检测中。 */
   testing?: boolean;
   /** 服务端返回的校验或阶段冲突错误消息。 */
   errorMessage?: string | null;
@@ -73,7 +78,7 @@ const props = withDefaults(defineProps<DatabaseConfigFormProps>(), {
 const emit = defineEmits<{
   /** 校验通过后向上层视图派发保存配置请求。 */
   submit: [payload: DatabaseConfigRequest];
-  /** 校验通过后向上层视图派发连接测试请求。 */
+  /** 校验通过后向上层视图派发连接或状态检测请求。 */
   test: [payload: DatabaseConfigRequest];
   /** 任意字段变动时通知上层清空旧错误或测试结果。 */
   clearError: [];
@@ -88,7 +93,7 @@ const database = ref<string>('');
 const schema = ref<string>('');
 const username = ref<string>('');
 const password = ref<string>('');
-const sslMode = ref<DatabaseSslMode>(DATABASE_SSL_MODE.PREFER);
+const sslMode = ref<DatabaseSslMode | null>(DATABASE_SSL_MODE.PREFER);
 const createIfMissing = ref<boolean>(false);
 const showPassword = ref<boolean>(false);
 const submitted = ref<boolean>(false);
@@ -99,6 +104,30 @@ const selectedDescriptor = computed<SupportedDatabaseDescriptor | undefined>(
   () =>
     props.databases.find((item) => item.type === type.value) ??
     props.databases[0],
+);
+
+const supportsNetwork = computed<boolean>(
+  () => selectedDescriptor.value?.supportsNetwork ?? true,
+);
+
+const supportsCredentials = computed<boolean>(
+  () => selectedDescriptor.value?.supportsCredentials ?? true,
+);
+
+const supportsSchema = computed<boolean>(
+  () => selectedDescriptor.value?.supportsSchema ?? false,
+);
+
+const supportsCustomDatabase = computed<boolean>(
+  () => selectedDescriptor.value?.supportsCustomDatabase ?? true,
+);
+
+const supportsSsl = computed<boolean>(
+  () => (selectedDescriptor.value?.sslModes.length ?? 0) > 0,
+);
+
+const fixedStoragePath = computed<string>(
+  () => selectedDescriptor.value?.fixedDatabasePath || 'database/flowloom.db',
 );
 
 const databaseTypeOptions = computed<readonly FlSelectOption[]>(() =>
@@ -117,7 +146,7 @@ const sslModeOptions = computed<readonly FlSelectOption[]>(() => {
 });
 
 const hostError = computed<string | undefined>(() => {
-  if (!submitted.value) {
+  if (!submitted.value || !supportsNetwork.value) {
     return undefined;
   }
   const trimmed = host.value.trim();
@@ -131,7 +160,7 @@ const hostError = computed<string | undefined>(() => {
 });
 
 const portError = computed<string | undefined>(() => {
-  if (!submitted.value) {
+  if (!submitted.value || !supportsNetwork.value) {
     return undefined;
   }
   const trimmed = port.value.trim();
@@ -149,7 +178,7 @@ const portError = computed<string | undefined>(() => {
 });
 
 const databaseError = computed<string | undefined>(() => {
-  if (!submitted.value) {
+  if (!submitted.value || !supportsCustomDatabase.value) {
     return undefined;
   }
   const trimmed = database.value.trim();
@@ -163,7 +192,7 @@ const databaseError = computed<string | undefined>(() => {
 });
 
 const schemaError = computed<string | undefined>(() => {
-  if (!submitted.value || !selectedDescriptor.value?.supportsSchema) {
+  if (!submitted.value || !supportsSchema.value) {
     return undefined;
   }
   const trimmed = schema.value.trim();
@@ -177,7 +206,7 @@ const schemaError = computed<string | undefined>(() => {
 });
 
 const usernameError = computed<string | undefined>(() => {
-  if (!submitted.value) {
+  if (!submitted.value || !supportsCredentials.value) {
     return undefined;
   }
   return username.value.trim().length === 0
@@ -186,7 +215,7 @@ const usernameError = computed<string | undefined>(() => {
 });
 
 const passwordError = computed<string | undefined>(() => {
-  if (!submitted.value) {
+  if (!submitted.value || !supportsCredentials.value) {
     return undefined;
   }
   return password.value.length === 0
@@ -196,29 +225,35 @@ const passwordError = computed<string | undefined>(() => {
 
 function resolveDefaultSslMode(
   descriptor: SupportedDatabaseDescriptor | undefined,
-): DatabaseSslMode {
+): DatabaseSslMode | null {
   if (!descriptor || descriptor.sslModes.length === 0) {
-    return DATABASE_SSL_MODE.PREFER;
+    return null;
   }
   if (descriptor.sslModes.includes(DATABASE_SSL_MODE.PREFER)) {
     return DATABASE_SSL_MODE.PREFER;
   }
-  return descriptor.sslModes[0] ?? DATABASE_SSL_MODE.PREFER;
+  return descriptor.sslModes[0] ?? null;
 }
 
 /** 同步目录默认值或已有草稿摘要（含占位密码）到表单字段。 */
 function syncFormFromProps(): void {
   const summary = props.initialSummary;
   if (summary) {
+    const descriptor = props.databases.find(
+      (item) => item.type === summary.type,
+    );
     type.value = summary.type;
     host.value = summary.host;
-    port.value = String(summary.port);
-    database.value = summary.database;
-    schema.value = summary.schema;
+    port.value = summary.port != null ? String(summary.port) : '';
+    database.value =
+      descriptor?.supportsCustomDatabase === false ? '' : summary.database;
+    schema.value = summary.schema ?? '';
     username.value = summary.username;
     password.value = summary.password ?? '';
-    sslMode.value = summary.sslMode;
-    createIfMissing.value = summary.createIfMissing;
+    sslMode.value = summary.sslMode ?? resolveDefaultSslMode(descriptor);
+    createIfMissing.value = descriptor?.supportsCreateIfMissing
+      ? summary.createIfMissing
+      : false;
     showPassword.value = false;
     submitted.value = false;
     return;
@@ -229,14 +264,37 @@ function syncFormFromProps(): void {
     props.databases[0];
   if (descriptor) {
     type.value = descriptor.type;
-    if (!port.value) {
+    if (
+      descriptor.supportsNetwork &&
+      !port.value &&
+      descriptor.defaultPort != null
+    ) {
       port.value = String(descriptor.defaultPort);
+    } else if (!descriptor.supportsNetwork) {
+      host.value = '';
+      port.value = '';
     }
-    if (!schema.value && descriptor.defaultSchema) {
+    if (!descriptor.supportsCustomDatabase) {
+      database.value = '';
+    }
+    if (
+      descriptor.supportsSchema &&
+      !schema.value &&
+      descriptor.defaultSchema
+    ) {
       schema.value = descriptor.defaultSchema;
+    } else if (!descriptor.supportsSchema) {
+      schema.value = '';
     }
-    if (!descriptor.sslModes.includes(sslMode.value)) {
+    if (descriptor.sslModes.length === 0) {
+      sslMode.value = null;
+    } else if (!sslMode.value || !descriptor.sslModes.includes(sslMode.value)) {
       sslMode.value = resolveDefaultSslMode(descriptor);
+    }
+    if (!descriptor.supportsCredentials) {
+      username.value = '';
+      password.value = '';
+      showPassword.value = false;
     }
     if (!descriptor.supportsCreateIfMissing) {
       createIfMissing.value = false;
@@ -269,7 +327,7 @@ watch(
   },
 );
 
-/** 切换数据库类型时，按新目录元数据联动调整默认端口、Schema、SSL 模式与建库开关。 */
+/** 切换数据库类型时，按新目录元数据联动调整网络、凭据、Schema、SSL 与自定义数据库开关。 */
 function handleTypeChange(nextValue: string): void {
   const previousDescriptor = selectedDescriptor.value;
   const nextDescriptor = props.databases.find(
@@ -280,13 +338,25 @@ function handleTypeChange(nextValue: string): void {
   }
 
   type.value = nextDescriptor.type;
+  submitted.value = false;
 
-  if (
+  if (!nextDescriptor.supportsNetwork) {
+    host.value = '';
+    port.value = '';
+  } else if (
     !port.value.trim() ||
     (previousDescriptor &&
+      previousDescriptor.defaultPort != null &&
       port.value.trim() === String(previousDescriptor.defaultPort))
   ) {
-    port.value = String(nextDescriptor.defaultPort);
+    port.value =
+      nextDescriptor.defaultPort != null
+        ? String(nextDescriptor.defaultPort)
+        : '';
+  }
+
+  if (!nextDescriptor.supportsCustomDatabase) {
+    database.value = '';
   }
 
   if (!nextDescriptor.supportsSchema) {
@@ -299,7 +369,18 @@ function handleTypeChange(nextValue: string): void {
     schema.value = nextDescriptor.defaultSchema ?? '';
   }
 
-  if (!nextDescriptor.sslModes.includes(sslMode.value)) {
+  if (!nextDescriptor.supportsCredentials) {
+    username.value = '';
+    password.value = '';
+    showPassword.value = false;
+  }
+
+  if (nextDescriptor.sslModes.length === 0) {
+    sslMode.value = null;
+  } else if (
+    !sslMode.value ||
+    !nextDescriptor.sslModes.includes(sslMode.value)
+  ) {
     sslMode.value = resolveDefaultSslMode(nextDescriptor);
   }
 
@@ -341,13 +422,13 @@ function buildValidatedPayload(): DatabaseConfigRequest | null {
 
   return {
     type: type.value,
-    host: host.value.trim(),
-    port: trimmedPort ? Number(trimmedPort) : null,
-    database: database.value.trim(),
-    schema: descriptor?.supportsSchema ? trimmedSchema || null : null,
-    username: username.value.trim(),
-    password: password.value,
-    sslMode: sslMode.value,
+    host: supportsNetwork.value ? host.value.trim() : null,
+    port: supportsNetwork.value && trimmedPort ? Number(trimmedPort) : null,
+    database: supportsCustomDatabase.value ? database.value.trim() : null,
+    schema: supportsSchema.value ? trimmedSchema || null : null,
+    username: supportsCredentials.value ? username.value.trim() : null,
+    password: supportsCredentials.value ? password.value : null,
+    sslMode: supportsSsl.value ? sslMode.value : null,
     createIfMissing: descriptor?.supportsCreateIfMissing
       ? createIfMissing.value
       : false,
@@ -392,7 +473,7 @@ function handleSubmit(): void {
         </template>
       </FlSelect>
 
-      <div class="db-form__row db-form__row--host-port">
+      <div v-if="supportsNetwork" class="db-form__row db-form__row--host-port">
         <FlInput
           v-model="host"
           name="host"
@@ -423,12 +504,11 @@ function handleSubmit(): void {
       </div>
 
       <div
+        v-if="supportsCustomDatabase"
         :class="[
           'db-form__row',
           {
-            'db-form__row--two-col': Boolean(
-              selectedDescriptor?.supportsSchema,
-            ),
+            'db-form__row--two-col': supportsSchema,
           },
         ]"
       >
@@ -445,13 +525,13 @@ function handleSubmit(): void {
         />
 
         <FlInput
-          v-if="selectedDescriptor?.supportsSchema"
+          v-if="supportsSchema"
           v-model="schema"
           name="schema"
           type="text"
           autocomplete="off"
           :label="t('bootstrap.database.schemaLabel')"
-          :placeholder="selectedDescriptor.defaultSchema ?? 'public'"
+          :placeholder="selectedDescriptor?.defaultSchema ?? 'public'"
           :error="schemaError"
           :disabled="isBusy"
         >
@@ -459,6 +539,14 @@ function handleSubmit(): void {
             <Layers :size="15" aria-hidden="true" />
           </template>
         </FlInput>
+      </div>
+
+      <div v-else class="db-form__fixed-card">
+        <div class="db-form__fixed-header">
+          <HardDrive :size="14" aria-hidden="true" />
+          <span>{{ t('bootstrap.database.sqliteFixedPathLabel') }}</span>
+        </div>
+        <code class="db-form__fixed-value">{{ fixedStoragePath }}</code>
       </div>
 
       <FlCheckbox
@@ -469,65 +557,68 @@ function handleSubmit(): void {
         :disabled="isBusy"
       />
 
-      <FlInput
-        v-model="username"
-        name="dbUsername"
-        type="text"
-        autocomplete="off"
-        :label="t('bootstrap.database.usernameLabel')"
-        :placeholder="t('bootstrap.database.usernamePlaceholder')"
-        :error="usernameError"
-        :disabled="isBusy"
-        required
-      >
-        <template #prefix>
-          <User :size="15" aria-hidden="true" />
-        </template>
-      </FlInput>
+      <template v-if="supportsCredentials">
+        <FlInput
+          v-model="username"
+          name="dbUsername"
+          type="text"
+          autocomplete="off"
+          :label="t('bootstrap.database.usernameLabel')"
+          :placeholder="t('bootstrap.database.usernamePlaceholder')"
+          :error="usernameError"
+          :disabled="isBusy"
+          required
+        >
+          <template #prefix>
+            <User :size="15" aria-hidden="true" />
+          </template>
+        </FlInput>
 
-      <FlInput
-        v-model="password"
-        name="dbPassword"
-        :type="showPassword ? 'text' : 'password'"
-        autocomplete="new-password"
-        :label="t('bootstrap.database.passwordLabel')"
-        :placeholder="t('bootstrap.database.passwordPlaceholder')"
-        :error="passwordError"
-        :disabled="isBusy"
-        required
-      >
-        <template #prefix>
-          <KeyRound :size="15" aria-hidden="true" />
-        </template>
-        <template #suffix>
-          <button
-            type="button"
-            class="db-form__visibility-btn"
-            :aria-label="
-              showPassword
-                ? t('bootstrap.database.hidePassword')
-                : t('bootstrap.database.showPassword')
-            "
-            :title="
-              showPassword
-                ? t('bootstrap.database.hidePassword')
-                : t('bootstrap.database.showPassword')
-            "
-            :disabled="isBusy"
-            @click="togglePasswordVisibility"
-          >
-            <EyeOff v-if="showPassword" :size="16" aria-hidden="true" />
-            <Eye v-else :size="16" aria-hidden="true" />
-          </button>
-        </template>
-      </FlInput>
+        <FlInput
+          v-model="password"
+          name="dbPassword"
+          :type="showPassword ? 'text' : 'password'"
+          autocomplete="new-password"
+          :label="t('bootstrap.database.passwordLabel')"
+          :placeholder="t('bootstrap.database.passwordPlaceholder')"
+          :error="passwordError"
+          :disabled="isBusy"
+          required
+        >
+          <template #prefix>
+            <KeyRound :size="15" aria-hidden="true" />
+          </template>
+          <template #suffix>
+            <button
+              type="button"
+              class="db-form__visibility-btn"
+              :aria-label="
+                showPassword
+                  ? t('bootstrap.database.hidePassword')
+                  : t('bootstrap.database.showPassword')
+              "
+              :title="
+                showPassword
+                  ? t('bootstrap.database.hidePassword')
+                  : t('bootstrap.database.showPassword')
+              "
+              :disabled="isBusy"
+              @click="togglePasswordVisibility"
+            >
+              <EyeOff v-if="showPassword" :size="16" aria-hidden="true" />
+              <Eye v-else :size="16" aria-hidden="true" />
+            </button>
+          </template>
+        </FlInput>
+      </template>
 
       <FlSelect
-        :model-value="sslMode"
+        v-if="supportsSsl"
+        :model-value="sslMode ?? ''"
         name="sslMode"
         :options="sslModeOptions"
         :label="t('bootstrap.database.sslModeLabel')"
-        :disabled="isBusy || sslModeOptions.length === 0"
+        :disabled="isBusy"
         @update:model-value="handleSslModeChange"
       >
         <template #prefix>
@@ -549,9 +640,13 @@ function handleSubmit(): void {
         <PlugZap v-if="!props.testing" :size="16" aria-hidden="true" />
         <span>
           {{
-            props.testing
-              ? t('bootstrap.database.testing')
-              : t('bootstrap.database.testAction')
+            supportsCustomDatabase
+              ? props.testing
+                ? t('bootstrap.database.testing')
+                : t('bootstrap.database.testAction')
+              : props.testing
+                ? t('bootstrap.database.checking')
+                : t('bootstrap.database.checkAction')
           }}
         </span>
       </FlButton>
@@ -604,6 +699,32 @@ function handleSubmit(): void {
 
 .db-form__row--two-col {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.db-form__fixed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--fl-border-subtle);
+  border-radius: var(--fl-radius-md);
+  background-color: var(--fl-bg-subtle);
+}
+
+.db-form__fixed-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fl-fg-secondary);
+}
+
+.db-form__fixed-value {
+  font-family: var(--fl-font-mono);
+  font-size: 12.5px;
+  color: var(--fl-fg-primary);
+  word-break: break-all;
 }
 
 .db-form__actions {

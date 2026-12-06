@@ -282,7 +282,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     },
     database: {
       title: 'Configure Database',
-      subtitle: 'Enter your database connection details',
+      subtitle: 'Choose a database type and complete the setup',
       loadingCatalog: 'Loading supported databases...',
       loadError: 'Failed to load supported databases. Please try again.',
       retryLoad: 'Retry',
@@ -301,6 +301,7 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       databaseRequired: 'Please enter the database name.',
       databaseInvalid:
         'Database name must be 1–63 characters of letters, digits, _, ., or -.',
+      sqliteFixedPathLabel: 'Database File Location',
       schemaLabel: 'Schema',
       schemaInvalid:
         'Schema must start with a letter or _ and contain up to 63 characters of letters, digits, _, $, or -.',
@@ -323,14 +324,26 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
       },
       testAction: 'Test Connection',
       testing: 'Testing...',
+      checkAction: 'Check Status',
+      checking: 'Checking...',
       submit: 'Save Configuration',
       updateSubmit: 'Update Configuration',
       saving: 'Saving...',
       test: {
         passedTitle: 'Database pre-check passed',
         passedSummary:
-          '{type} {version} ({latencyMs} ms), ready for this instance.',
+          'Engine {version} ({pendingMigrations} pending migrations), ready for this instance.',
         failedTitle: 'Database pre-check failed',
+        sqlitePassedTitle: 'Database status check passed',
+        sqlitePassedExistingSummary:
+          'Database file is writable and ready for this instance.',
+        sqlitePassedMissingSummary:
+          'Storage path is writable. The database file will be created automatically once setup is complete.',
+        sqliteFailedTitle: 'Database status check failed',
+        sqlitePermissionDeniedSummary:
+          'Write access is unavailable. Check permissions for the file or folder and try again.',
+        sqliteHasExistingDataSummary:
+          'This database file already contains data. Back up and clear it before continuing to avoid conflicts.',
         stages: {
           CONNECTIVITY: 'Connectivity',
           PERMISSIONS: 'Permissions',
