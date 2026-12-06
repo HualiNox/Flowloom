@@ -189,8 +189,7 @@ tag = ["prod", "gpu"]
 | `os` | 编译目标平台 `std::env::consts::OS`（如 `macos`、`linux`、`windows`） |
 | `arch` | 编译目标架构 `std::env::consts::ARCH`（如 `aarch64`、`x86_64`） |
 
-**设备指纹（`fingerprint`）**：与 Core 侧算法完全一致，计算以下 6 项字段按 `\n` 拼接后的 SHA-256 十六进制小写摘要：
-`ed25519PublicKey`、`x25519PublicKey`、`hostname`、`agentVersion`、`os`、`arch`（缺失字符串按空串 `""` 处理）。
+**设备指纹（`fingerprint`）**：与 Core 侧算法完全一致，按固定字段顺序 `hostname`、`tag`、`agentVersion`、`os`、`arch` 计算 64 位小写十六进制 SHA-256 摘要：每个字段先写入 `fieldName`（UTF-8）+ `0x00`；若字段为 `None` 则追加 `0x00`，若非 `None` 则追加 `0x01` + `u32be(utf8ByteLen)` + `utf8Bytes(value)`（参见 [Agent 通信协议与管理接口](../core/Agent通信协议与管理接口.md#21-设备组合指纹算法computedevicefingerprint)）。
 
 ### 6.2 系统状态快照（`SystemSnapshot`）
 
@@ -203,7 +202,7 @@ tag = ["prod", "gpu"]
 | `memoryUsedBytes` | `u64` | 主机已使用物理内存（字节） |
 | `diskTotalBytes` | `u64` | 磁盘总容量（按 `disk.name()` 去重累计；若存在可读写磁盘则自动忽略只读挂载卷） |
 | `diskUsedBytes` | `u64` | 磁盘已用空间（`total - available`，同上过滤与去重） |
-| `processCount` | `u64` | 当前系统进程总数 |
+| `processCount` | `usize` | 当前系统进程总数 |
 | `networkRxBytes` | `u64` | 累计接收字节数（存在非回环网卡时自动跳过 `lo` / `lo0` / `lo<digits>`） |
 | `networkTxBytes` | `u64` | 累计发送字节数（同上过滤回环网卡） |
 | `networkRxRateBps` | `u64` | 按两次采样时间差计算的瞬时接收速率（Bytes/s，首次采样无基线时为 `0`） |
