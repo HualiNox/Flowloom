@@ -135,6 +135,12 @@ onMounted(() => {
     padding: {top: 16, bottom: 16},
     renderLineHighlight: 'line',
     overviewRulerBorder: false,
+    'semanticHighlighting.enabled': true,
+    bracketPairColorization: {enabled: true},
+    guides: {
+      indentation: true,
+      bracketPairs: 'active',
+    },
     scrollbar: {
       verticalScrollbarSize: 8,
       horizontalScrollbarSize: 8,
