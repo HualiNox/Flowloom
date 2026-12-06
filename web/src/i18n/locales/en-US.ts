@@ -222,6 +222,21 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
     refreshAction: 'Refresh',
     networkError:
       'Unable to connect to the server. Verify that the service is running.',
+    avatar: {
+      title: 'Administrator Avatar',
+      subtitle:
+        'Customize the avatar shown in the sidebar account card and settings.',
+      uploadAction: 'Upload Avatar',
+      changeAction: 'Change Avatar',
+      uploading: 'Uploading...',
+      removeAction: 'Remove Avatar',
+      removing: 'Removing...',
+      hint: 'Supports PNG, JPG, WebP, or GIF. Images are center-cropped to a square and compressed under 2 MB before upload.',
+      invalidType: 'Please select a valid PNG, JPG, WebP, or GIF image.',
+      fileTooLarge: 'Image file is too large. Choose an image under 15 MB.',
+      uploadError: 'Failed to upload avatar. Please try again.',
+      deleteError: 'Failed to remove avatar. Please try again.',
+    },
     account: {
       title: 'Administrator Account',
       subtitle: 'Update the administrator username or login password.',
@@ -263,6 +278,9 @@ export const EN_US_MESSAGES: DeepString<LocaleMessages> = {
         INVALID_OLD_PASSWORD: 'The current password is incorrect.',
         PASSWORD_UNCHANGED:
           'The new password must differ from the current password.',
+        INVALID_AVATAR_FILE:
+          'Invalid avatar image file. Upload a PNG, JPG, WebP, or GIF image.',
+        AVATAR_TOO_LARGE: 'Avatar image size cannot exceed 2 MB.',
       },
     },
   },

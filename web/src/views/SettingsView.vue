@@ -1,19 +1,25 @@
 <script setup lang="ts">
 /**
  * 控制台系统设置路由视图。
- * 提供管理员账号重置（用户名与密码变更），成功后清除本地会话并引导重新登录。
+ * 提供管理员头像上传/移除，以及管理员账号重置（用户名与密码变更，成功后清除本地会话并引导重新登录）。
  */
 
 import {RefreshCw} from '@lucide/vue';
 import {onMounted, onUnmounted, ref} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRouter} from 'vue-router';
-import {getAdminAccount, resetAdminAccount} from '@/api/auth/authApi';
+import {
+  deleteAdminAvatar,
+  getAdminAccount,
+  resetAdminAccount,
+  uploadAdminAvatar,
+} from '@/api/auth/authApi';
 import {AUTH_ERROR_CODE, USER_ERROR_CODE} from '@/api/auth/errorCodes';
 import type {ResetAdminAccountRequest} from '@/api/auth/types';
 import {BOOTSTRAP_ERROR_CODE} from '@/api/bootstrap/errorCodes';
 import {ApiRequestError} from '@/api/common/httpClient';
 import AccountResetForm from '@/components/auth/AccountResetForm.vue';
+import AdminAvatarCard from '@/components/auth/AdminAvatarCard.vue';
 import FlAlert from '@/components/base/FlAlert.vue';
 import FlButton from '@/components/base/FlButton.vue';
 import FlCard from '@/components/base/FlCard.vue';
@@ -25,8 +31,10 @@ const {t} = useI18n();
 const router = useRouter();
 const {
   adminUsername,
+  hasAdminAvatar,
+  adminAvatarUrl,
   refreshStatus,
-  setAdminUsername,
+  applyAdminAccount,
   clearLocalSession,
   setLoginNotice,
 } = useAuthSession();
@@ -35,6 +43,10 @@ const {topbarActionsTarget, loggingOut} = useConsoleShell();
 const loadingAccount = ref<boolean>(false);
 const currentUsername = ref<string>(adminUsername.value ?? '');
 const loadError = ref<string | null>(null);
+
+const uploadingAvatar = ref<boolean>(false);
+const deletingAvatar = ref<boolean>(false);
+const avatarError = ref<string | null>(null);
 
 const submitting = ref<boolean>(false);
 const submitError = ref<string | null>(null);
@@ -50,6 +62,34 @@ function abortFetch(): void {
 
 function clearSubmitError(): void {
   submitError.value = null;
+}
+
+function clearAvatarError(): void {
+  avatarError.value = null;
+}
+
+function handleAvatarValidationError(message: string): void {
+  avatarError.value = message;
+}
+
+function resolveAvatarError(
+  error: unknown,
+  fallbackKey: 'settings.avatar.uploadError' | 'settings.avatar.deleteError',
+): string {
+  if (!(error instanceof ApiRequestError)) {
+    return t(fallbackKey);
+  }
+  if (error.isNetworkError) {
+    return t('settings.networkError');
+  }
+  switch (error.code) {
+    case USER_ERROR_CODE.INVALID_AVATAR_FILE:
+      return error.message || t('settings.account.errors.INVALID_AVATAR_FILE');
+    case USER_ERROR_CODE.AVATAR_TOO_LARGE:
+      return error.message || t('settings.account.errors.AVATAR_TOO_LARGE');
+    default:
+      return error.message || t(fallbackKey);
+  }
 }
 
 function resolveUserResetError(error: unknown): string {
@@ -114,7 +154,7 @@ async function handleAuthOrBootstrapRedirect(error: unknown): Promise<boolean> {
   return false;
 }
 
-/** 加载当前管理员用户名用于表单预填并同步侧边栏账号展示。 */
+/** 加载当前管理员用户名与头像状态用于表单预填并同步侧边栏账号展示。 */
 async function loadAccount(): Promise<void> {
   if (loadingAccount.value) {
     return;
@@ -132,7 +172,7 @@ async function loadAccount(): Promise<void> {
       return;
     }
     currentUsername.value = account.username;
-    setAdminUsername(account.username);
+    applyAdminAccount(account);
   } catch (error) {
     if (controller.signal.aborted) {
       return;
@@ -149,6 +189,58 @@ async function loadAccount(): Promise<void> {
       fetchAbortController = null;
     }
     loadingAccount.value = false;
+  }
+}
+
+/** 上传裁剪编码后的管理员头像并同步更新全局会话中的头像版本号。 */
+async function handleAvatarUpload(blob: Blob, fileName: string): Promise<void> {
+  if (uploadingAvatar.value || deletingAvatar.value || submitting.value) {
+    return;
+  }
+
+  uploadingAvatar.value = true;
+  avatarError.value = null;
+
+  try {
+    const account = await uploadAdminAvatar(blob, fileName);
+    currentUsername.value = account.username;
+    applyAdminAccount(account);
+  } catch (error) {
+    if (await handleAuthOrBootstrapRedirect(error)) {
+      return;
+    }
+    avatarError.value = resolveAvatarError(
+      error,
+      'settings.avatar.uploadError',
+    );
+  } finally {
+    uploadingAvatar.value = false;
+  }
+}
+
+/** 移除自定义头像并恢复默认占位图标。 */
+async function handleAvatarDelete(): Promise<void> {
+  if (uploadingAvatar.value || deletingAvatar.value || submitting.value) {
+    return;
+  }
+
+  deletingAvatar.value = true;
+  avatarError.value = null;
+
+  try {
+    const account = await deleteAdminAvatar();
+    currentUsername.value = account.username;
+    applyAdminAccount(account);
+  } catch (error) {
+    if (await handleAuthOrBootstrapRedirect(error)) {
+      return;
+    }
+    avatarError.value = resolveAvatarError(
+      error,
+      'settings.avatar.deleteError',
+    );
+  } finally {
+    deletingAvatar.value = false;
   }
 }
 
@@ -194,7 +286,9 @@ onUnmounted(() => {
         variant="secondary"
         size="sm"
         :loading="loadingAccount"
-        :disabled="submitting || loggingOut"
+        :disabled="
+          submitting || uploadingAvatar || deletingAvatar || loggingOut
+        "
         @click="loadAccount"
       >
         <RefreshCw v-if="!loadingAccount" :size="14" aria-hidden="true" />
@@ -213,6 +307,19 @@ onUnmounted(() => {
         {{ loadError }}
       </FlAlert>
     </Transition>
+
+    <AdminAvatarCard
+      :avatar-url="adminAvatarUrl"
+      :has-avatar="hasAdminAvatar"
+      :uploading="uploadingAvatar"
+      :deleting="deletingAvatar"
+      :disabled="submitting || loggingOut"
+      :error-message="avatarError"
+      @upload="handleAvatarUpload"
+      @delete="handleAvatarDelete"
+      @validation-error="handleAvatarValidationError"
+      @clear-error="clearAvatarError"
+    />
 
     <FlCard padding="lg" :elevated="false">
       <template #header>

@@ -8,7 +8,11 @@ import type {
   ResetAdminAccountRequest,
 } from '@/api/auth/types';
 import {CLIENT_ERROR_CODE} from '@/api/common/errorCodes';
-import {apiRequest, ApiRequestError} from '@/api/common/httpClient';
+import {
+  apiRequest,
+  ApiRequestError,
+  resolveApiPath,
+} from '@/api/common/httpClient';
 
 /**
  * 使用管理员凭据登录并由服务端签发 HttpOnly 会话 Cookie。
@@ -30,7 +34,7 @@ export async function logout(): Promise<void> {
 }
 
 /**
- * 获取当前已登录管理员的基础账户信息（仅用户名）。
+ * 获取当前已登录管理员的基础账户信息（用户名与头像状态）。
  */
 export async function getAdminAccount(
   signal?: AbortSignal,
@@ -52,6 +56,70 @@ export async function getAdminAccount(
   }
 
   return response.data;
+}
+
+/**
+ * 上传并更新当前管理员头像，返回最新账户信息。
+ */
+export async function uploadAdminAvatar(
+  file: Blob,
+  fileName = 'avatar.png',
+): Promise<AdminAccountResponse> {
+  const formData = new FormData();
+  formData.append('file', file, fileName);
+
+  const response = await apiRequest<AdminAccountResponse>(
+    '/api/v1/auth/account/avatar',
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing admin account payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 移除当前管理员自定义头像，返回最新账户信息。
+ */
+export async function deleteAdminAvatar(): Promise<AdminAccountResponse> {
+  const response = await apiRequest<AdminAccountResponse>(
+    '/api/v1/auth/account/avatar',
+    {
+      method: 'DELETE',
+    },
+  );
+
+  if (!response.data) {
+    throw new ApiRequestError({
+      message: 'Missing admin account payload',
+      status: 200,
+      code: CLIENT_ERROR_CODE.INVALID_RESPONSE,
+    });
+  }
+
+  return response.data;
+}
+
+/**
+ * 拼接带版本号的管理员头像访问地址，用于 `<img>` 展示与缓存刷新。
+ */
+export function getAdminAvatarUrl(
+  avatarVersion?: string | null,
+): string | null {
+  if (!avatarVersion) {
+    return null;
+  }
+  const encodedVersion = encodeURIComponent(avatarVersion);
+  return resolveApiPath(`/api/v1/auth/account/avatar?v=${encodedVersion}`);
 }
 
 /**

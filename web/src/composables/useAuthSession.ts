@@ -3,9 +3,14 @@
  */
 
 import {computed, ref} from 'vue';
-import {getAdminAccount, login, logout} from '@/api/auth/authApi';
+import {
+  getAdminAccount,
+  getAdminAvatarUrl,
+  login,
+  logout,
+} from '@/api/auth/authApi';
 import {AUTH_ERROR_CODE} from '@/api/auth/errorCodes';
-import type {LoginRequest} from '@/api/auth/types';
+import type {AdminAccountResponse, LoginRequest} from '@/api/auth/types';
 import {getBootstrapStatus} from '@/api/bootstrap/bootstrapApi';
 import {
   BOOTSTRAP_PHASE,
@@ -17,7 +22,7 @@ import {clearAgentsCache} from '@/composables/useAgentsCache';
 export type LoginNotice = 'accountReset';
 
 const bootstrapStatus = ref<BootstrapStatusResponse | null>(null);
-const adminUsername = ref<string | null>(null);
+const adminAccount = ref<AdminAccountResponse | null>(null);
 const sessionChecked = ref<boolean>(false);
 const checkingSession = ref<boolean>(false);
 const loginNotice = ref<LoginNotice | null>(null);
@@ -25,7 +30,7 @@ const loginNotice = ref<LoginNotice | null>(null);
 /** 合并路由守卫触发的并发初始会话探测请求。 */
 let pendingProbe: Promise<boolean> | null = null;
 /** 合并布局与页面同时发起的并发账号读取请求。 */
-let pendingAccountLoad: Promise<string | null> | null = null;
+let pendingAccountLoad: Promise<AdminAccountResponse | null> | null = null;
 
 /**
  * 管理 Flowloom Core 的管理员登录会话及内存引导状态快照。
@@ -38,6 +43,20 @@ export function useAuthSession() {
   const isUpgrading = computed(
     () => bootstrapStatus.value?.phase === BOOTSTRAP_PHASE.UPGRADING,
   );
+
+  const adminUsername = computed<string | null>(
+    () => adminAccount.value?.username ?? null,
+  );
+  const hasAdminAvatar = computed<boolean>(
+    () => adminAccount.value?.hasAvatar ?? false,
+  );
+  const adminAvatarUrl = computed<string | null>(() => {
+    const account = adminAccount.value;
+    if (!account?.hasAvatar) {
+      return null;
+    }
+    return getAdminAvatarUrl(account.avatarVersion);
+  });
 
   /**
    * 探测 `/api/v1/bootstrap/status` 以验证当前 Cookie 会话是否有效。
@@ -88,11 +107,13 @@ export function useAuthSession() {
   }
 
   /**
-   * 读取并缓存当前已登录管理员用户名；支持合并并发请求。
+   * 读取并缓存当前已登录管理员账户信息（用户名与头像状态）；支持合并并发请求。
    */
-  async function loadAdminAccount(force = false): Promise<string | null> {
-    if (!force && adminUsername.value) {
-      return adminUsername.value;
+  async function loadAdminAccount(
+    force = false,
+  ): Promise<AdminAccountResponse | null> {
+    if (!force && adminAccount.value) {
+      return adminAccount.value;
     }
 
     if (pendingAccountLoad) {
@@ -101,8 +122,8 @@ export function useAuthSession() {
 
     pendingAccountLoad = (async () => {
       const account = await getAdminAccount();
-      adminUsername.value = account.username;
-      return account.username;
+      adminAccount.value = account;
+      return account;
     })().finally(() => {
       pendingAccountLoad = null;
     });
@@ -118,9 +139,9 @@ export function useAuthSession() {
     sessionChecked.value = true;
   }
 
-  /** 更新内存缓存中的当前管理员用户名。 */
-  function setAdminUsername(username: string | null): void {
-    adminUsername.value = username;
+  /** 更新内存缓存中的当前管理员账户信息（用户名与头像版本）。 */
+  function applyAdminAccount(account: AdminAccountResponse | null): void {
+    adminAccount.value = account;
   }
 
   /**
@@ -131,7 +152,7 @@ export function useAuthSession() {
   ): Promise<BootstrapStatusResponse> {
     await login(credentials);
     loginNotice.value = null;
-    adminUsername.value = credentials.username.trim();
+    adminAccount.value = null;
     return refreshStatus();
   }
 
@@ -149,7 +170,7 @@ export function useAuthSession() {
   /** 仅重置客户端本地会话状态，不发起网络请求（例如收到 401 时）。 */
   function clearLocalSession(): void {
     bootstrapStatus.value = null;
-    adminUsername.value = null;
+    adminAccount.value = null;
     sessionChecked.value = true;
     clearAgentsCache();
   }
@@ -161,7 +182,10 @@ export function useAuthSession() {
 
   return {
     bootstrapStatus: computed(() => bootstrapStatus.value),
-    adminUsername: computed(() => adminUsername.value),
+    adminAccount: computed(() => adminAccount.value),
+    adminUsername,
+    hasAdminAvatar,
+    adminAvatarUrl,
     isAuthenticated,
     isInitialized,
     isUpgrading,
@@ -172,7 +196,7 @@ export function useAuthSession() {
     refreshStatus,
     loadAdminAccount,
     applyBootstrapStatus,
-    setAdminUsername,
+    applyAdminAccount,
     signIn,
     signOut,
     clearLocalSession,

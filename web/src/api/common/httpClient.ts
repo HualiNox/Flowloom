@@ -22,6 +22,13 @@ const DEFAULT_API_BASE_URL = String(
 ).replace(/\/+$/, '');
 
 /**
+ * 拼接面向当前前端配置的可访问接口路径（用于 `<img>` 等原生资源请求）。
+ */
+export function resolveApiPath(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+/**
  * 获取当前前端使用的 API 基础 URL。
  * 优先返回显式配置的 `VITE_API_BASE_URL`；其次使用 Vite 注入的 `apiProxyTarget`；
  * 未配置时回退至当前页面 `window.location.origin`。
@@ -76,16 +83,19 @@ export async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<ApiResponse<T>> {
-  const url = `${API_BASE_URL}${path}`;
+  const url = resolveApiPath(path);
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'Accept-Language': activeLocaleProvider(),
   };
 
-  let serializedBody: string | undefined;
-  if (options.body !== undefined) {
+  let requestBody: BodyInit | undefined;
+  if (options.body instanceof FormData) {
+    // 浏览器会自动为 FormData 生成包含 boundary 的 multipart Content-Type
+    requestBody = options.body;
+  } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
-    serializedBody = JSON.stringify(options.body);
+    requestBody = JSON.stringify(options.body);
   }
 
   let response: Response;
@@ -94,7 +104,7 @@ export async function apiRequest<T>(
       method: options.method ?? 'GET',
       credentials: 'include',
       headers,
-      body: serializedBody,
+      body: requestBody,
       signal: options.signal,
     });
   } catch (error) {

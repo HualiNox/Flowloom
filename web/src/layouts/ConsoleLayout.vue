@@ -37,6 +37,7 @@ const route = useRoute();
 const router = useRouter();
 const {
   adminUsername,
+  adminAvatarUrl,
   loadAdminAccount,
   refreshStatus,
   signOut,
@@ -47,6 +48,7 @@ const mobileNavOpen = ref<boolean>(false);
 const loggingOut = ref<boolean>(false);
 const titleOverride = ref<string | null>(null);
 const topbarActionsRef = ref<HTMLElement | null>(null);
+const avatarLoadError = ref<boolean>(false);
 
 const activeNav = computed<ConsoleNavKey>(
   () => route.meta.activeNav ?? 'overview',
@@ -78,6 +80,10 @@ watch(
     }
   },
 );
+
+watch(adminAvatarUrl, () => {
+  avatarLoadError.value = false;
+});
 
 const navItems = computed(() => [
   {
@@ -148,7 +154,7 @@ async function handleLogout(): Promise<void> {
   }
 }
 
-/** 挂载外壳时加载当前登录管理员用户名用于左下角账号卡片展示。 */
+/** 挂载外壳时加载当前登录管理员用户名与头像状态用于左下角账号卡片展示。 */
 async function syncSidebarAccount(): Promise<void> {
   try {
     await loadAdminAccount();
@@ -257,9 +263,22 @@ onUnmounted(() => {
       </nav>
 
       <div class="console-layout__sidebar-footer">
-        <div v-if="adminUsername" class="console-layout__account-box">
+        <button
+          v-if="adminUsername"
+          type="button"
+          class="console-layout__account-box"
+          :title="t('dashboard.nav.settings')"
+          @click="handleNavSelect(ROUTE_NAMES.SETTINGS)"
+        >
           <span class="console-layout__account-avatar" aria-hidden="true">
-            <User :size="15" />
+            <img
+              v-if="adminAvatarUrl && !avatarLoadError"
+              :src="adminAvatarUrl"
+              :alt="adminUsername"
+              class="console-layout__account-avatar-img"
+              @error="avatarLoadError = true"
+            />
+            <User v-else :size="15" />
           </span>
           <div class="console-layout__account-meta">
             <span class="console-layout__account-name" :title="adminUsername">
@@ -269,7 +288,7 @@ onUnmounted(() => {
               {{ t('session.adminRole') }}
             </span>
           </div>
-        </div>
+        </button>
 
         <FlButton
           variant="ghost"
@@ -450,6 +469,7 @@ onUnmounted(() => {
 }
 
 .console-layout__account-box {
+  width: 100%;
   padding: var(--fl-space-2) var(--fl-space-3);
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-subtle);
@@ -457,6 +477,16 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: var(--fl-space-3);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--fl-transition-fast),
+    border-color var(--fl-transition-fast);
+}
+
+.console-layout__account-box:hover {
+  background-color: var(--fl-bg-hover);
+  border-color: var(--fl-border-default);
 }
 
 .console-layout__account-avatar {
@@ -470,6 +500,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+}
+
+.console-layout__account-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .console-layout__account-meta {
