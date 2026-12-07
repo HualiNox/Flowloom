@@ -1,5 +1,26 @@
 # 更新日志
 
+## 未发布
+
+### 实现了哪些（新增功能）
+
+#### Agent 终端代理与 CLI（`flowloomd` / `flowloom`）
+
+- **Agent CLI 自更新命令（`flowloom update` / `upgrade`）**
+  - 新增 `flowloom update` 子命令（别名 `upgrade`）及根命令 `--version` 支持；自动从 GitHub Releases 解析最新版本（优先请求 Releases API，异常时自动回退至 `releases/latest` 重定向解析），支持 `--check`、`--version <VERSION>`（升级与降级）、`--force` 与 `--no-restart`。
+  - **下载前权限预检与强制校验**：在拉取产物前提前校验系统包提权状态（Linux `geteuid() == 0` / Windows `TokenElevation`）或目标目录写权限；下载后强制核对 `SHA256SUMS.txt` 校验和，拒绝校验缺失或不匹配的产物。
+  - **系统包管理器协同更新**：自动识别 Linux `.deb`（`dpkg-query` → `apt-get` / `dpkg`）、`.rpm`（`rpm` → `dnf` / `yum` / `rpm`）、Arch `.pkg.tar.zst`（`pacman`）与 Windows `.msi`（安装路径与卸载注册表 → `msiexec.exe`，提前重命名移开运行中 `.exe` 规避文件锁），下载对应安装包交由系统包管理器完成升级、降级或重装；对 Homebrew、Scoop、WinGet 与 Docker 容器安装环境默认提示对应升级方式。
+  - **通用压缩包原子替换**：针对 `.tar.gz` / `.zip` 手动部署提供同目录 `.tmp` 暂存与原子替换（失败自动回滚，Windows 采用 `.old.<pid>` 改名交换）。
+- **`flowloomd` 热重启与 IPC 协议扩展**
+  - 本地 IPC 协议（`agent_core`）新增 `IpcRequest::Restart` 与 `IpcResponse::Restarting { pid }`。
+  - `flowloomd` 启动时捕获初始可执行文件路径（兼容去除 Linux 覆盖替换后 `/proc/self/exe` 附带的 ` (deleted)` 后缀）与启动参数并清理残留更新临时文件；收到 `Restart` 指令后立即释放 IPC 监听器、在 5 秒内优雅收尾 WS 与心跳任务，随后在 Unix 通过 `CommandExt::exec` 原地重启（保持 PID 不变以兼容 `systemd` / `brew services`），在 Windows 以无窗口后台进程拉起并通过 `FLOWLOOM_RESTART_WAIT_IPC` 重试绑定命名管道；Linux 系统包更新下自动适配 `systemd` 重启并等待 `Ping` 就绪。
+
+#### 文档同步
+
+- 完善 [CLI 与守护进程](./docs/agent/CLI与守护进程.md) 与根目录 `README.md` 的 `flowloom update` 命令说明、系统包管理器协同更新与权限预检机制文档。
+
+---
+
 ## v1.0.2 (2026-12-07)
 
 ### 修改了哪些（变更、优化与修复）
