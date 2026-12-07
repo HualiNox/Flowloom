@@ -6,8 +6,9 @@
 
 #### Agent 终端代理与 CLI（`flowloomd` / `flowloom`）
 
-- **Agent CLI 自更新命令（`flowloom update` / `upgrade`）**
-  - 新增 `flowloom update` 子命令（别名 `upgrade`）及根命令 `--version` 支持；自动从 GitHub Releases 解析最新版本（优先请求 Releases API，异常时自动回退至 `releases/latest` 重定向解析），支持 `--check`、`--version <VERSION>`（升级与降级）、`--force` 与 `--no-restart`。
+- **Agent CLI 自更新命令与 `dev` 更新通道（`flowloom update` / `upgrade`）**
+  - 新增 `flowloom update` 子命令（别名 `upgrade`）及根命令 `--version` 支持；默认 `stable` 通道从 GitHub Releases 解析最新稳定版（优先请求 Releases API，异常时回退至 `releases/latest` 重定向解析），支持 `--check`、`--version <VERSION>`（升级与降级）、`--force` 与 `--no-restart`。
+  - **新增 `dev` 更新通道（`--channel dev` / `FLOWLOOM_UPDATE_CHANNEL`）**：支持显式在 `stable` 与 `dev` 通道间双向切换；`dev` 通道从 GitHub `/releases` 选取最新 Pre-release（兼容滚动 `dev` tag 与语义化预发布 tag），并在 API 受限时回退直读 `dev/SHA256SUMS.txt`；`agent_core::AGENT_VERSION` 支持通过编译期 `FLOWLOOM_AGENT_VERSION` 注入精确构建号与短 SHA，并同步适配 Linux `.deb`/`.rpm`/`.pkg.tar.zst` 版本格式、RPM 升降级判定与 Windows MSI 同主版本切换卸载重装。
   - **下载前权限预检与强制校验**：在拉取产物前提前校验系统包提权状态（Linux `geteuid() == 0` / Windows `TokenElevation`）或目标目录写权限；下载后强制核对 `SHA256SUMS.txt` 校验和，拒绝校验缺失或不匹配的产物。
   - **系统包管理器协同更新**：自动识别 Linux `.deb`（`dpkg-query` → `apt-get` / `dpkg`）、`.rpm`（`rpm` → `dnf` / `yum` / `rpm`）、Arch `.pkg.tar.zst`（`pacman`）与 Windows `.msi`（安装路径与卸载注册表 → `msiexec.exe`，提前重命名移开运行中 `.exe` 规避文件锁），下载对应安装包交由系统包管理器完成升级、降级或重装；对 Homebrew、Scoop、WinGet 与 Docker 容器安装环境默认提示对应升级方式。
   - **通用压缩包原子替换**：针对 `.tar.gz` / `.zip` 手动部署提供同目录 `.tmp` 暂存与原子替换（失败自动回滚，Windows 采用 `.old.<pid>` 改名交换）。
@@ -15,9 +16,13 @@
   - 本地 IPC 协议（`agent_core`）新增 `IpcRequest::Restart` 与 `IpcResponse::Restarting { pid }`。
   - `flowloomd` 启动时捕获初始可执行文件路径（兼容去除 Linux 覆盖替换后 `/proc/self/exe` 附带的 ` (deleted)` 后缀）与启动参数并清理残留更新临时文件；收到 `Restart` 指令后立即释放 IPC 监听器、在 5 秒内优雅收尾 WS 与心跳任务，随后在 Unix 通过 `CommandExt::exec` 原地重启（保持 PID 不变以兼容 `systemd` / `brew services`），在 Windows 以无窗口后台进程拉起并通过 `FLOWLOOM_RESTART_WAIT_IPC` 重试绑定命名管道；Linux 系统包更新下自动适配 `systemd` 重启并等待 `Ping` 就绪。
 
+#### CI/CD 与构建发布流水线
+
+- **新增 `dev` 分支自动滚动预发布通道**（[build.yml](./.github/workflows/build.yml)）：推送至 `dev` 分支时自动以 Release 模式构建三端产物与多架构容器镜像，生成带运行号与短 SHA 的 `dev` 版本号（如 `<version>-dev.<run>.g<sha>`，自动适配 nFPM Linux 发行版包与 WiX MSI 四段式版本号规则），滚动更新 `dev` GitHub Pre-release（自动清理过期旧附件）并推送 `ghcr.io/hualinox/flowloom-{core,web,agent}:dev` 镜像（不覆盖正式版 GitHub Pages、`:latest` 镜像与 Homebrew Tap）。
+
 #### 文档同步
 
-- 完善 [CLI 与守护进程](./docs/agent/CLI与守护进程.md) 与根目录 `README.md` 的 `flowloom update` 命令说明、系统包管理器协同更新与权限预检机制文档。
+- 完善 [CLI 与守护进程](./docs/agent/CLI与守护进程.md) 与根目录 `README.md` 的 `flowloom update` 命令说明、`dev` 更新通道与系统包管理器协同更新机制文档。
 
 ---
 

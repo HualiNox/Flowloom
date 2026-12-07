@@ -43,6 +43,7 @@ pub async fn dispatch(args: Args, addr: &IpcAddr) -> Result<(), CliError> {
         Command::Tag { action } => tag::execute(addr, action).await.map_err(CliError::from),
         Command::Update {
             check,
+            channel,
             version,
             force,
             no_restart,
@@ -50,6 +51,7 @@ pub async fn dispatch(args: Args, addr: &IpcAddr) -> Result<(), CliError> {
             addr,
             update::UpdateOptions {
                 check,
+                channel,
                 version,
                 force,
                 no_restart,

@@ -67,22 +67,29 @@ flowloom tag replace <TAG>...
 ### 2.3 自更新与守护进程热重启：`flowloom update`
 
 ```bash
-# 仅检查是否有可用新版本
+# 仅检查是否有可用新版本（默认 stable 通道）
 flowloom update --check
 
 # 更新至最新稳定版本，并热重启运行中的 flowloomd（别名 upgrade）
 flowloom update
 flowloom upgrade
 
-# 切换或固定到指定版本（支持升级与降级）
+# 切换或更新至 dev 通道最新滚动预发布版本（亦可通过环境变量 FLOWLOOM_UPDATE_CHANNEL=dev 指定）
+flowloom update --channel dev --check
+flowloom update --channel dev
+
+# 从 dev 通道切回最新稳定版
+flowloom update --channel stable
+
+# 切换或固定到指定版本（支持升级与降级，与 --channel 互斥）
 flowloom update --version 1.0.2
 
 # 强制重装当前版本或跳过包管理器/容器保护检查；或更新后暂不重启守护进程
 flowloom update --force --no-restart
 ```
 
-- **版本解析、权限预检与校验**（[update.rs](../../agent/crates/cli/src/commands/update.rs)）：
-  - 默认优先请求 GitHub Releases API（`releases/latest`），失败时自动回退至 `releases/latest` 重定向解析；支持 `--version` 指定特定版本。
+- **版本解析、双通道切换与校验**（[update.rs](../../agent/crates/cli/src/commands/update.rs)）：
+  - **更新通道（`--channel` / `FLOWLOOM_UPDATE_CHANNEL`）**：默认为 `stable`（优先请求 `releases/latest`，失败时回退至 `releases/latest` 重定向）；指定 `--channel dev` 后请求 `/releases` 选取最新非草稿 Pre-release（兼容滚动 `dev` tag 与语义化预发布 tag），API 受限时回退读取 `releases/download/dev/SHA256SUMS.txt`；支持在 `dev` 与 `stable` 通道间双向切换（含 RPM 段比较与 Windows MSI 同主版本先卸载后重装适配）；`--version` 可直接指定特定版本号。
   - **下载前权限检查**：系统包更新在下载前校验 `root` 权限（`geteuid() == 0`）或 Windows 管理员提权令牌（`TokenElevation`）及包管理器可用性；压缩包更新在下载前校验安装目录写权限，权限不足直接快速失败。
   - 强制下载对应版本的 `SHA256SUMS.txt` 并对目标产物执行 SHA-256 校验，拒绝校验缺失或不匹配的产物。
 - **安装环境保护与包管理协同**：

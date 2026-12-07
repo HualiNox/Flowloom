@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use thiserror::Error;
 
 /// `flowloom` CLI 参数解析错误。
@@ -53,11 +53,31 @@ fn first_error_line(err: &clap::Error) -> String {
     first.strip_prefix("error: ").unwrap_or(first).to_string()
 }
 
+// Agent 自更新追踪的发布通道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum UpdateChannel {
+    #[default]
+    #[value(help = "Latest stable GitHub Release")]
+    Stable,
+    #[value(help = "Rolling dev build or latest GitHub Pre-release")]
+    Dev,
+}
+
+impl UpdateChannel {
+    /// 返回小写通道名称，用于日志、输出与环境变量比对。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Dev => "dev",
+        }
+    }
+}
+
 // 使用普通注释与显式 help 属性，避免中文注释混入 `--help` 英文输出。
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(
     name = "flowloom",
-    version,
+    version = agent_core::AGENT_VERSION,
     about = "Flowloom agent CLI",
     arg_required_else_help = true
 )]
@@ -90,6 +110,15 @@ pub enum Command {
     Update {
         #[arg(long, help = "Check for updates without downloading or installing")]
         check: bool,
+
+        #[arg(
+            long,
+            value_enum,
+            value_name = "CHANNEL",
+            conflicts_with = "version",
+            help = "Update channel to track: stable or dev (env: FLOWLOOM_UPDATE_CHANNEL)"
+        )]
+        channel: Option<UpdateChannel>,
 
         #[arg(
             long,
@@ -304,6 +333,22 @@ mod tests {
             Args {
                 command: Command::Update {
                     check: false,
+                    channel: None,
+                    version: None,
+                    force: false,
+                    no_restart: false,
+                }
+            }
+        );
+
+        let dev_update =
+            Args::parse(["flowloom", "update", "--channel", "dev", "--check"]).unwrap();
+        assert_eq!(
+            dev_update,
+            Args {
+                command: Command::Update {
+                    check: true,
+                    channel: Some(UpdateChannel::Dev),
                     version: None,
                     force: false,
                     no_restart: false,
@@ -326,6 +371,7 @@ mod tests {
             Args {
                 command: Command::Update {
                     check: true,
+                    channel: None,
                     version: Some("v1.0.2".to_string()),
                     force: true,
                     no_restart: true,
@@ -335,13 +381,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_update_version() {
+    fn rejects_invalid_update_version_and_channel_conflicts() {
         assert!(matches!(
             Args::parse(["flowloom", "update", "--version", "   "]),
             Err(ArgsError::EmptyArgument("--version"))
         ));
         assert!(matches!(
             Args::parse(["flowloom", "update", "--version", "../1.0.1"]),
+            Err(ArgsError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            Args::parse([
+                "flowloom",
+                "update",
+                "--channel",
+                "dev",
+                "--version",
+                "1.0.2"
+            ]),
+            Err(ArgsError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "update", "--channel", "nightly"]),
             Err(ArgsError::InvalidArgument(_))
         ));
     }

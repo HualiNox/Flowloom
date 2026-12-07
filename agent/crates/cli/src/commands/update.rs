@@ -14,13 +14,17 @@ use tar::Archive;
 use thiserror::Error;
 use zip::ZipArchive;
 
+use crate::args::UpdateChannel;
 use crate::ipc::{IpcClientError, send_request};
 
 const DEFAULT_API_LATEST_URL: &str =
     "https://api.github.com/repos/HualiNox/Flowloom/releases/latest";
 const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com/HualiNox/Flowloom/releases";
+const DEV_RELEASE_TAG: &str = "dev";
 const API_URL_OVERRIDE_ENV: &str = "FLOWLOOM_UPDATE_API_URL";
+const RELEASES_API_URL_OVERRIDE_ENV: &str = "FLOWLOOM_UPDATE_RELEASES_API_URL";
 const RELEASE_BASE_OVERRIDE_ENV: &str = "FLOWLOOM_UPDATE_BASE_URL";
+const CHANNEL_OVERRIDE_ENV: &str = "FLOWLOOM_UPDATE_CHANNEL";
 const IN_DOCKER_ENV: &str = "FLOWLOOM_AGENT_IN_DOCKER";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const DAEMON_RESTART_POLL_ATTEMPTS: usize = 32;
@@ -30,6 +34,7 @@ const DAEMON_RESTART_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateOptions {
     pub check: bool,
+    pub channel: Option<UpdateChannel>,
     pub version: Option<String>,
     pub force: bool,
     pub no_restart: bool,
@@ -46,6 +51,9 @@ pub enum UpdateError {
 
     #[error("invalid version '{0}' (expected semver such as 1.0.2)")]
     InvalidVersion(String),
+
+    #[error("invalid update channel '{0}' (expected 'stable' or 'dev')")]
+    InvalidChannel(String),
 
     #[error("{0}")]
     ManagedInstall(String),
@@ -154,12 +162,51 @@ struct GitHubLatestRelease {
     tag_name: String,
 }
 
+#[derive(Deserialize)]
+struct GitHubReleaseAsset {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubReleaseAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedRelease {
+    version: Version,
+    tag: String,
+    channel: UpdateChannel,
+    prefetched_sums: Option<String>,
+}
+
 struct UpdateEndpoints {
     api_latest_url: String,
+    api_releases_url: String,
     release_base_url: String,
 }
 
 impl UpdateEndpoints {
+    fn from_urls(api_latest_url: String, release_base_url: String) -> Self {
+        let trimmed_latest = api_latest_url.trim_end_matches('/').to_string();
+        let api_releases_url = derive_releases_api_url(&trimmed_latest);
+        Self {
+            api_latest_url: trimmed_latest,
+            api_releases_url,
+            release_base_url: release_base_url.trim_end_matches('/').to_string(),
+        }
+    }
+
     fn from_env() -> Self {
         let api_latest_url = env::var(API_URL_OVERRIDE_ENV)
             .ok()
@@ -169,11 +216,21 @@ impl UpdateEndpoints {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_RELEASE_BASE_URL.to_string());
-        Self {
-            api_latest_url,
-            release_base_url: release_base_url.trim_end_matches('/').to_string(),
+        let mut endpoints = Self::from_urls(api_latest_url, release_base_url);
+        if let Ok(explicit_releases) = env::var(RELEASES_API_URL_OVERRIDE_ENV)
+            && !explicit_releases.trim().is_empty()
+        {
+            endpoints.api_releases_url = explicit_releases.trim().trim_end_matches('/').to_string();
         }
+        endpoints
     }
+}
+
+fn derive_releases_api_url(api_latest_url: &str) -> String {
+    api_latest_url
+        .strip_suffix("/latest")
+        .unwrap_or(api_latest_url)
+        .to_string()
 }
 
 struct InstallTargets {
@@ -220,13 +277,16 @@ enum DaemonRestartOutcome {
 
 enum UpdateOutcome {
     Checked {
+        channel: UpdateChannel,
         current: Version,
         target: Version,
     },
     AlreadyUpToDate {
+        channel: UpdateChannel,
         version: Version,
     },
     Updated {
+        channel: UpdateChannel,
         previous: Version,
         target: Version,
         strategy: InstallStrategy,
@@ -347,7 +407,7 @@ impl SystemAdapter for HostSystemAdapter {
 pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), UpdateError> {
     let endpoints = UpdateEndpoints::from_env();
     let targets = InstallTargets::from_current_exe()?;
-    let current = parse_version(env!("CARGO_PKG_VERSION"))?;
+    let current = parse_version(agent_core::AGENT_VERSION)?;
     let system = HostSystemAdapter;
 
     let outcome = execute_with_context(
@@ -363,31 +423,66 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
     .await?;
 
     match outcome {
-        UpdateOutcome::Checked { current, target } => {
-            if target > current {
-                println!("Update available: v{current} -> v{target}");
-            } else if target == current {
-                println!("Flowloom agent is up to date (v{current})");
+        UpdateOutcome::Checked {
+            channel,
+            current,
+            target,
+        } => {
+            if target == current {
+                match channel {
+                    UpdateChannel::Stable => println!("Flowloom agent is up to date (v{current})"),
+                    UpdateChannel::Dev => {
+                        println!("Flowloom agent is up to date on dev channel (v{current})")
+                    }
+                }
+            } else if channel == UpdateChannel::Dev && current.pre.is_empty() {
+                println!("Dev channel build available: v{target} (current: v{current})");
+            } else if channel == UpdateChannel::Stable && !current.pre.is_empty() {
+                println!("Stable channel release available: v{target} (current: v{current})");
+            } else if target > current {
+                match channel {
+                    UpdateChannel::Stable => println!("Update available: v{current} -> v{target}"),
+                    UpdateChannel::Dev => {
+                        println!("Update available (dev): v{current} -> v{target}")
+                    }
+                }
             } else {
-                println!("Target version v{target} is older than current v{current}");
+                println!(
+                    "Target version v{target} ({}) is older than current v{current}",
+                    channel.as_str()
+                );
             }
         }
-        UpdateOutcome::AlreadyUpToDate { version } => {
-            println!("Already up to date (v{version})");
-        }
+        UpdateOutcome::AlreadyUpToDate { channel, version } => match channel {
+            UpdateChannel::Stable => println!("Already up to date (v{version})"),
+            UpdateChannel::Dev => println!("Already up to date on dev channel (v{version})"),
+        },
         UpdateOutcome::Updated {
+            channel,
             previous,
             target,
             strategy,
             updated_daemon,
             restart,
         } => {
-            let action = if target < previous {
-                format!("Switched flowloom from v{previous} to v{target}")
-            } else if target == previous {
-                format!("Reinstalled flowloom v{target}")
+            let channel_tag = if channel == UpdateChannel::Dev {
+                " [channel: dev]"
             } else {
-                format!("Updated flowloom from v{previous} to v{target}")
+                ""
+            };
+            let action = if target == previous {
+                format!("Reinstalled flowloom v{target}{channel_tag}")
+            } else if (channel == UpdateChannel::Dev && previous.pre.is_empty())
+                || (channel == UpdateChannel::Stable && !previous.pre.is_empty())
+            {
+                format!(
+                    "Switched flowloom to {} channel (v{previous} -> v{target})",
+                    channel.as_str()
+                )
+            } else if target < previous {
+                format!("Switched flowloom from v{previous} to v{target}{channel_tag}")
+            } else {
+                format!("Updated flowloom from v{previous} to v{target}{channel_tag}")
             };
             let via = match strategy {
                 InstallStrategy::Archive => {
@@ -439,14 +534,13 @@ async fn execute_with_context(
     system: &dyn SystemAdapter,
 ) -> Result<UpdateOutcome, UpdateError> {
     let http = build_http_client()?;
-
-    let target = match &options.version {
-        Some(raw) => parse_version(raw)?,
-        None => resolve_latest_version(&http, endpoints).await?,
-    };
+    let resolved = resolve_target_release(&http, endpoints, options).await?;
+    let target = resolved.version;
+    let channel = resolved.channel;
 
     if options.check {
         return Ok(UpdateOutcome::Checked {
+            channel,
             current: current.clone(),
             target,
         });
@@ -454,26 +548,33 @@ async fn execute_with_context(
 
     if target == *current && !options.force {
         return Ok(UpdateOutcome::AlreadyUpToDate {
+            channel,
             version: current.clone(),
         });
     }
 
     let strategy = resolve_install_strategy(&targets.cli_path, os, options.force, system)?;
-    let asset = resolve_release_asset(os, arch, &target, strategy)?;
+    let expected_asset = resolve_release_asset(os, arch, &target, strategy)?;
     check_install_permissions(targets, strategy, system)?;
 
-    let tag = format!("v{target}");
-    let sums_url = format!(
-        "{}/download/{tag}/SHA256SUMS.txt",
-        endpoints.release_base_url
-    );
+    let tag = resolved.tag;
+    let sums_text = match resolved.prefetched_sums {
+        Some(text) => text,
+        None => {
+            let sums_url = format!(
+                "{}/download/{tag}/SHA256SUMS.txt",
+                endpoints.release_base_url
+            );
+            fetch_text(&http, &sums_url).await?
+        }
+    };
+    let (asset, expected_sha) =
+        resolve_asset_and_checksum(&sums_text, expected_asset, os, arch, &target, strategy)?;
     let asset_url = format!(
         "{}/download/{tag}/{}",
         endpoints.release_base_url, asset.filename
     );
 
-    let sums_text = fetch_text(&http, &sums_url).await?;
-    let expected_sha = parse_sha256_for_asset(&sums_text, &asset.filename)?;
     let payload_bytes = fetch_bytes(&http, &asset_url).await?;
     verify_sha256(&payload_bytes, &expected_sha, &asset.filename)?;
 
@@ -527,6 +628,7 @@ async fn execute_with_context(
     };
 
     Ok(UpdateOutcome::Updated {
+        channel,
         previous: current.clone(),
         target,
         strategy,
@@ -538,17 +640,86 @@ async fn execute_with_context(
 fn build_http_client() -> Result<reqwest::Client, UpdateError> {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .user_agent(format!("flowloom-cli/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("flowloom-cli/{}", agent_core::AGENT_VERSION))
         .build()
         .map_err(UpdateError::Http)
 }
 
 fn parse_version(raw: &str) -> Result<Version, UpdateError> {
     let normalized = raw.trim().trim_start_matches(['v', 'V']);
-    Version::parse(normalized).map_err(|_| UpdateError::InvalidVersion(raw.to_string()))
+    Version::parse(normalized).map_err(|_| {
+        if normalized.eq_ignore_ascii_case(DEV_RELEASE_TAG) {
+            UpdateError::InvalidVersion(format!(
+                "{raw} (expected semver such as 1.0.2; use '--channel dev' to update from the dev channel)"
+            ))
+        } else {
+            UpdateError::InvalidVersion(raw.to_string())
+        }
+    })
 }
 
-async fn resolve_latest_version(
+fn resolve_channel_with_env(
+    options: &UpdateOptions,
+    env_channel: Option<&str>,
+) -> Result<UpdateChannel, UpdateError> {
+    if let Some(ch) = options.channel {
+        return Ok(ch);
+    }
+    let Some(raw) = env_channel else {
+        return Ok(UpdateChannel::Stable);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(UpdateChannel::Stable);
+    }
+    if trimmed.eq_ignore_ascii_case("stable") {
+        Ok(UpdateChannel::Stable)
+    } else if trimmed.eq_ignore_ascii_case("dev") {
+        Ok(UpdateChannel::Dev)
+    } else {
+        Err(UpdateError::InvalidChannel(raw.to_string()))
+    }
+}
+
+async fn resolve_target_release(
+    http: &reqwest::Client,
+    endpoints: &UpdateEndpoints,
+    options: &UpdateOptions,
+) -> Result<ResolvedRelease, UpdateError> {
+    if let Some(raw) = &options.version {
+        let version = parse_version(raw)?;
+        let channel = if version.pre.is_empty() {
+            UpdateChannel::Stable
+        } else {
+            UpdateChannel::Dev
+        };
+        return Ok(ResolvedRelease {
+            tag: format!("v{version}"),
+            version,
+            channel,
+            prefetched_sums: None,
+        });
+    }
+
+    let channel = resolve_channel_with_env(
+        options,
+        env::var(CHANNEL_OVERRIDE_ENV).ok().as_deref(),
+    )?;
+    match channel {
+        UpdateChannel::Stable => {
+            let version = resolve_latest_stable_version(http, endpoints).await?;
+            Ok(ResolvedRelease {
+                tag: format!("v{version}"),
+                version,
+                channel: UpdateChannel::Stable,
+                prefetched_sums: None,
+            })
+        }
+        UpdateChannel::Dev => resolve_latest_dev_release(http, endpoints).await,
+    }
+}
+
+async fn resolve_latest_stable_version(
     http: &reqwest::Client,
     endpoints: &UpdateEndpoints,
 ) -> Result<Version, UpdateError> {
@@ -583,6 +754,155 @@ async fn resolve_latest_version(
     )))
 }
 
+async fn resolve_latest_dev_release(
+    http: &reqwest::Client,
+    endpoints: &UpdateEndpoints,
+) -> Result<ResolvedRelease, UpdateError> {
+    let list_url = if endpoints.api_releases_url.contains('?') {
+        endpoints.api_releases_url.clone()
+    } else {
+        format!("{}?per_page=20", endpoints.api_releases_url)
+    };
+
+    if let Ok(resp) = http
+        .get(&list_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(releases) = resp.json::<Vec<GitHubRelease>>().await
+        && let Some(selected) = select_best_dev_release(&releases)
+    {
+        return Ok(selected);
+    }
+
+    // API 被限流、失败或未在前 20 条记录找到滚动 dev 时，直接读取固定 `dev` tag 下的 SHA256SUMS.txt。
+    let sums_url = format!(
+        "{}/download/{DEV_RELEASE_TAG}/SHA256SUMS.txt",
+        endpoints.release_base_url
+    );
+    let resp = http.get(&sums_url).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(UpdateError::ResolveLatest(format!(
+            "no pre-release or dev release found (fallback {sums_url} returned HTTP {})",
+            status.as_u16()
+        )));
+    }
+    let sums_text = resp.text().await.map_err(UpdateError::Http)?;
+    let version = extract_version_from_checksums(&sums_text).ok_or_else(|| {
+        UpdateError::ResolveLatest(format!(
+            "could not determine dev build version from {sums_url}"
+        ))
+    })?;
+
+    Ok(ResolvedRelease {
+        version,
+        tag: DEV_RELEASE_TAG.to_string(),
+        channel: UpdateChannel::Dev,
+        prefetched_sums: Some(sums_text),
+    })
+}
+
+fn select_best_dev_release(releases: &[GitHubRelease]) -> Option<ResolvedRelease> {
+    let mut best: Option<(Version, bool, Option<&str>, String)> = None;
+    for release in releases {
+        if release.draft || !release.prerelease {
+            continue;
+        }
+        let version = parse_version(&release.tag_name)
+            .ok()
+            .or_else(|| {
+                release
+                    .assets
+                    .iter()
+                    .find_map(|asset| parse_version_from_asset_name(&asset.name))
+            })
+            .or_else(|| release.name.as_deref().and_then(parse_version_from_release_name));
+        let Some(version) = version else {
+            continue;
+        };
+        let is_rolling_dev = release.tag_name == DEV_RELEASE_TAG;
+        let published_at = release.published_at.as_deref();
+        let replace = match &best {
+            None => true,
+            Some((best_ver, best_is_dev, best_pub, _)) => {
+                (&version, is_rolling_dev, published_at)
+                    > (best_ver, *best_is_dev, *best_pub)
+            }
+        };
+        if replace {
+            best = Some((version, is_rolling_dev, published_at, release.tag_name.clone()));
+        }
+    }
+    best.map(|(version, _, _, tag)| ResolvedRelease {
+        version,
+        tag,
+        channel: UpdateChannel::Dev,
+        prefetched_sums: None,
+    })
+}
+
+fn parse_version_from_asset_name(filename: &str) -> Option<Version> {
+    const AGENT_SUFFIXES: &[&str] = &[
+        "-linux-x86_64.tar.gz",
+        "-linux-arm64.tar.gz",
+        "-macos-arm64.tar.gz",
+        "-macos-x86_64.tar.gz",
+        "-windows-x86_64.zip",
+        "-windows-x86_64.msi",
+    ];
+    if let Some(rest) = filename.strip_prefix("flowloom-agent-") {
+        for suffix in AGENT_SUFFIXES {
+            if let Some(ver) = rest.strip_suffix(suffix)
+                && let Ok(parsed) = Version::parse(ver)
+            {
+                return Some(parsed);
+            }
+        }
+    }
+    if let Some(rest) = filename.strip_prefix("flowloom-core-")
+        && let Some(ver) = rest.strip_suffix(".jar")
+        && let Ok(parsed) = Version::parse(ver)
+    {
+        return Some(parsed);
+    }
+    if let Some(rest) = filename.strip_prefix("flowloom-web-")
+        && let Some(ver) = rest.strip_suffix(".tar.gz")
+        && let Ok(parsed) = Version::parse(ver)
+    {
+        return Some(parsed);
+    }
+    None
+}
+
+fn parse_version_from_release_name(name: &str) -> Option<Version> {
+    name.split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | ','))
+        .filter(|token| !token.is_empty())
+        .find_map(|token| parse_version(token).ok())
+}
+
+fn extract_version_from_checksums(sums_text: &str) -> Option<Version> {
+    for raw_line in sums_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(_hash) = parts.next() else {
+            continue;
+        };
+        let Some(rest) = parts.next() else {
+            continue;
+        };
+        let file_part = rest.trim().trim_start_matches('*').trim_start_matches("./");
+        if let Some(ver) = parse_version_from_asset_name(file_part) {
+            return Some(ver);
+        }
+    }
+    None
+}
+
 fn extract_version_from_release_url(url: &reqwest::Url) -> Option<Version> {
     let segment = url.path_segments()?.rfind(|s| !s.is_empty())?;
     parse_version(segment).ok()
@@ -613,12 +933,52 @@ async fn fetch_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, Updat
     Ok(bytes.to_vec())
 }
 
+fn format_linux_pkg_version(version: &Version) -> String {
+    if version.pre.is_empty() {
+        format!("{}.{}.{}", version.major, version.minor, version.patch)
+    } else {
+        format!(
+            "{}.{}.{}.{}",
+            version.major,
+            version.minor,
+            version.patch,
+            version.pre.as_str().replace('-', ".")
+        )
+    }
+}
+
+fn compare_rpm_versions(current: &Version, target: &Version) -> std::cmp::Ordering {
+    let cur_str = format_linux_pkg_version(current);
+    let tgt_str = format_linux_pkg_version(target);
+    let mut cur_parts = cur_str.split('.');
+    let mut tgt_parts = tgt_str.split('.');
+    loop {
+        match (cur_parts.next(), tgt_parts.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(t)) => {
+                let ord = match (c.parse::<u64>(), t.parse::<u64>()) {
+                    (Ok(cn), Ok(tn)) => cn.cmp(&tn),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Err(_)) => c.cmp(t),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 fn resolve_release_asset(
     os: &'static str,
     arch: &'static str,
     version: &Version,
     strategy: InstallStrategy,
 ) -> Result<ReleaseAsset, UpdateError> {
+    let pkg_ver = format_linux_pkg_version(version);
     match strategy {
         InstallStrategy::Archive => match (os, arch) {
             ("linux", "x86_64") => Ok(ReleaseAsset {
@@ -645,33 +1005,33 @@ fn resolve_release_asset(
         },
         InstallStrategy::SystemPackage(SystemPackageKind::Deb) => match (os, arch) {
             ("linux", "x86_64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent_{version}-1_amd64.deb"),
+                filename: format!("flowloom-agent_{pkg_ver}-1_amd64.deb"),
                 kind: AssetKind::Deb,
             }),
             ("linux", "aarch64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent_{version}-1_arm64.deb"),
+                filename: format!("flowloom-agent_{pkg_ver}-1_arm64.deb"),
                 kind: AssetKind::Deb,
             }),
             _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
         },
         InstallStrategy::SystemPackage(SystemPackageKind::Rpm) => match (os, arch) {
             ("linux", "x86_64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent-{version}-1.x86_64.rpm"),
+                filename: format!("flowloom-agent-{pkg_ver}-1.x86_64.rpm"),
                 kind: AssetKind::Rpm,
             }),
             ("linux", "aarch64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent-{version}-1.aarch64.rpm"),
+                filename: format!("flowloom-agent-{pkg_ver}-1.aarch64.rpm"),
                 kind: AssetKind::Rpm,
             }),
             _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
         },
         InstallStrategy::SystemPackage(SystemPackageKind::ArchPkg) => match (os, arch) {
             ("linux", "x86_64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent-{version}-1-x86_64.pkg.tar.zst"),
+                filename: format!("flowloom-agent-{pkg_ver}-1-x86_64.pkg.tar.zst"),
                 kind: AssetKind::ArchPkg,
             }),
             ("linux", "aarch64") => Ok(ReleaseAsset {
-                filename: format!("flowloom-agent-{version}-1-aarch64.pkg.tar.zst"),
+                filename: format!("flowloom-agent-{pkg_ver}-1-aarch64.pkg.tar.zst"),
                 kind: AssetKind::ArchPkg,
             }),
             _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
@@ -683,6 +1043,82 @@ fn resolve_release_asset(
             }),
             _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
         },
+    }
+}
+
+fn expected_asset_pattern(
+    os: &'static str,
+    arch: &'static str,
+    strategy: InstallStrategy,
+) -> Option<(&'static str, &'static str)> {
+    match (strategy, os, arch) {
+        (InstallStrategy::SystemPackage(SystemPackageKind::Deb), "linux", "x86_64") => {
+            Some(("flowloom-agent_", "-1_amd64.deb"))
+        }
+        (InstallStrategy::SystemPackage(SystemPackageKind::Deb), "linux", "aarch64") => {
+            Some(("flowloom-agent_", "-1_arm64.deb"))
+        }
+        (InstallStrategy::SystemPackage(SystemPackageKind::Rpm), "linux", "x86_64") => {
+            Some(("flowloom-agent-", "-1.x86_64.rpm"))
+        }
+        (InstallStrategy::SystemPackage(SystemPackageKind::Rpm), "linux", "aarch64") => {
+            Some(("flowloom-agent-", "-1.aarch64.rpm"))
+        }
+        (InstallStrategy::SystemPackage(SystemPackageKind::ArchPkg), "linux", "x86_64") => {
+            Some(("flowloom-agent-", "-1-x86_64.pkg.tar.zst"))
+        }
+        (InstallStrategy::SystemPackage(SystemPackageKind::ArchPkg), "linux", "aarch64") => {
+            Some(("flowloom-agent-", "-1-aarch64.pkg.tar.zst"))
+        }
+        _ => None,
+    }
+}
+
+fn resolve_asset_and_checksum(
+    sums_text: &str,
+    expected_asset: ReleaseAsset,
+    os: &'static str,
+    arch: &'static str,
+    target: &Version,
+    strategy: InstallStrategy,
+) -> Result<(ReleaseAsset, String), UpdateError> {
+    match parse_sha256_for_asset(sums_text, &expected_asset.filename) {
+        Ok(sha) => Ok((expected_asset, sha)),
+        Err(UpdateError::ChecksumMissing { .. }) if !target.pre.is_empty() => {
+            if let Some((prefix, suffix)) = expected_asset_pattern(os, arch, strategy) {
+                for raw_line in sums_text.lines() {
+                    let line = raw_line.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let mut parts = line.splitn(2, char::is_whitespace);
+                    let Some(hash_part) = parts.next() else {
+                        continue;
+                    };
+                    let Some(rest) = parts.next() else {
+                        continue;
+                    };
+                    let file_part = rest.trim().trim_start_matches('*').trim_start_matches("./");
+                    if file_part.starts_with(prefix)
+                        && file_part.ends_with(suffix)
+                        && hash_part.len() == 64
+                        && hash_part.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Ok((
+                            ReleaseAsset {
+                                filename: file_part.to_string(),
+                                kind: expected_asset.kind,
+                            },
+                            hash_part.to_ascii_lowercase(),
+                        ));
+                    }
+                }
+            }
+            Err(UpdateError::ChecksumMissing {
+                asset: expected_asset.filename,
+            })
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1232,13 +1668,12 @@ fn install_rpm_package(
     current: &Version,
     target: &Version,
 ) -> Result<(), UpdateError> {
+    let ord = compare_rpm_versions(current, target);
     if let Some(mgr) = find_executable("dnf").or_else(|| find_executable("yum")) {
-        let subcmd = if target < current {
-            "downgrade"
-        } else if target == current {
-            "reinstall"
-        } else {
-            "install"
+        let subcmd = match ord {
+            std::cmp::Ordering::Greater => "downgrade",
+            std::cmp::Ordering::Equal => "reinstall",
+            std::cmp::Ordering::Less => "install",
         };
         let mgr_name = mgr
             .file_name()
@@ -1259,10 +1694,14 @@ fn install_rpm_package(
     })?;
     let mut cmd = Command::new(rpm);
     cmd.arg("-Uvh");
-    if target < current {
-        cmd.arg("--oldpackage");
-    } else if target == current {
-        cmd.arg("--replacepkgs");
+    match ord {
+        std::cmp::Ordering::Greater => {
+            cmd.arg("--oldpackage");
+        }
+        std::cmp::Ordering::Equal => {
+            cmd.arg("--replacepkgs");
+        }
+        std::cmp::Ordering::Less => {}
     }
     cmd.arg(package_path);
     run_package_command(cmd, format!("rpm -Uvh {}", package_path.display()))
@@ -1337,7 +1776,10 @@ fn install_windows_msi_package(
     let installed_product = find_windows_msi_product_code();
     let mut install_result: Result<(), UpdateError> = Ok(());
 
-    if target < current
+    let needs_uninstall_first = target != current
+        && (target.major, target.minor, target.patch)
+            <= (current.major, current.minor, current.patch);
+    if needs_uninstall_first
         && let Some(ref product_code) = installed_product
     {
         let mut uninstall_cmd = Command::new(&msiexec);
@@ -2223,12 +2665,14 @@ mod tests {
         });
 
         let http = build_http_client().unwrap();
-        let endpoints = UpdateEndpoints {
-            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
-            release_base_url: format!("http://{server_addr}/releases"),
-        };
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
 
-        let resolved = resolve_latest_version(&http, &endpoints).await.unwrap();
+        let resolved = resolve_latest_stable_version(&http, &endpoints)
+            .await
+            .unwrap();
         assert_eq!(resolved, Version::new(2, 1, 0));
 
         server_task.abort();
@@ -2347,10 +2791,10 @@ mod tests {
             }
         });
 
-        let endpoints = UpdateEndpoints {
-            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
-            release_base_url: format!("http://{server_addr}/releases"),
-        };
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
         let targets = InstallTargets {
             cli_path: cli_path.clone(),
             daemon_path: daemon_path.clone(),
@@ -2371,6 +2815,7 @@ mod tests {
             &unused_ipc,
             &UpdateOptions {
                 check: false,
+                channel: None,
                 version: None,
                 force: false,
                 no_restart: false,
@@ -2398,6 +2843,7 @@ mod tests {
                 &unused_ipc,
                 &UpdateOptions {
                     check: false,
+                    channel: None,
                     version: None,
                     force: false,
                     no_restart: true,
@@ -2498,10 +2944,10 @@ mod tests {
             }
         });
 
-        let endpoints = UpdateEndpoints {
-            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
-            release_base_url: format!("http://{server_addr}/releases"),
-        };
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
         let targets = InstallTargets {
             cli_path: cli_path.clone(),
             daemon_path: daemon_path.clone(),
@@ -2540,6 +2986,7 @@ mod tests {
             &ipc_addr,
             &UpdateOptions {
                 check: false,
+                channel: None,
                 version: None,
                 force: false,
                 no_restart: false,
@@ -2669,10 +3116,10 @@ mod tests {
             }
         });
 
-        let endpoints = UpdateEndpoints {
-            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
-            release_base_url: format!("http://{server_addr}/releases"),
-        };
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
         let targets = InstallTargets {
             cli_path: cli_path.clone(),
             daemon_path: daemon_path.clone(),
@@ -2685,6 +3132,7 @@ mod tests {
             &unused_ipc,
             &UpdateOptions {
                 check: true,
+                channel: None,
                 version: None,
                 force: false,
                 no_restart: true,
@@ -2707,6 +3155,7 @@ mod tests {
             &unused_ipc,
             &UpdateOptions {
                 check: false,
+                channel: None,
                 version: None,
                 force: false,
                 no_restart: true,
@@ -2736,6 +3185,7 @@ mod tests {
             &unused_ipc,
             &UpdateOptions {
                 check: false,
+                channel: None,
                 version: Some("2.0.0".to_string()),
                 force: false,
                 no_restart: true,
@@ -2750,6 +3200,450 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(skipped, UpdateOutcome::AlreadyUpToDate { .. }));
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn resolves_channel_precedence_and_env_validation() {
+        let base_opts = UpdateOptions {
+            check: false,
+            channel: None,
+            version: None,
+            force: false,
+            no_restart: false,
+        };
+        assert_eq!(
+            resolve_channel_with_env(&base_opts, None).unwrap(),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            resolve_channel_with_env(&base_opts, Some(" dev ")).unwrap(),
+            UpdateChannel::Dev
+        );
+        assert_eq!(
+            resolve_channel_with_env(&base_opts, Some("STABLE")).unwrap(),
+            UpdateChannel::Stable
+        );
+        assert!(matches!(
+            resolve_channel_with_env(&base_opts, Some("nightly")),
+            Err(UpdateError::InvalidChannel(_))
+        ));
+
+        let explicit_stable = UpdateOptions {
+            channel: Some(UpdateChannel::Stable),
+            ..base_opts
+        };
+        assert_eq!(
+            resolve_channel_with_env(&explicit_stable, Some("dev")).unwrap(),
+            UpdateChannel::Stable
+        );
+    }
+
+    #[test]
+    fn parses_dev_versions_from_assets_and_formats_linux_pkg_versions() {
+        let dev_ver = Version::parse("1.0.2-dev.42.g1a2b3c4").unwrap();
+        assert_eq!(
+            format_linux_pkg_version(&dev_ver),
+            "1.0.2.dev.42.g1a2b3c4"
+        );
+        assert_eq!(format_linux_pkg_version(&Version::new(1, 0, 2)), "1.0.2");
+
+        assert_eq!(
+            parse_version_from_asset_name(
+                "flowloom-agent-1.0.2-dev.42.g1a2b3c4-linux-x86_64.tar.gz"
+            ),
+            Some(dev_ver.clone())
+        );
+        assert_eq!(
+            parse_version_from_asset_name(
+                "flowloom-agent-1.0.2-dev.42.g1a2b3c4-windows-x86_64.msi"
+            ),
+            Some(dev_ver.clone())
+        );
+        assert_eq!(
+            parse_version_from_release_name("Flowloom Dev (1.0.2-dev.42.g1a2b3c4)"),
+            Some(dev_ver.clone())
+        );
+
+        let deb = resolve_release_asset(
+            "linux",
+            "x86_64",
+            &dev_ver,
+            InstallStrategy::SystemPackage(SystemPackageKind::Deb),
+        )
+        .unwrap();
+        assert_eq!(
+            deb.filename,
+            "flowloom-agent_1.0.2.dev.42.g1a2b3c4-1_amd64.deb"
+        );
+
+        let rpm = resolve_release_asset(
+            "linux",
+            "x86_64",
+            &dev_ver,
+            InstallStrategy::SystemPackage(SystemPackageKind::Rpm),
+        )
+        .unwrap();
+        assert_eq!(
+            rpm.filename,
+            "flowloom-agent-1.0.2.dev.42.g1a2b3c4-1.x86_64.rpm"
+        );
+
+        let stable = Version::new(1, 0, 2);
+        let newer_dev = Version::parse("1.0.2-dev.43.g9f8e7d6").unwrap();
+        assert_eq!(
+            compare_rpm_versions(&stable, &dev_ver),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_rpm_versions(&dev_ver, &newer_dev),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_rpm_versions(&dev_ver, &stable),
+            std::cmp::Ordering::Greater
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_and_installs_from_rolling_dev_channel_and_switches_back_to_stable() {
+        let dir = std::env::temp_dir().join(format!(
+            "flowloom-update-dev-channel-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let cli_path = dir.join(cli_binary_name(env::consts::OS));
+        let daemon_path = dir.join(daemon_binary_name(env::consts::OS));
+        fs::write(&cli_path, b"stable-cli").unwrap();
+        fs::write(&daemon_path, b"stable-daemon").unwrap();
+
+        let dev_ver = Version::parse("1.0.2-dev.42.g1a2b3c4").unwrap();
+        let dev_asset = resolve_release_asset(
+            env::consts::OS,
+            env::consts::ARCH,
+            &dev_ver,
+            InstallStrategy::Archive,
+        )
+        .unwrap();
+        let dev_archive = match dev_asset.kind {
+            AssetKind::TarGz => build_tar_gz(&[
+                (cli_binary_name(env::consts::OS), b"dev-cli"),
+                (daemon_binary_name(env::consts::OS), b"dev-daemon"),
+            ]),
+            AssetKind::Zip => build_zip(&[
+                (cli_binary_name(env::consts::OS), b"dev-cli"),
+                (daemon_binary_name(env::consts::OS), b"dev-daemon"),
+            ]),
+            _ => unreachable!(),
+        };
+        let dev_sha = Sha256::digest(&dev_archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let dev_sums = format!("{dev_sha}  {}\n", dev_asset.filename);
+
+        let stable_ver = Version::new(1, 0, 2);
+        let stable_asset = resolve_release_asset(
+            env::consts::OS,
+            env::consts::ARCH,
+            &stable_ver,
+            InstallStrategy::Archive,
+        )
+        .unwrap();
+        let stable_archive = match stable_asset.kind {
+            AssetKind::TarGz => build_tar_gz(&[
+                (cli_binary_name(env::consts::OS), b"v102-cli"),
+                (daemon_binary_name(env::consts::OS), b"v102-daemon"),
+            ]),
+            AssetKind::Zip => build_zip(&[
+                (cli_binary_name(env::consts::OS), b"v102-cli"),
+                (daemon_binary_name(env::consts::OS), b"v102-daemon"),
+            ]),
+            _ => unreachable!(),
+        };
+        let stable_sha = Sha256::digest(&stable_archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let stable_sums = format!("{stable_sha}  {}\n", stable_asset.filename);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+
+        let dev_sums_path = "/releases/download/dev/SHA256SUMS.txt".to_string();
+        let dev_asset_path = format!("/releases/download/dev/{}", dev_asset.filename);
+        let stable_sums_path = "/releases/download/v1.0.2/SHA256SUMS.txt".to_string();
+        let stable_asset_path = format!("/releases/download/v1.0.2/{}", stable_asset.filename);
+        let api_releases_body = format!(
+            r#"[{{"tag_name":"dev","name":"Flowloom Dev (1.0.2-dev.42.g1a2b3c4)","prerelease":true,"draft":false,"published_at":"2026-12-07T05:00:00Z","assets":[{{"name":"{}"}}]}}]"#,
+            dev_asset.filename
+        );
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..12 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let dev_sums = dev_sums.clone();
+                let dev_archive = dev_archive.clone();
+                let dev_sums_path = dev_sums_path.clone();
+                let dev_asset_path = dev_asset_path.clone();
+                let stable_sums = stable_sums.clone();
+                let stable_archive = stable_archive.clone();
+                let stable_sums_path = stable_sums_path.clone();
+                let stable_asset_path = stable_asset_path.clone();
+                let api_releases_body = api_releases_body.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path.starts_with("/api/releases?") || path == "/api/releases" {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            api_releases_body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(api_releases_body.as_bytes()).await;
+                    } else if path == "/api/releases/latest" {
+                        let body = br#"{"tag_name":"v1.0.2"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    } else if path == dev_sums_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            dev_sums.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(dev_sums.as_bytes()).await;
+                    } else if path == dev_asset_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            dev_archive.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&dev_archive).await;
+                    } else if path == stable_sums_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            stable_sums.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(stable_sums.as_bytes()).await;
+                    } else if path == stable_asset_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            stable_archive.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&stable_archive).await;
+                    } else {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
+        let targets = InstallTargets {
+            cli_path: cli_path.clone(),
+            daemon_path: daemon_path.clone(),
+        };
+        let unused_ipc = IpcAddr::UnixSocket(dir.join("missing.sock"));
+        let sys = FakeSystemAdapter::archive_default();
+
+        // 从 stable 1.0.2 切换到 dev 通道
+        let switched_to_dev = execute_with_context(
+            &unused_ipc,
+            &UpdateOptions {
+                check: false,
+                channel: Some(UpdateChannel::Dev),
+                version: None,
+                force: false,
+                no_restart: true,
+            },
+            &stable_ver,
+            &endpoints,
+            &targets,
+            env::consts::OS,
+            env::consts::ARCH,
+            &sys,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            switched_to_dev,
+            UpdateOutcome::Updated {
+                channel: UpdateChannel::Dev,
+                ref target,
+                ..
+            } if *target == dev_ver
+        ));
+        assert_eq!(fs::read(&cli_path).unwrap(), b"dev-cli");
+        assert_eq!(fs::read(&daemon_path).unwrap(), b"dev-daemon");
+
+        // 从 dev 切换回 stable 通道
+        let switched_to_stable = execute_with_context(
+            &unused_ipc,
+            &UpdateOptions {
+                check: false,
+                channel: Some(UpdateChannel::Stable),
+                version: None,
+                force: false,
+                no_restart: true,
+            },
+            &dev_ver,
+            &endpoints,
+            &targets,
+            env::consts::OS,
+            env::consts::ARCH,
+            &sys,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            switched_to_stable,
+            UpdateOutcome::Updated {
+                channel: UpdateChannel::Stable,
+                ref target,
+                ..
+            } if *target == stable_ver
+        ));
+        assert_eq!(fs::read(&cli_path).unwrap(), b"v102-cli");
+        assert_eq!(fs::read(&daemon_path).unwrap(), b"v102-daemon");
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dev_channel_falls_back_to_checksums_when_api_is_rate_limited() {
+        let dir = std::env::temp_dir().join(format!(
+            "flowloom-update-dev-fallback-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let dev_ver = Version::parse("1.0.2-dev.55.gabcdef1").unwrap();
+        let asset_name = "flowloom-agent-1.0.2-dev.55.gabcdef1-linux-x86_64.tar.gz";
+        let archive = build_tar_gz(&[("flowloom", b"dev55-cli"), ("flowloomd", b"dev55-daemon")]);
+        let sha_hex = Sha256::digest(&archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let sums = format!("{sha_hex}  {asset_name}\n");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        let asset_path = format!("/releases/download/dev/{asset_name}");
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..6 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let sums = sums.clone();
+                let archive = archive.clone();
+                let asset_path = asset_path.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path.starts_with("/api/releases") {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    } else if path == "/releases/download/dev/SHA256SUMS.txt" {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            sums.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(sums.as_bytes()).await;
+                    } else if path == asset_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            archive.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&archive).await;
+                    }
+                });
+            }
+        });
+
+        let cli_path = dir.join("flowloom");
+        let daemon_path = dir.join("flowloomd");
+        fs::write(&cli_path, b"old").unwrap();
+        fs::write(&daemon_path, b"old").unwrap();
+
+        let endpoints = UpdateEndpoints::from_urls(
+            format!("http://{server_addr}/api/releases/latest"),
+            format!("http://{server_addr}/releases"),
+        );
+        let targets = InstallTargets {
+            cli_path: cli_path.clone(),
+            daemon_path: daemon_path.clone(),
+        };
+        let unused_ipc = IpcAddr::UnixSocket(dir.join("missing.sock"));
+        let sys = FakeSystemAdapter::archive_default();
+
+        let updated = execute_with_context(
+            &unused_ipc,
+            &UpdateOptions {
+                check: false,
+                channel: Some(UpdateChannel::Dev),
+                version: None,
+                force: false,
+                no_restart: true,
+            },
+            &Version::new(1, 0, 2),
+            &endpoints,
+            &targets,
+            "linux",
+            "x86_64",
+            &sys,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            updated,
+            UpdateOutcome::Updated {
+                channel: UpdateChannel::Dev,
+                ref target,
+                ..
+            } if *target == dev_ver
+        ));
+        assert_eq!(fs::read(&cli_path).unwrap(), b"dev55-cli");
+        assert_eq!(fs::read(&daemon_path).unwrap(), b"dev55-daemon");
 
         server_task.abort();
         let _ = fs::remove_dir_all(&dir);

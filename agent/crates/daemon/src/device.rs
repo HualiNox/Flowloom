@@ -30,7 +30,7 @@ impl DeviceMetadata {
         Ok(Self {
             hostname: current_hostname(),
             tag: joined_tag,
-            agent_version: env!("CARGO_PKG_VERSION"),
+            agent_version: agent_core::AGENT_VERSION,
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
         })
@@ -171,11 +171,8 @@ impl SystemMonitor {
                 None => (0.0, 0, 0, 0),
             };
 
-        let (disk_total_bytes, disk_used_bytes) = self
-            .disks
-            .as_ref()
-            .map(aggregate_disks)
-            .unwrap_or((0, 0));
+        let (disk_total_bytes, disk_used_bytes) =
+            self.disks.as_ref().map(aggregate_disks).unwrap_or((0, 0));
 
         let (network_rx_bytes, network_tx_bytes, rx_delta, tx_delta) = self
             .networks
@@ -205,7 +202,8 @@ impl SystemMonitor {
 }
 
 fn aggregate_disks(disks: &Disks) -> (u64, u64) {
-    let has_rw_disk = disks.iter()
+    let has_rw_disk = disks
+        .iter()
         .any(|disk| disk.total_space() > 0 && !disk.is_read_only());
 
     let mut seen_names: HashSet<OsString> = HashSet::new();
@@ -255,7 +253,9 @@ fn aggregate_networks(networks: &Networks) -> (u64, u64, u64, u64) {
 }
 
 fn is_loopback_interface(name: &str) -> bool {
-    name == "lo" || name == "lo0" || name.starts_with("lo") && name[2..].chars().all(|c| c.is_ascii_digit())
+    name == "lo"
+        || name == "lo0"
+        || name.starts_with("lo") && name[2..].chars().all(|c| c.is_ascii_digit())
 }
 
 fn current_hostname() -> Option<String> {

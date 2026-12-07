@@ -241,6 +241,11 @@ flowloom update --check
 # 更新至最新稳定版并自动重启运行中的 flowloomd
 flowloom update
 
+# 跟踪或切换至 dev 更新通道（每次 push 到 dev 分支自动构建更新；亦可切回 --channel stable）
+flowloom update --channel dev --check
+flowloom update --channel dev
+flowloom update --channel stable
+
 # 切换或固定到指定版本（支持升级与降级；系统包或系统目录安装需使用 sudo / 管理员终端）
 flowloom update --version 1.0.2
 ```
@@ -260,9 +265,13 @@ docker run -d --name flowloom-agent \
   ghcr.io/hualinox/flowloom-agent:latest
 ```
 
-**拉取并启动历史版本（示例：`1.0.1`）**：
+**拉取并启动 `dev` 通道镜像或历史版本（示例：`1.0.1`）**：
 
 ```bash
+# dev 通道滚动预发布镜像（Core / Web / Agent 均提供 :dev 标签）
+docker pull ghcr.io/hualinox/flowloom-agent:dev
+
+# 或指定历史版本
 docker pull ghcr.io/hualinox/flowloom-agent:1.0.1
 docker run -d --name flowloom-agent \
   -v flowloom_agent_data:/data \

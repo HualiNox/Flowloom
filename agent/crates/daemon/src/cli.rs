@@ -62,7 +62,7 @@ fn first_error_line(err: &clap::Error) -> String {
 
 /// `flowloomd` 命令行参数。
 #[derive(Parser, Debug, PartialEq, Eq)]
-#[command(version, about, long_about = None)]
+#[command(version = agent_core::AGENT_VERSION, about, long_about = None)]
 pub struct Args {
     #[arg(long, value_name = "DIR", help = "Flowloom agent home directory")]
     pub home: PathBuf,
