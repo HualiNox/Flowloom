@@ -229,7 +229,10 @@ flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
 
 ### 自更新（CLI 与守护进程）
 
-已安装的 Agent 可直接通过 `flowloom update`（别名 `upgrade`）从 GitHub Releases 自动下载对应平台的二进制包、校验 `SHA256SUMS.txt` 并原子替换 `flowloom` / `flowloomd`，随后热重启运行中的守护进程：
+已安装的 Agent 可直接通过 `flowloom update`（别名 `upgrade`）从 GitHub Releases 自动检测当前安装方式、完成下载前权限校验与 `SHA256SUMS.txt` 验签，并完成更新与守护进程热重启：
+
+- **Linux `.deb` / `.rpm` / `.pkg.tar.zst` 与 Windows `.msi`**：自动下载对应的系统安装包，调用 `apt-get` / `dnf` / `pacman` 或 `msiexec.exe` 完成升级、降级或重装（需使用 `sudo` / 管理员终端）。
+- **通用 `.tar.gz` / `.zip` 二进制部署**：下载对应平台压缩包并原子替换 `flowloom` / `flowloomd`，随后重启运行中的 `flowloomd`。
 
 ```bash
 # 仅检查是否有可用新版本
@@ -238,11 +241,11 @@ flowloom update --check
 # 更新至最新稳定版并自动重启运行中的 flowloomd
 flowloom update
 
-# 切换或固定到指定版本（支持升级与降级；安装至系统目录时需使用 sudo / 管理员终端）
+# 切换或固定到指定版本（支持升级与降级；系统包或系统目录安装需使用 sudo / 管理员终端）
 flowloom update --version 1.0.2
 ```
 
-> 通过 Homebrew（`brew upgrade flowloom-agent`）、Scoop（`scoop update flowloom-agent`）或 Docker 容器安装的节点默认会提示使用对应升级方式（如需强行原地替换可附加 `--force`）。
+> 通过 Homebrew（`brew upgrade flowloom-agent`）、Scoop（`scoop update flowloom-agent`）、WinGet（`winget upgrade HualiNox.FlowloomAgent`）或 Docker 容器安装的节点默认会提示使用对应升级方式（如需强行原地替换可附加 `--force`）。
 
 ### Docker（容器运行 Agent）
 

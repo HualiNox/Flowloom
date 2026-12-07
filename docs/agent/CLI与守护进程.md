@@ -81,13 +81,16 @@ flowloom update --version 1.0.2
 flowloom update --force --no-restart
 ```
 
-- **版本解析与校验**（[update.rs](../../agent/crates/cli/src/commands/update.rs)）：
+- **版本解析、权限预检与校验**（[update.rs](../../agent/crates/cli/src/commands/update.rs)）：
   - 默认优先请求 GitHub Releases API（`releases/latest`），失败时自动回退至 `releases/latest` 重定向解析；支持 `--version` 指定特定版本。
-  - 强制下载对应版本的 `SHA256SUMS.txt` 并对目标平台压缩包（Linux/macOS `.tar.gz`、Windows `.zip`）执行 SHA-256 校验，拒绝校验缺失或不匹配的产物。
-- **安装环境保护**：
-  - 检测到容器环境（`/.dockerenv` 或 `FLOWLOOM_AGENT_IN_DOCKER`）、Homebrew Cellar 或 Scoop 目录时默认提示使用对应升级方式并退出；传入 `--force` 可显式覆盖。
-- **原子替换与热重启**：
-  - 在同目录写入 `.flowloom*.tmp` 临时文件后原子替换 `flowloom` 与同目录的 `flowloomd`（失败时回滚；Windows 通过 `.old.<pid>` 改名交换以绕过运行中可执行文件占用锁）。
+  - **下载前权限检查**：系统包更新在下载前校验 `root` 权限（`geteuid() == 0`）或 Windows 管理员提权令牌（`TokenElevation`）及包管理器可用性；压缩包更新在下载前校验安装目录写权限，权限不足直接快速失败。
+  - 强制下载对应版本的 `SHA256SUMS.txt` 并对目标产物执行 SHA-256 校验，拒绝校验缺失或不匹配的产物。
+- **安装环境保护与包管理协同**：
+  - 检测到容器环境（`/.dockerenv` 或 `FLOWLOOM_AGENT_IN_DOCKER`）、Homebrew Cellar、Scoop 或 WinGet 目录时默认提示使用对应升级方式并退出（传入 `--force` 可显式覆盖）。
+  - **Linux 系统包（`.deb` / `.rpm` / `.pkg.tar.zst`）**：通过 `dpkg-query` / `rpm` / `pacman` 识别归属后，自动下载对应发行版安装包并调用 `apt-get`（回退 `dpkg`）、`dnf`/`yum`（回退 `rpm`）或 `pacman -U` 安装（`systemd` 服务由包脚本自动重启并等待 IPC 就绪）。
+  - **Windows `.msi` 安装包**：识别 MSI 安装路径或卸载注册表后，自动下载 `.msi` 并预先重命名移开运行中的 `.exe` 避免文件锁，随后调用 `msiexec.exe` 静默升级/降级/重装并通过 IPC 重启 `flowloomd`。
+- **通用压缩包原子替换与热重启**：
+  - 对非包管理的 `.tar.gz` / `.zip` 安装，在同目录写入 `.flowloom*.tmp` 临时文件后原子替换 `flowloom` 与 `flowloomd`（失败时回滚；Windows 通过 `.old.<pid>` 改名交换）。
   - 替换完成后（未传入 `--no-restart`）发送 `IpcRequest::Restart` 触发运行中的 `flowloomd` 热重启，并轮询 `IpcRequest::Ping` 等待新实例就绪。
 
 ---
