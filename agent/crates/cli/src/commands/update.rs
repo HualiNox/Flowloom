@@ -2,6 +2,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use agent_core::{IpcAddr, IpcRequest, IpcResponse};
@@ -49,6 +50,9 @@ pub enum UpdateError {
     #[error("{0}")]
     ManagedInstall(String),
 
+    #[error("{0}")]
+    InsufficientPrivileges(String),
+
     #[error(
         "permission denied writing to {path}: {source} (try running with elevated privileges / sudo)"
     )]
@@ -57,6 +61,12 @@ pub enum UpdateError {
         #[source]
         source: io::Error,
     },
+
+    #[error("required system package manager '{tool}' was not found: {reason}")]
+    MissingPackageManager { tool: &'static str, reason: String },
+
+    #[error("system package manager '{command}' failed: {details}")]
+    PackageManagerFailed { command: String, details: String },
 
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
@@ -91,21 +101,52 @@ pub enum UpdateError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArchiveKind {
+enum AssetKind {
     TarGz,
     Zip,
+    Deb,
+    Rpm,
+    ArchPkg,
+    Msi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReleaseAsset {
     filename: String,
-    kind: ArchiveKind,
+    kind: AssetKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PackageManager {
     Homebrew,
     Scoop,
+    WinGet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+enum SystemPackageKind {
+    Deb,
+    Rpm,
+    ArchPkg,
+    WindowsMsi,
+}
+
+impl SystemPackageKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Deb => "deb",
+            Self::Rpm => "rpm",
+            Self::ArchPkg => "arch-pkg",
+            Self::WindowsMsi => "msi",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallStrategy {
+    Archive,
+    SystemPackage(SystemPackageKind),
 }
 
 #[derive(Deserialize)]
@@ -174,6 +215,7 @@ enum DaemonRestartOutcome {
     NotRunning,
     Restarted { previous_pid: u32 },
     StillRestarting { previous_pid: u32 },
+    ManagedBySystemd,
 }
 
 enum UpdateOutcome {
@@ -187,9 +229,118 @@ enum UpdateOutcome {
     Updated {
         previous: Version,
         target: Version,
+        strategy: InstallStrategy,
         updated_daemon: bool,
         restart: DaemonRestartOutcome,
     },
+}
+
+trait SystemAdapter {
+    fn is_running_in_container(&self) -> bool;
+    fn detect_system_package(&self, cli_path: &Path, os: &str) -> Option<SystemPackageKind>;
+    fn is_privileged_for_system_package(&self, kind: SystemPackageKind) -> bool;
+    fn has_package_manager_tool(&self, kind: SystemPackageKind) -> Result<(), UpdateError>;
+    fn install_system_package(
+        &self,
+        kind: SystemPackageKind,
+        package_path: &Path,
+        targets: &InstallTargets,
+        current: &Version,
+        target: &Version,
+    ) -> Result<(), UpdateError>;
+    fn is_systemd_service_active(&self) -> bool;
+}
+
+struct HostSystemAdapter;
+
+impl SystemAdapter for HostSystemAdapter {
+    fn is_running_in_container(&self) -> bool {
+        is_running_in_container()
+    }
+
+    fn detect_system_package(&self, cli_path: &Path, os: &str) -> Option<SystemPackageKind> {
+        detect_system_package_kind(cli_path, os)
+    }
+
+    fn is_privileged_for_system_package(&self, kind: SystemPackageKind) -> bool {
+        match kind {
+            SystemPackageKind::Deb | SystemPackageKind::Rpm | SystemPackageKind::ArchPkg => {
+                is_effective_root()
+            }
+            SystemPackageKind::WindowsMsi => is_windows_elevated(),
+        }
+    }
+
+    fn has_package_manager_tool(&self, kind: SystemPackageKind) -> Result<(), UpdateError> {
+        match kind {
+            SystemPackageKind::Deb => {
+                if find_executable("apt-get").is_some() || find_executable("dpkg").is_some() {
+                    Ok(())
+                } else {
+                    Err(UpdateError::MissingPackageManager {
+                        tool: "apt-get",
+                        reason: "neither 'apt-get' nor 'dpkg' is available on PATH".to_string(),
+                    })
+                }
+            }
+            SystemPackageKind::Rpm => {
+                if find_executable("dnf").is_some()
+                    || find_executable("yum").is_some()
+                    || find_executable("rpm").is_some()
+                {
+                    Ok(())
+                } else {
+                    Err(UpdateError::MissingPackageManager {
+                        tool: "dnf",
+                        reason: "none of 'dnf', 'yum', or 'rpm' is available on PATH".to_string(),
+                    })
+                }
+            }
+            SystemPackageKind::ArchPkg => {
+                if find_executable("pacman").is_some() {
+                    Ok(())
+                } else {
+                    Err(UpdateError::MissingPackageManager {
+                        tool: "pacman",
+                        reason: "'pacman' is not available on PATH".to_string(),
+                    })
+                }
+            }
+            SystemPackageKind::WindowsMsi => {
+                if find_executable("msiexec.exe").is_some() || find_executable("msiexec").is_some()
+                {
+                    Ok(())
+                } else {
+                    Err(UpdateError::MissingPackageManager {
+                        tool: "msiexec.exe",
+                        reason: "'msiexec.exe' is not available on PATH".to_string(),
+                    })
+                }
+            }
+        }
+    }
+
+    fn install_system_package(
+        &self,
+        kind: SystemPackageKind,
+        package_path: &Path,
+        targets: &InstallTargets,
+        current: &Version,
+        target: &Version,
+    ) -> Result<(), UpdateError> {
+        match kind {
+            SystemPackageKind::Deb => install_deb_package(package_path),
+            SystemPackageKind::Rpm => install_rpm_package(package_path, current, target),
+            SystemPackageKind::ArchPkg => install_arch_package(package_path),
+            SystemPackageKind::WindowsMsi => {
+                install_windows_msi_package(package_path, targets, current, target)
+            }
+        }
+    }
+
+    fn is_systemd_service_active(&self) -> bool {
+        check_systemd_service_active()
+    }
 }
 
 /// 执行 `flowloom update`：检查或从 GitHub Releases 下载、校验并替换本地二进制，随后重启 `flowloomd`。
@@ -197,6 +348,7 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
     let endpoints = UpdateEndpoints::from_env();
     let targets = InstallTargets::from_current_exe()?;
     let current = parse_version(env!("CARGO_PKG_VERSION"))?;
+    let system = HostSystemAdapter;
 
     let outcome = execute_with_context(
         addr,
@@ -206,6 +358,7 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
         &targets,
         env::consts::OS,
         env::consts::ARCH,
+        &system,
     )
     .await?;
 
@@ -225,6 +378,7 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
         UpdateOutcome::Updated {
             previous,
             target,
+            strategy,
             updated_daemon,
             restart,
         } => {
@@ -235,10 +389,17 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
             } else {
                 format!("Updated flowloom from v{previous} to v{target}")
             };
-            let components = if updated_daemon {
-                "cli + daemon"
-            } else {
-                "cli only"
+            let via = match strategy {
+                InstallStrategy::Archive => {
+                    if updated_daemon {
+                        "cli + daemon".to_string()
+                    } else {
+                        "cli only".to_string()
+                    }
+                }
+                InstallStrategy::SystemPackage(kind) => {
+                    format!("package: {}", kind.label())
+                }
             };
             let suffix = match restart {
                 DaemonRestartOutcome::SkippedByFlag => {
@@ -255,14 +416,18 @@ pub async fn execute(addr: &IpcAddr, options: UpdateOptions) -> Result<(), Updat
                         " (requested flowloomd restart from pid {previous_pid}; daemon is still starting)"
                     )
                 }
+                DaemonRestartOutcome::ManagedBySystemd => {
+                    " (restarted flowloomd.service via systemd)".to_string()
+                }
             };
-            println!("{action} [{components}]{suffix}");
+            println!("{action} [{via}]{suffix}");
         }
     }
 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_with_context(
     addr: &IpcAddr,
     options: &UpdateOptions,
@@ -271,6 +436,7 @@ async fn execute_with_context(
     targets: &InstallTargets,
     os: &'static str,
     arch: &'static str,
+    system: &dyn SystemAdapter,
 ) -> Result<UpdateOutcome, UpdateError> {
     let http = build_http_client()?;
 
@@ -292,9 +458,10 @@ async fn execute_with_context(
         });
     }
 
-    ensure_updatable_environment(&targets.cli_path, options.force)?;
+    let strategy = resolve_install_strategy(&targets.cli_path, os, options.force, system)?;
+    let asset = resolve_release_asset(os, arch, &target, strategy)?;
+    check_install_permissions(targets, strategy, system)?;
 
-    let asset = resolve_platform_asset(os, arch, &target)?;
     let tag = format!("v{target}");
     let sums_url = format!(
         "{}/download/{tag}/SHA256SUMS.txt",
@@ -307,26 +474,63 @@ async fn execute_with_context(
 
     let sums_text = fetch_text(&http, &sums_url).await?;
     let expected_sha = parse_sha256_for_asset(&sums_text, &asset.filename)?;
-    let archive_bytes = fetch_bytes(&http, &asset_url).await?;
-    verify_sha256(&archive_bytes, &expected_sha, &asset.filename)?;
+    let payload_bytes = fetch_bytes(&http, &asset_url).await?;
+    verify_sha256(&payload_bytes, &expected_sha, &asset.filename)?;
 
-    let update_daemon = targets.daemon_path.exists();
-    install_binaries_from_archive(&archive_bytes, &asset, os, targets, update_daemon)?;
-
-    let restart = if options.no_restart || !update_daemon {
-        if options.no_restart {
-            DaemonRestartOutcome::SkippedByFlag
-        } else {
-            DaemonRestartOutcome::NotRunning
+    let (updated_daemon, restart) = match strategy {
+        InstallStrategy::Archive => {
+            let update_daemon = targets.daemon_path.exists();
+            install_binaries_from_archive(&payload_bytes, &asset, os, targets, update_daemon)?;
+            let restart = if options.no_restart {
+                DaemonRestartOutcome::SkippedByFlag
+            } else if !update_daemon {
+                DaemonRestartOutcome::NotRunning
+            } else {
+                restart_running_daemon(addr).await?
+            };
+            (update_daemon, restart)
         }
-    } else {
-        restart_running_daemon(addr).await?
+        InstallStrategy::SystemPackage(kind) => {
+            let pkg_dir = create_package_staging_dir(kind)?;
+            let _cleanup = DirCleanupGuard(pkg_dir.clone());
+            let pkg_path = pkg_dir.join(&asset.filename);
+            write_staged_package(&pkg_path, &payload_bytes, kind)?;
+
+            system.install_system_package(kind, &pkg_path, targets, current, &target)?;
+
+            let restart = match kind {
+                SystemPackageKind::Deb | SystemPackageKind::Rpm | SystemPackageKind::ArchPkg => {
+                    if options.no_restart {
+                        DaemonRestartOutcome::SkippedByFlag
+                    } else if system.is_systemd_service_active() {
+                        wait_for_daemon_ready(addr).await;
+                        DaemonRestartOutcome::ManagedBySystemd
+                    } else if targets.daemon_path.exists() {
+                        restart_running_daemon(addr).await?
+                    } else {
+                        DaemonRestartOutcome::NotRunning
+                    }
+                }
+                SystemPackageKind::WindowsMsi => {
+                    let has_daemon = targets.daemon_path.exists();
+                    if options.no_restart {
+                        DaemonRestartOutcome::SkippedByFlag
+                    } else if !has_daemon {
+                        DaemonRestartOutcome::NotRunning
+                    } else {
+                        restart_running_daemon(addr).await?
+                    }
+                }
+            };
+            (true, restart)
+        }
     };
 
     Ok(UpdateOutcome::Updated {
         previous: current.clone(),
         target,
-        updated_daemon: update_daemon,
+        strategy,
+        updated_daemon,
         restart,
     })
 }
@@ -409,33 +613,76 @@ async fn fetch_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, Updat
     Ok(bytes.to_vec())
 }
 
-fn resolve_platform_asset(
+fn resolve_release_asset(
     os: &'static str,
     arch: &'static str,
     version: &Version,
+    strategy: InstallStrategy,
 ) -> Result<ReleaseAsset, UpdateError> {
-    match (os, arch) {
-        ("linux", "x86_64") => Ok(ReleaseAsset {
-            filename: format!("flowloom-agent-{version}-linux-x86_64.tar.gz"),
-            kind: ArchiveKind::TarGz,
-        }),
-        ("linux", "aarch64") => Ok(ReleaseAsset {
-            filename: format!("flowloom-agent-{version}-linux-arm64.tar.gz"),
-            kind: ArchiveKind::TarGz,
-        }),
-        ("macos", "aarch64") => Ok(ReleaseAsset {
-            filename: format!("flowloom-agent-{version}-macos-arm64.tar.gz"),
-            kind: ArchiveKind::TarGz,
-        }),
-        ("macos", "x86_64") => Ok(ReleaseAsset {
-            filename: format!("flowloom-agent-{version}-macos-x86_64.tar.gz"),
-            kind: ArchiveKind::TarGz,
-        }),
-        ("windows", "x86_64") => Ok(ReleaseAsset {
-            filename: format!("flowloom-agent-{version}-windows-x86_64.zip"),
-            kind: ArchiveKind::Zip,
-        }),
-        _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+    match strategy {
+        InstallStrategy::Archive => match (os, arch) {
+            ("linux", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-linux-x86_64.tar.gz"),
+                kind: AssetKind::TarGz,
+            }),
+            ("linux", "aarch64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-linux-arm64.tar.gz"),
+                kind: AssetKind::TarGz,
+            }),
+            ("macos", "aarch64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-macos-arm64.tar.gz"),
+                kind: AssetKind::TarGz,
+            }),
+            ("macos", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-macos-x86_64.tar.gz"),
+                kind: AssetKind::TarGz,
+            }),
+            ("windows", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-windows-x86_64.zip"),
+                kind: AssetKind::Zip,
+            }),
+            _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+        },
+        InstallStrategy::SystemPackage(SystemPackageKind::Deb) => match (os, arch) {
+            ("linux", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent_{version}-1_amd64.deb"),
+                kind: AssetKind::Deb,
+            }),
+            ("linux", "aarch64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent_{version}-1_arm64.deb"),
+                kind: AssetKind::Deb,
+            }),
+            _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+        },
+        InstallStrategy::SystemPackage(SystemPackageKind::Rpm) => match (os, arch) {
+            ("linux", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-1.x86_64.rpm"),
+                kind: AssetKind::Rpm,
+            }),
+            ("linux", "aarch64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-1.aarch64.rpm"),
+                kind: AssetKind::Rpm,
+            }),
+            _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+        },
+        InstallStrategy::SystemPackage(SystemPackageKind::ArchPkg) => match (os, arch) {
+            ("linux", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-1-x86_64.pkg.tar.zst"),
+                kind: AssetKind::ArchPkg,
+            }),
+            ("linux", "aarch64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-1-aarch64.pkg.tar.zst"),
+                kind: AssetKind::ArchPkg,
+            }),
+            _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+        },
+        InstallStrategy::SystemPackage(SystemPackageKind::WindowsMsi) => match (os, arch) {
+            ("windows", "x86_64") => Ok(ReleaseAsset {
+                filename: format!("flowloom-agent-{version}-windows-x86_64.msi"),
+                kind: AssetKind::Msi,
+            }),
+            _ => Err(UpdateError::UnsupportedPlatform { os, arch }),
+        },
     }
 }
 
@@ -498,25 +745,95 @@ fn verify_sha256(bytes: &[u8], expected_hex: &str, asset_name: &str) -> Result<(
     Ok(())
 }
 
-fn ensure_updatable_environment(cli_path: &Path, force: bool) -> Result<(), UpdateError> {
-    if force {
-        return Ok(());
+fn resolve_install_strategy(
+    cli_path: &Path,
+    os: &str,
+    force: bool,
+    system: &dyn SystemAdapter,
+) -> Result<InstallStrategy, UpdateError> {
+    if !force {
+        if system.is_running_in_container() {
+            return Err(UpdateError::ManagedInstall(
+                "running inside a container; pull the latest ghcr.io/hualinox/flowloom-agent image instead (or pass --force to update in-place)".to_string(),
+            ));
+        }
+
+        match detect_package_manager(cli_path) {
+            Some(PackageManager::Homebrew) => {
+                return Err(UpdateError::ManagedInstall(
+                    "flowloom is managed by Homebrew; run 'brew upgrade flowloom-agent' (or pass --force to replace binaries directly)".to_string(),
+                ));
+            }
+            Some(PackageManager::Scoop) => {
+                return Err(UpdateError::ManagedInstall(
+                    "flowloom is managed by Scoop; run 'scoop update flowloom-agent' (or pass --force to replace binaries directly)".to_string(),
+                ));
+            }
+            Some(PackageManager::WinGet) => {
+                return Err(UpdateError::ManagedInstall(
+                    "flowloom is managed by WinGet; run 'winget upgrade HualiNox.FlowloomAgent' (or pass --force to replace binaries directly)".to_string(),
+                ));
+            }
+            None => {}
+        }
     }
 
-    if is_running_in_container() {
-        return Err(UpdateError::ManagedInstall(
-            "running inside a container; pull the latest ghcr.io/hualinox/flowloom-agent image instead (or pass --force to replace binaries in-place)".to_string(),
-        ));
+    if let Some(kind) = system.detect_system_package(cli_path, os) {
+        return Ok(InstallStrategy::SystemPackage(kind));
     }
 
-    match detect_package_manager(cli_path) {
-        Some(PackageManager::Homebrew) => Err(UpdateError::ManagedInstall(
-            "flowloom is managed by Homebrew; run 'brew upgrade flowloom-agent' (or pass --force to replace binaries directly)".to_string(),
-        )),
-        Some(PackageManager::Scoop) => Err(UpdateError::ManagedInstall(
-            "flowloom is managed by Scoop; run 'scoop update flowloom-agent' (or pass --force to replace binaries directly)".to_string(),
-        )),
-        None => Ok(()),
+    Ok(InstallStrategy::Archive)
+}
+
+fn check_install_permissions(
+    targets: &InstallTargets,
+    strategy: InstallStrategy,
+    system: &dyn SystemAdapter,
+) -> Result<(), UpdateError> {
+    let install_dir = targets.cli_path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "cannot resolve install directory for {}",
+                targets.cli_path.display()
+            ),
+        )
+    })?;
+
+    match strategy {
+        InstallStrategy::Archive => check_dir_writable(install_dir),
+        InstallStrategy::SystemPackage(kind) => {
+            if !system.is_privileged_for_system_package(kind) {
+                let message = match kind {
+                    SystemPackageKind::Deb
+                    | SystemPackageKind::Rpm
+                    | SystemPackageKind::ArchPkg => {
+                        format!(
+                            "updating system package ({}) requires root privileges; re-run with elevated privileges (e.g. 'sudo flowloom update')",
+                            kind.label()
+                        )
+                    }
+                    SystemPackageKind::WindowsMsi => {
+                        "updating the Windows MSI installation requires Administrator privileges; run from an elevated Administrator terminal".to_string()
+                    }
+                };
+                return Err(UpdateError::InsufficientPrivileges(message));
+            }
+            system.has_package_manager_tool(kind)?;
+            check_dir_writable(install_dir)
+        }
+    }
+}
+
+fn check_dir_writable(dir: &Path) -> Result<(), UpdateError> {
+    let probe = dir.join(format!(".flowloom.permcheck.{}.tmp", std::process::id()));
+    match File::create(&probe) {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(err) => Err(map_dir_io_err(dir, err)),
     }
 }
 
@@ -543,7 +860,596 @@ fn detect_package_manager(cli_path: &Path) -> Option<PackageManager> {
     if normalized.contains("/scoop/apps/flowloom-agent/") {
         return Some(PackageManager::Scoop);
     }
+    if normalized.contains("/winget/packages/hualinox.flowloomagent") {
+        return Some(PackageManager::WinGet);
+    }
     None
+}
+
+fn detect_system_package_kind(cli_path: &Path, os: &str) -> Option<SystemPackageKind> {
+    match os {
+        "linux" => {
+            #[cfg(target_os = "linux")]
+            {
+                detect_linux_system_package(cli_path)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = cli_path;
+                None
+            }
+        }
+        "windows" => {
+            #[cfg(windows)]
+            {
+                detect_windows_msi_install(cli_path)
+            }
+            #[cfg(not(windows))]
+            {
+                if looks_like_windows_msi_path(cli_path) {
+                    Some(SystemPackageKind::WindowsMsi)
+                } else {
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn looks_like_windows_msi_path(cli_path: &Path) -> bool {
+    let normalized = cli_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    normalized.ends_with("/program files/flowloom/flowloom.exe")
+        || normalized.ends_with("/program files (x86)/flowloom/flowloom.exe")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_dpkg_query_owner(stdout: &str) -> Option<SystemPackageKind> {
+    for line in stdout.lines() {
+        let Some((pkg_part, _)) = line.split_once(':') else {
+            continue;
+        };
+        let pkg_name = pkg_part.split(',').next()?.trim();
+        let pkg_base = pkg_name.split(':').next().unwrap_or(pkg_name);
+        if pkg_base == "flowloom-agent" {
+            return Some(SystemPackageKind::Deb);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_rpm_owner(stdout: &str) -> Option<SystemPackageKind> {
+    let trimmed = stdout.trim();
+    if trimmed == "flowloom-agent" {
+        Some(SystemPackageKind::Rpm)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_pacman_owner(stdout: &str) -> Option<SystemPackageKind> {
+    let trimmed = stdout.trim();
+    if trimmed == "flowloom-agent" || trimmed == "flowloom-agent-bin" {
+        Some(SystemPackageKind::ArchPkg)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_system_package(cli_path: &Path) -> Option<SystemPackageKind> {
+    let mut candidate_paths = vec![cli_path.to_path_buf()];
+    if let Ok(raw_exe) = env::current_exe()
+        && raw_exe != cli_path
+    {
+        candidate_paths.push(raw_exe);
+    }
+
+    for candidate in candidate_paths {
+        if find_executable("dpkg-query").is_some()
+            && let Ok(output) = Command::new("dpkg-query")
+                .arg("-S")
+                .arg(&candidate)
+                .output()
+            && output.status.success()
+            && let Some(kind) = parse_dpkg_query_owner(&String::from_utf8_lossy(&output.stdout))
+        {
+            return Some(kind);
+        }
+
+        if find_executable("rpm").is_some()
+            && let Ok(output) = Command::new("rpm")
+                .args(["-qf", "--qf", "%{NAME}\n"])
+                .arg(&candidate)
+                .output()
+            && output.status.success()
+            && let Some(kind) = parse_rpm_owner(&String::from_utf8_lossy(&output.stdout))
+        {
+            return Some(kind);
+        }
+
+        if find_executable("pacman").is_some()
+            && let Ok(output) = Command::new("pacman").arg("-Qoq").arg(&candidate).output()
+            && output.status.success()
+            && let Some(kind) = parse_pacman_owner(&String::from_utf8_lossy(&output.stdout))
+        {
+            return Some(kind);
+        }
+    }
+
+    None
+}
+
+#[cfg(windows)]
+fn detect_windows_msi_install(cli_path: &Path) -> Option<SystemPackageKind> {
+    if looks_like_windows_msi_path(cli_path) {
+        return Some(SystemPackageKind::WindowsMsi);
+    }
+    if let Ok(program_files) = env::var("ProgramFiles") {
+        let default_msi_cli = PathBuf::from(program_files)
+            .join("Flowloom")
+            .join("flowloom.exe");
+        if cli_path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&default_msi_cli.to_string_lossy())
+        {
+            return Some(SystemPackageKind::WindowsMsi);
+        }
+    }
+    if find_windows_msi_product_code().is_some()
+        && let Some(parent) = cli_path.parent()
+        && parent
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Flowloom"))
+    {
+        return Some(SystemPackageKind::WindowsMsi);
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn parse_msi_product_code_from_reg_output(stdout: &str) -> Option<String> {
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with("HKEY_") {
+            continue;
+        }
+        let Some(subkey) = line.rsplit('\\').next() else {
+            continue;
+        };
+        if subkey.starts_with('{') && subkey.ends_with('}') && subkey.len() == 38 {
+            return Some(subkey.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn find_windows_msi_product_code() -> Option<String> {
+    for root in [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ] {
+        let Ok(output) = Command::new("reg.exe")
+            .args(["query", root, "/s", "/f", "Flowloom Agent", "/e", "/d"])
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        if let Some(code) =
+            parse_msi_product_code_from_reg_output(&String::from_utf8_lossy(&output.stdout))
+        {
+            let key = format!(r"{root}\{code}");
+            if let Ok(ver_out) = Command::new("reg.exe")
+                .args(["query", &key, "/v", "WindowsInstaller"])
+                .output()
+                && ver_out.status.success()
+                && String::from_utf8_lossy(&ver_out.stdout).contains("0x1")
+            {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+fn is_effective_root() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_elevated() -> bool {
+    use std::mem::size_of;
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut return_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut return_len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_windows_elevated() -> bool {
+    false
+}
+
+fn find_executable(name: &str) -> Option<PathBuf> {
+    if let Some(path_env) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_env) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        for dir in ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+            let candidate = Path::new(dir).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(windir) = env::var_os("SystemRoot") {
+            let candidate = PathBuf::from(windir).join("System32").join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn create_package_staging_dir(kind: SystemPackageKind) -> Result<PathBuf, UpdateError> {
+    let dir = env::temp_dir().join(format!(
+        "flowloom-update-{}-{}",
+        kind.label(),
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+
+    #[cfg(unix)]
+    if kind == SystemPackageKind::Deb {
+        use std::os::unix::fs::PermissionsExt;
+        // apt-get 的 _apt 沙箱用户在读取本地 .deb 时需穿越临时目录。
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
+    }
+
+    Ok(dir)
+}
+
+fn write_staged_package(
+    path: &Path,
+    bytes: &[u8],
+    kind: SystemPackageKind,
+) -> Result<(), UpdateError> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+
+    #[cfg(unix)]
+    if kind == SystemPackageKind::Deb {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644))?;
+    }
+    #[cfg(not(unix))]
+    let _ = kind;
+
+    Ok(())
+}
+
+fn run_package_command(mut cmd: Command, display: String) -> Result<(), UpdateError> {
+    let output = cmd
+        .output()
+        .map_err(|err| UpdateError::PackageManagerFailed {
+            command: display.clone(),
+            details: err.to_string(),
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let details = match (stderr.is_empty(), stdout.is_empty()) {
+        (false, _) => stderr,
+        (true, false) => stdout,
+        (true, true) => format!("exited with status {}", output.status),
+    };
+    Err(UpdateError::PackageManagerFailed {
+        command: display,
+        details,
+    })
+}
+
+fn install_deb_package(package_path: &Path) -> Result<(), UpdateError> {
+    if let Some(apt_get) = find_executable("apt-get") {
+        let mut cmd = Command::new(apt_get);
+        cmd.env("DEBIAN_FRONTEND", "noninteractive")
+            .args(["install", "-y", "--allow-downgrades"])
+            .arg(package_path);
+        return run_package_command(
+            cmd,
+            format!(
+                "apt-get install -y --allow-downgrades {}",
+                package_path.display()
+            ),
+        );
+    }
+
+    let dpkg = find_executable("dpkg").ok_or_else(|| UpdateError::MissingPackageManager {
+        tool: "apt-get",
+        reason: "neither 'apt-get' nor 'dpkg' is available on PATH".to_string(),
+    })?;
+    let mut cmd = Command::new(dpkg);
+    cmd.env("DEBIAN_FRONTEND", "noninteractive")
+        .arg("-i")
+        .arg(package_path);
+    run_package_command(cmd, format!("dpkg -i {}", package_path.display()))
+}
+
+fn install_rpm_package(
+    package_path: &Path,
+    current: &Version,
+    target: &Version,
+) -> Result<(), UpdateError> {
+    if let Some(mgr) = find_executable("dnf").or_else(|| find_executable("yum")) {
+        let subcmd = if target < current {
+            "downgrade"
+        } else if target == current {
+            "reinstall"
+        } else {
+            "install"
+        };
+        let mgr_name = mgr
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("dnf")
+            .to_string();
+        let mut cmd = Command::new(&mgr);
+        cmd.args([subcmd, "-y"]).arg(package_path);
+        return run_package_command(
+            cmd,
+            format!("{mgr_name} {subcmd} -y {}", package_path.display()),
+        );
+    }
+
+    let rpm = find_executable("rpm").ok_or_else(|| UpdateError::MissingPackageManager {
+        tool: "dnf",
+        reason: "none of 'dnf', 'yum', or 'rpm' is available on PATH".to_string(),
+    })?;
+    let mut cmd = Command::new(rpm);
+    cmd.arg("-Uvh");
+    if target < current {
+        cmd.arg("--oldpackage");
+    } else if target == current {
+        cmd.arg("--replacepkgs");
+    }
+    cmd.arg(package_path);
+    run_package_command(cmd, format!("rpm -Uvh {}", package_path.display()))
+}
+
+fn install_arch_package(package_path: &Path) -> Result<(), UpdateError> {
+    let pacman = find_executable("pacman").ok_or_else(|| UpdateError::MissingPackageManager {
+        tool: "pacman",
+        reason: "'pacman' is not available on PATH".to_string(),
+    })?;
+    let mut cmd = Command::new(pacman);
+    cmd.args(["-U", "--noconfirm"]).arg(package_path);
+    run_package_command(
+        cmd,
+        format!("pacman -U --noconfirm {}", package_path.display()),
+    )
+}
+
+#[cfg(windows)]
+fn install_windows_msi_package(
+    package_path: &Path,
+    targets: &InstallTargets,
+    current: &Version,
+    target: &Version,
+) -> Result<(), UpdateError> {
+    let msiexec = find_executable("msiexec.exe")
+        .or_else(|| find_executable("msiexec"))
+        .ok_or_else(|| UpdateError::MissingPackageManager {
+            tool: "msiexec.exe",
+            reason: "'msiexec.exe' is not available on PATH".to_string(),
+        })?;
+    let install_dir = targets.cli_path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "cannot resolve install directory for {}",
+                targets.cli_path.display()
+            ),
+        )
+    })?;
+
+    cleanup_stale_files(install_dir);
+
+    let pid = std::process::id();
+    let cli_backup = install_dir.join(format!(".flowloom.old.{pid}"));
+    let daemon_backup = install_dir.join(format!(".flowloomd.old.{pid}"));
+
+    // Windows 禁止直接覆写运行中的 exe，但允许在同目录内改名移开，避免 msiexec 触发文件占用锁或重启提示。
+    let moved_cli = if targets.cli_path.exists() {
+        let _ = fs::remove_file(&cli_backup);
+        fs::rename(&targets.cli_path, &cli_backup)
+            .map_err(|err| map_dir_io_err(install_dir, err))?;
+        true
+    } else {
+        false
+    };
+    let moved_daemon = if targets.daemon_path.exists() {
+        let _ = fs::remove_file(&daemon_backup);
+        match fs::rename(&targets.daemon_path, &daemon_backup) {
+            Ok(()) => true,
+            Err(err) => {
+                if moved_cli {
+                    let _ = fs::rename(&cli_backup, &targets.cli_path);
+                }
+                return Err(map_dir_io_err(install_dir, err));
+            }
+        }
+    } else {
+        false
+    };
+
+    let installed_product = find_windows_msi_product_code();
+    let mut install_result: Result<(), UpdateError> = Ok(());
+
+    if target < current
+        && let Some(ref product_code) = installed_product
+    {
+        let mut uninstall_cmd = Command::new(&msiexec);
+        uninstall_cmd.args(["/x", product_code, "/qn", "/norestart"]);
+        if let Err(err) = run_msiexec_command(
+            uninstall_cmd,
+            format!("msiexec.exe /x {product_code} /qn /norestart"),
+            &[0, 1605, 3010],
+        ) {
+            install_result = Err(err);
+        }
+    }
+
+    if install_result.is_ok() {
+        let mut install_cmd = Command::new(&msiexec);
+        install_cmd.arg("/i").arg(package_path);
+        let mut display = format!("msiexec.exe /i {} /qn /norestart", package_path.display());
+        if target == current && installed_product.is_some() {
+            install_cmd.args(["REINSTALL=ALL", "REINSTALLMODE=vomus"]);
+            display = format!(
+                "msiexec.exe /i {} REINSTALL=ALL REINSTALLMODE=vomus /qn /norestart",
+                package_path.display()
+            );
+        }
+        install_cmd.args(["/qn", "/norestart"]);
+        install_result = run_msiexec_command(install_cmd, display, &[0, 3010]);
+    }
+
+    if let Err(err) = install_result {
+        if moved_daemon && !targets.daemon_path.exists() {
+            let _ = fs::rename(&daemon_backup, &targets.daemon_path);
+        }
+        if moved_cli && !targets.cli_path.exists() {
+            let _ = fs::rename(&cli_backup, &targets.cli_path);
+        }
+        return Err(err);
+    }
+
+    if moved_cli {
+        let _ = fs::remove_file(&cli_backup);
+    }
+    if moved_daemon {
+        let _ = fs::remove_file(&daemon_backup);
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn install_windows_msi_package(
+    _package_path: &Path,
+    _targets: &InstallTargets,
+    _current: &Version,
+    _target: &Version,
+) -> Result<(), UpdateError> {
+    Err(UpdateError::UnsupportedPlatform {
+        os: env::consts::OS,
+        arch: env::consts::ARCH,
+    })
+}
+
+#[cfg(windows)]
+fn run_msiexec_command(
+    mut cmd: Command,
+    display: String,
+    allowed_codes: &[i32],
+) -> Result<(), UpdateError> {
+    let output = cmd
+        .output()
+        .map_err(|err| UpdateError::PackageManagerFailed {
+            command: display.clone(),
+            details: err.to_string(),
+        })?;
+    if output.status.success()
+        || output
+            .status
+            .code()
+            .is_some_and(|code| allowed_codes.contains(&code))
+    {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let details = match (stderr.is_empty(), stdout.is_empty()) {
+        (false, _) => stderr,
+        (true, false) => stdout,
+        (true, true) => format!("exited with status {}", output.status),
+    };
+    Err(UpdateError::PackageManagerFailed {
+        command: display,
+        details,
+    })
+}
+
+fn check_systemd_service_active() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(systemctl) = find_executable("systemctl") else {
+            return false;
+        };
+        if !Path::new("/run/systemd/system").is_dir() {
+            return false;
+        }
+        Command::new(systemctl)
+            .args(["is-active", "--quiet", "flowloomd.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 struct ExtractedBinaries {
@@ -563,7 +1469,7 @@ fn extract_binaries(
     let mut daemon_bytes = None;
 
     match asset.kind {
-        ArchiveKind::TarGz => {
+        AssetKind::TarGz => {
             let decoder = GzDecoder::new(Cursor::new(archive_bytes));
             let mut archive = Archive::new(decoder);
             let entries = archive.entries().map_err(|err| UpdateError::Archive {
@@ -596,7 +1502,7 @@ fn extract_binaries(
                 }
             }
         }
-        ArchiveKind::Zip => {
+        AssetKind::Zip => {
             let mut zip = ZipArchive::new(Cursor::new(archive_bytes)).map_err(|err| {
                 UpdateError::Archive {
                     archive: asset.filename.clone(),
@@ -628,6 +1534,12 @@ fn extract_binaries(
                 }
             }
         }
+        AssetKind::Deb | AssetKind::Rpm | AssetKind::ArchPkg | AssetKind::Msi => {
+            return Err(UpdateError::Archive {
+                archive: asset.filename.clone(),
+                reason: "expected archive payload rather than system installer package".to_string(),
+            });
+        }
     }
 
     let cli = cli_bytes.ok_or_else(|| UpdateError::MissingBinary {
@@ -654,6 +1566,14 @@ impl Drop for CleanupGuard {
         for path in &self.0 {
             let _ = fs::remove_file(path);
         }
+    }
+}
+
+struct DirCleanupGuard(PathBuf);
+
+impl Drop for DirCleanupGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -860,13 +1780,96 @@ async fn restart_running_daemon(addr: &IpcAddr) -> Result<DaemonRestartOutcome, 
     Ok(DaemonRestartOutcome::StillRestarting { previous_pid })
 }
 
+async fn wait_for_daemon_ready(addr: &IpcAddr) {
+    for _ in 0..DAEMON_RESTART_POLL_ATTEMPTS {
+        if let Ok(IpcResponse::Pong) = send_request(addr, &IpcRequest::Ping).await {
+            return;
+        }
+        tokio::time::sleep(DAEMON_RESTART_POLL_INTERVAL).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use agent_core::IpcListener;
     use std::io::Write;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    struct FakeSystemAdapter {
+        in_container: bool,
+        system_package: Option<SystemPackageKind>,
+        privileged: bool,
+        tool_ok: bool,
+        systemd_active: bool,
+        installed_packages: Mutex<Vec<(SystemPackageKind, String, Vec<u8>)>>,
+    }
+
+    impl FakeSystemAdapter {
+        fn archive_default() -> Self {
+            Self {
+                in_container: false,
+                system_package: None,
+                privileged: true,
+                tool_ok: true,
+                systemd_active: false,
+                installed_packages: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl SystemAdapter for FakeSystemAdapter {
+        fn is_running_in_container(&self) -> bool {
+            self.in_container
+        }
+
+        fn detect_system_package(&self, _cli_path: &Path, _os: &str) -> Option<SystemPackageKind> {
+            self.system_package
+        }
+
+        fn is_privileged_for_system_package(&self, _kind: SystemPackageKind) -> bool {
+            self.privileged
+        }
+
+        fn has_package_manager_tool(&self, kind: SystemPackageKind) -> Result<(), UpdateError> {
+            if self.tool_ok {
+                Ok(())
+            } else {
+                Err(UpdateError::MissingPackageManager {
+                    tool: kind.label(),
+                    reason: "mock missing tool".to_string(),
+                })
+            }
+        }
+
+        fn install_system_package(
+            &self,
+            kind: SystemPackageKind,
+            package_path: &Path,
+            _targets: &InstallTargets,
+            _current: &Version,
+            _target: &Version,
+        ) -> Result<(), UpdateError> {
+            let bytes = fs::read(package_path)?;
+            let name = package_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            self.installed_packages
+                .lock()
+                .unwrap()
+                .push((kind, name, bytes));
+            Ok(())
+        }
+
+        fn is_systemd_service_active(&self) -> bool {
+            self.systemd_active
+        }
+    }
 
     #[test]
     fn parses_versions_with_or_without_prefix() {
@@ -880,47 +1883,156 @@ mod tests {
     }
 
     #[test]
-    fn resolves_platform_asset_filenames() {
+    fn resolves_archive_and_system_package_asset_filenames() {
         let ver = Version::new(1, 0, 2);
         assert_eq!(
-            resolve_platform_asset("linux", "x86_64", &ver).unwrap(),
+            resolve_release_asset("linux", "x86_64", &ver, InstallStrategy::Archive).unwrap(),
             ReleaseAsset {
                 filename: "flowloom-agent-1.0.2-linux-x86_64.tar.gz".to_string(),
-                kind: ArchiveKind::TarGz,
+                kind: AssetKind::TarGz,
             }
         );
         assert_eq!(
-            resolve_platform_asset("linux", "aarch64", &ver).unwrap(),
+            resolve_release_asset("linux", "aarch64", &ver, InstallStrategy::Archive).unwrap(),
             ReleaseAsset {
                 filename: "flowloom-agent-1.0.2-linux-arm64.tar.gz".to_string(),
-                kind: ArchiveKind::TarGz,
+                kind: AssetKind::TarGz,
             }
         );
         assert_eq!(
-            resolve_platform_asset("macos", "aarch64", &ver).unwrap(),
+            resolve_release_asset("macos", "aarch64", &ver, InstallStrategy::Archive).unwrap(),
             ReleaseAsset {
                 filename: "flowloom-agent-1.0.2-macos-arm64.tar.gz".to_string(),
-                kind: ArchiveKind::TarGz,
+                kind: AssetKind::TarGz,
             }
         );
         assert_eq!(
-            resolve_platform_asset("macos", "x86_64", &ver).unwrap(),
+            resolve_release_asset("macos", "x86_64", &ver, InstallStrategy::Archive).unwrap(),
             ReleaseAsset {
                 filename: "flowloom-agent-1.0.2-macos-x86_64.tar.gz".to_string(),
-                kind: ArchiveKind::TarGz,
+                kind: AssetKind::TarGz,
             }
         );
         assert_eq!(
-            resolve_platform_asset("windows", "x86_64", &ver).unwrap(),
+            resolve_release_asset("windows", "x86_64", &ver, InstallStrategy::Archive).unwrap(),
             ReleaseAsset {
                 filename: "flowloom-agent-1.0.2-windows-x86_64.zip".to_string(),
-                kind: ArchiveKind::Zip,
+                kind: AssetKind::Zip,
             }
         );
+
+        assert_eq!(
+            resolve_release_asset(
+                "linux",
+                "x86_64",
+                &ver,
+                InstallStrategy::SystemPackage(SystemPackageKind::Deb)
+            )
+            .unwrap(),
+            ReleaseAsset {
+                filename: "flowloom-agent_1.0.2-1_amd64.deb".to_string(),
+                kind: AssetKind::Deb,
+            }
+        );
+        assert_eq!(
+            resolve_release_asset(
+                "linux",
+                "aarch64",
+                &ver,
+                InstallStrategy::SystemPackage(SystemPackageKind::Deb)
+            )
+            .unwrap(),
+            ReleaseAsset {
+                filename: "flowloom-agent_1.0.2-1_arm64.deb".to_string(),
+                kind: AssetKind::Deb,
+            }
+        );
+        assert_eq!(
+            resolve_release_asset(
+                "linux",
+                "x86_64",
+                &ver,
+                InstallStrategy::SystemPackage(SystemPackageKind::Rpm)
+            )
+            .unwrap(),
+            ReleaseAsset {
+                filename: "flowloom-agent-1.0.2-1.x86_64.rpm".to_string(),
+                kind: AssetKind::Rpm,
+            }
+        );
+        assert_eq!(
+            resolve_release_asset(
+                "linux",
+                "aarch64",
+                &ver,
+                InstallStrategy::SystemPackage(SystemPackageKind::ArchPkg)
+            )
+            .unwrap(),
+            ReleaseAsset {
+                filename: "flowloom-agent-1.0.2-1-aarch64.pkg.tar.zst".to_string(),
+                kind: AssetKind::ArchPkg,
+            }
+        );
+        assert_eq!(
+            resolve_release_asset(
+                "windows",
+                "x86_64",
+                &ver,
+                InstallStrategy::SystemPackage(SystemPackageKind::WindowsMsi)
+            )
+            .unwrap(),
+            ReleaseAsset {
+                filename: "flowloom-agent-1.0.2-windows-x86_64.msi".to_string(),
+                kind: AssetKind::Msi,
+            }
+        );
+
         assert!(matches!(
-            resolve_platform_asset("freebsd", "x86_64", &ver),
+            resolve_release_asset("freebsd", "x86_64", &ver, InstallStrategy::Archive),
             Err(UpdateError::UnsupportedPlatform { .. })
         ));
+    }
+
+    #[test]
+    fn parses_linux_and_windows_package_manager_outputs() {
+        assert_eq!(
+            parse_dpkg_query_owner("flowloom-agent: /usr/bin/flowloom\n"),
+            Some(SystemPackageKind::Deb)
+        );
+        assert_eq!(
+            parse_dpkg_query_owner("flowloom-agent:amd64: /usr/bin/flowloom\n"),
+            Some(SystemPackageKind::Deb)
+        );
+        assert_eq!(parse_dpkg_query_owner("bash: /usr/bin/bash\n"), None);
+
+        assert_eq!(
+            parse_rpm_owner("flowloom-agent\n"),
+            Some(SystemPackageKind::Rpm)
+        );
+        assert_eq!(parse_rpm_owner("other-pkg\n"), None);
+
+        assert_eq!(
+            parse_pacman_owner("flowloom-agent\n"),
+            Some(SystemPackageKind::ArchPkg)
+        );
+        assert_eq!(
+            parse_pacman_owner("flowloom-agent-bin\n"),
+            Some(SystemPackageKind::ArchPkg)
+        );
+        assert_eq!(parse_pacman_owner("coreutils\n"), None);
+
+        assert_eq!(
+            parse_msi_product_code_from_reg_output(
+                "\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{12345678-1234-1234-1234-1234567890AB}\n    DisplayName    REG_SZ    Flowloom Agent\n"
+            ),
+            Some("{12345678-1234-1234-1234-1234567890AB}".to_string())
+        );
+        assert!(looks_like_windows_msi_path(Path::new(
+            r"C:\Program Files\Flowloom\flowloom.exe"
+        )));
+        assert!(!looks_like_windows_msi_path(Path::new(
+            r"C:\Users\alice\AppData\Local\Flowloom\bin\flowloom.exe"
+        )));
     }
 
     #[test]
@@ -972,6 +2084,12 @@ mod tests {
                 r"C:\Users\alice\scoop\apps\flowloom-agent\1.0.2\flowloom.exe"
             )),
             Some(PackageManager::Scoop)
+        );
+        assert_eq!(
+            detect_package_manager(Path::new(
+                r"C:\Users\alice\AppData\Local\Microsoft\WinGet\Packages\HualiNox.FlowloomAgent_Microsoft.Winget.Source_8wekyb3d8bbwe\flowloom.exe"
+            )),
+            Some(PackageManager::WinGet)
         );
         assert_eq!(
             detect_package_manager(Path::new("/usr/local/bin/flowloom")),
@@ -1029,7 +2147,7 @@ mod tests {
         ]);
         let asset_unix = ReleaseAsset {
             filename: "flowloom-agent-1.0.2-linux-x86_64.tar.gz".to_string(),
-            kind: ArchiveKind::TarGz,
+            kind: AssetKind::TarGz,
         };
         let targets = InstallTargets {
             cli_path: cli_path.clone(),
@@ -1046,7 +2164,7 @@ mod tests {
         ]);
         let win_asset = ReleaseAsset {
             filename: "flowloom-agent-1.0.2-windows-x86_64.zip".to_string(),
-            kind: ArchiveKind::Zip,
+            kind: AssetKind::Zip,
         };
         let win_cli = dir.join("flowloom.exe");
         let win_daemon = dir.join("flowloomd.exe");
@@ -1176,6 +2294,287 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fails_permission_check_before_downloading_package_or_archive() {
+        let dir =
+            std::env::temp_dir().join(format!("flowloom-update-perm-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let cli_path = dir.join("flowloom");
+        let daemon_path = dir.join("flowloomd");
+        fs::write(&cli_path, b"old-cli").unwrap();
+        fs::write(&daemon_path, b"old-daemon").unwrap();
+
+        let fetched_payload = std::sync::Arc::new(AtomicBool::new(false));
+        let fetched_flag = std::sync::Arc::clone(&fetched_payload);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let fetched_flag = std::sync::Arc::clone(&fetched_flag);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path == "/api/releases/latest" {
+                        let body = br#"{"tag_name":"v2.0.0"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    } else {
+                        fetched_flag.store(true, Ordering::SeqCst);
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let endpoints = UpdateEndpoints {
+            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
+            release_base_url: format!("http://{server_addr}/releases"),
+        };
+        let targets = InstallTargets {
+            cli_path: cli_path.clone(),
+            daemon_path: daemon_path.clone(),
+        };
+        let unused_ipc = IpcAddr::UnixSocket(dir.join("missing.sock"));
+        let current = Version::new(1, 0, 2);
+
+        let unprivileged_sys = FakeSystemAdapter {
+            in_container: false,
+            system_package: Some(SystemPackageKind::Deb),
+            privileged: false,
+            tool_ok: true,
+            systemd_active: false,
+            installed_packages: Mutex::new(Vec::new()),
+        };
+
+        let err = execute_with_context(
+            &unused_ipc,
+            &UpdateOptions {
+                check: false,
+                version: None,
+                force: false,
+                no_restart: false,
+            },
+            &current,
+            &endpoints,
+            &targets,
+            "linux",
+            "x86_64",
+            &unprivileged_sys,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, UpdateError::InsufficientPrivileges(_)));
+        assert!(!fetched_payload.load(Ordering::SeqCst));
+
+        #[cfg(unix)]
+        if !is_effective_root() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+            let archive_sys = FakeSystemAdapter::archive_default();
+            let err = execute_with_context(
+                &unused_ipc,
+                &UpdateOptions {
+                    check: false,
+                    version: None,
+                    force: false,
+                    no_restart: true,
+                },
+                &current,
+                &endpoints,
+                &targets,
+                "linux",
+                "x86_64",
+                &archive_sys,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(matches!(err, UpdateError::PermissionDenied { .. }));
+            assert!(!fetched_payload.load(Ordering::SeqCst));
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn downloads_verifies_and_invokes_system_package_installer() {
+        let dir = std::env::temp_dir().join(format!(
+            "flowloom-update-syspkg-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let cli_path = dir.join("flowloom");
+        let daemon_path = dir.join("flowloomd");
+        fs::write(&cli_path, b"old-cli").unwrap();
+        fs::write(&daemon_path, b"old-daemon").unwrap();
+
+        let deb_name = "flowloom-agent_2.0.0-1_amd64.deb";
+        let deb_bytes = b"fake-deb-package-bytes".to_vec();
+        let sha_hex = Sha256::digest(&deb_bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let sums_body = format!("{sha_hex}  {deb_name}\n");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+
+        let deb_path = format!("/releases/download/v2.0.0/{deb_name}");
+        let sums_path = "/releases/download/v2.0.0/SHA256SUMS.txt".to_string();
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..6 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let sums_body = sums_body.clone();
+                let deb_bytes = deb_bytes.clone();
+                let deb_path = deb_path.clone();
+                let sums_path = sums_path.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path == "/api/releases/latest" {
+                        let body = br#"{"tag_name":"v2.0.0"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                    } else if path == sums_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            sums_body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(sums_body.as_bytes()).await;
+                    } else if path == deb_path {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            deb_bytes.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&deb_bytes).await;
+                    }
+                });
+            }
+        });
+
+        let endpoints = UpdateEndpoints {
+            api_latest_url: format!("http://{server_addr}/api/releases/latest"),
+            release_base_url: format!("http://{server_addr}/releases"),
+        };
+        let targets = InstallTargets {
+            cli_path: cli_path.clone(),
+            daemon_path: daemon_path.clone(),
+        };
+        #[cfg(unix)]
+        let ipc_addr = IpcAddr::UnixSocket(dir.join("daemon.sock"));
+        #[cfg(windows)]
+        let ipc_addr = IpcAddr::NamedPipe(format!(r"\\.\pipe\flowloom-syspkg-test-{}", std::process::id()));
+
+        let mut ipc_listener = IpcListener::bind(&ipc_addr).await.unwrap();
+        let ipc_task = tokio::spawn(async move {
+            let stream = ipc_listener.accept().await.unwrap();
+            let (reader, mut writer) = tokio::io::split(stream);
+            let mut line = String::new();
+            BufReader::new(reader).read_line(&mut line).await.unwrap();
+            let req: IpcRequest = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(req, IpcRequest::Ping);
+            let pong = serde_json::to_string(&IpcResponse::Pong).unwrap();
+            writer.write_all(pong.as_bytes()).await.unwrap();
+            writer.write_all(b"\n").await.unwrap();
+            writer.flush().await.unwrap();
+        });
+
+        let current = Version::new(1, 0, 2);
+
+        let sys = FakeSystemAdapter {
+            in_container: false,
+            system_package: Some(SystemPackageKind::Deb),
+            privileged: true,
+            tool_ok: true,
+            systemd_active: true,
+            installed_packages: Mutex::new(Vec::new()),
+        };
+
+        let outcome = execute_with_context(
+            &ipc_addr,
+            &UpdateOptions {
+                check: false,
+                version: None,
+                force: false,
+                no_restart: false,
+            },
+            &current,
+            &endpoints,
+            &targets,
+            "linux",
+            "x86_64",
+            &sys,
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            outcome,
+            UpdateOutcome::Updated {
+                strategy: InstallStrategy::SystemPackage(SystemPackageKind::Deb),
+                restart: DaemonRestartOutcome::ManagedBySystemd,
+                ..
+            }
+        ));
+
+        ipc_task.await.unwrap();
+
+        let installed = sys.installed_packages.lock().unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].0, SystemPackageKind::Deb);
+        assert_eq!(installed[0].1, deb_name);
+        assert_eq!(installed[0].2, b"fake-deb-package-bytes");
+        server_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn end_to_end_check_and_install_against_mock_release_server() {
         let dir =
             std::env::temp_dir().join(format!("flowloom-update-e2e-test-{}", std::process::id()));
@@ -1188,17 +2587,23 @@ mod tests {
         fs::write(&daemon_path, b"old-daemon").unwrap();
 
         let target_ver = Version::new(2, 0, 0);
-        let asset =
-            resolve_platform_asset(env::consts::OS, env::consts::ARCH, &target_ver).unwrap();
+        let asset = resolve_release_asset(
+            env::consts::OS,
+            env::consts::ARCH,
+            &target_ver,
+            InstallStrategy::Archive,
+        )
+        .unwrap();
         let archive_bytes = match asset.kind {
-            ArchiveKind::TarGz => build_tar_gz(&[
+            AssetKind::TarGz => build_tar_gz(&[
                 (cli_binary_name(env::consts::OS), b"v2-cli"),
                 (daemon_binary_name(env::consts::OS), b"v2-daemon"),
             ]),
-            ArchiveKind::Zip => build_zip(&[
+            AssetKind::Zip => build_zip(&[
                 (cli_binary_name(env::consts::OS), b"v2-cli"),
                 (daemon_binary_name(env::consts::OS), b"v2-daemon"),
             ]),
+            _ => unreachable!(),
         };
         let sha_hex = Sha256::digest(&archive_bytes)
             .iter()
@@ -1274,6 +2679,7 @@ mod tests {
         };
         let unused_ipc = IpcAddr::UnixSocket(dir.join("missing.sock"));
         let current = Version::new(1, 0, 2);
+        let sys = FakeSystemAdapter::archive_default();
 
         let checked = execute_with_context(
             &unused_ipc,
@@ -1288,6 +2694,7 @@ mod tests {
             &targets,
             env::consts::OS,
             env::consts::ARCH,
+            &sys,
         )
         .await
         .unwrap();
@@ -1309,6 +2716,7 @@ mod tests {
             &targets,
             env::consts::OS,
             env::consts::ARCH,
+            &sys,
         )
         .await
         .unwrap();
@@ -1337,6 +2745,7 @@ mod tests {
             &targets,
             env::consts::OS,
             env::consts::ARCH,
+            &sys,
         )
         .await
         .unwrap();

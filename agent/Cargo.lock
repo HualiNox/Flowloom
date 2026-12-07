@@ -475,6 +475,7 @@ dependencies = [
  "clap",
  "core",
  "flate2",
+ "libc",
  "reqwest",
  "semver",
  "serde",
@@ -483,6 +484,7 @@ dependencies = [
  "tar",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
