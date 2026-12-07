@@ -1,6 +1,9 @@
 # Flowloom
 
-Flowloom（`v1.0.1`）是一个面向跨平台主机设备编排、远程终端与声明式流水线执行的轻量级控制系统，包含 **Core 控制端（Kotlin / Spring Boot）**、**Agent 终端代理与 CLI（Rust）** 以及 **Web 管理控制台（Vue 3 / TypeScript）**。
+[![Build & Release](https://github.com/HualiNox/Flowloom/actions/workflows/build.yml/badge.svg?branch=release)](https://github.com/HualiNox/Flowloom/actions/workflows/build.yml?query=branch%3Arelease)
+[![Release](https://img.shields.io/github/v/release/HualiNox/Flowloom?label=release&color=0f766e)](https://github.com/HualiNox/Flowloom/releases/latest)
+
+Flowloom 是一个面向跨平台主机设备编排、远程终端与声明式流水线执行的轻量级控制系统，包含 **Core 控制端（Kotlin / Spring Boot）**、**Agent 终端代理与 CLI（Rust）** 以及 **Web 管理控制台（Vue 3 / TypeScript）**。
 
 ## Docker 快速部署（Core 控制端）
 
@@ -23,15 +26,15 @@ curl -fsSL https://raw.githubusercontent.com/HualiNox/Flowloom/release/.env.exam
 
 按实际部署需求编辑 `.env`（未设置时均会自动回退到默认值）：
 
-| 变量名 | 默认值 | 说明与修改建议 |
-| --- | --- | --- |
-| `FLOWLOOM_CORE_IMAGE` | `ghcr.io/hualinox/flowloom-core:latest` | Core 镜像地址与版本标签，生产环境建议固定为具体版本（如 `:1.0.1`） |
-| `FLOWLOOM_CORE_PORT` | `8080` | 宿主机对外映射端口，如 `8080` 已被占用可改为其他端口 |
-| `TZ` | `Asia/Shanghai` | 容器时区，影响日志时间戳与 Cron 调度触发时间 |
-| `FLOWLOOM_JAVA_OPTS` | `-Xms256m -Xmx512m` | Core JVM 内存参数，可根据宿主机可用内存调整 |
-| `FLOWLOOM_SESSION_TIMEOUT` | `30m` | Web 管理员登录会话超时时间（支持 `m` / `h` 等 Spring Duration 格式） |
-| `FLOWLOOM_SESSION_SECURE_COOKIE` | `false` | 是否为会话 Cookie 添加 `Secure` 标记；通过 **HTTPS 反向代理**对外提供服务时建议改为 `true` |
-| `FLOWLOOM_EXECUTION_MAX_CONCURRENT_RUNS` | `64` | Core 同时允许调度的最大并发工作流运行数 |
+| 变量名                                   | 默认值                                  | 说明与修改建议                                                                             |
+| ---------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `FLOWLOOM_CORE_IMAGE`                    | `ghcr.io/hualinox/flowloom-core:latest` | Core 镜像地址与版本标签，生产环境建议固定为具体版本（如 `:1.0.1`）                         |
+| `FLOWLOOM_CORE_PORT`                     | `8080`                                  | 宿主机对外映射端口，如 `8080` 已被占用可改为其他端口                                       |
+| `TZ`                                     | `Asia/Shanghai`                         | 容器时区，影响日志时间戳与 Cron 调度触发时间                                               |
+| `FLOWLOOM_JAVA_OPTS`                     | `-Xms256m -Xmx512m`                     | Core JVM 内存参数，可根据宿主机可用内存调整                                                |
+| `FLOWLOOM_SESSION_TIMEOUT`               | `30m`                                   | Web 管理员登录会话超时时间（支持 `m` / `h` 等 Spring Duration 格式）                       |
+| `FLOWLOOM_SESSION_SECURE_COOKIE`         | `false`                                 | 是否为会话 Cookie 添加 `Secure` 标记；通过 **HTTPS 反向代理**对外提供服务时建议改为 `true` |
+| `FLOWLOOM_EXECUTION_MAX_CONCURRENT_RUNS` | `64`                                    | Core 同时允许调度的最大并发工作流运行数                                                    |
 
 > **数据持久化说明**：`docker-compose.yml` 默认挂载命名卷 `flowloom_core_data` 到容器内 `/data`（对应 `FLOWLOOM_LAUNCH_HOME=/data`），用于持久化保存信封加密密钥、引导配置及 SQLite 数据文件（若引导时选择外部 PostgreSQL，也可随时切换）。
 
