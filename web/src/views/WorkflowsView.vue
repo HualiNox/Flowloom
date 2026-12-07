@@ -650,7 +650,6 @@ onUnmounted(() => {
         v-for="item in filteredWorkflows"
         :key="item.definition.id"
         class="bk-pipeline-card"
-        :class="`bk-pipeline-card--${statusTone(item.snapshot.lastRun?.status)}`"
         @click="openPipeline(item.definition.id)"
       >
         <!-- 左列：流水线标识与元信息 -->
@@ -1129,7 +1128,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   padding: 14px 16px;
-  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--fl-border-subtle);
   cursor: pointer;
   transition: background var(--fl-transition-fast);
@@ -1141,22 +1139,6 @@ onUnmounted(() => {
 
 .bk-pipeline-card:hover {
   background: var(--fl-bg-hover);
-}
-
-.bk-pipeline-card--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-pipeline-card--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-pipeline-card--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-pipeline-card--neutral {
-  border-left-color: var(--fl-border-default);
 }
 
 .bk-pipeline-card__identity {

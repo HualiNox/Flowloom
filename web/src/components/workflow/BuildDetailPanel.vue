@@ -505,7 +505,7 @@ onUnmounted(() => {
 <template>
   <div class="bk-build-detail">
     <!-- 顶部构建头部卡片 -->
-    <header class="bk-build-header" :class="`bk-build-header--${buildTone}`">
+    <header class="bk-build-header">
       <div class="bk-build-header__top">
         <div class="bk-build-header__title-group">
           <button
@@ -723,7 +723,6 @@ onUnmounted(() => {
 
 .bk-build-header {
   border: 1px solid var(--fl-border-subtle);
-  border-left-width: 4px;
   border-radius: var(--fl-radius-lg);
   background: var(--fl-bg-surface);
   padding: 14px 18px;
@@ -731,22 +730,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   box-shadow: var(--fl-shadow-card);
-}
-
-.bk-build-header--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-build-header--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-build-header--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-build-header--neutral {
-  border-left-color: var(--fl-status-neutral);
 }
 
 .bk-build-header__top {

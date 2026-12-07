@@ -250,7 +250,6 @@ function isRunActive(run: ExecutionRun): boolean {
         v-for="run in filteredRuns"
         :key="run.runId"
         class="bk-build-row"
-        :class="`bk-build-row--${statusTone(run.status)}`"
         @click="emit('selectBuild', run.runId)"
       >
         <div class="bk-build-row__main">
@@ -499,7 +498,6 @@ function isRunActive(run: ExecutionRun): boolean {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 16px;
-  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--fl-border-subtle);
   cursor: pointer;
   transition: background var(--fl-transition-fast);
@@ -511,22 +509,6 @@ function isRunActive(run: ExecutionRun): boolean {
 
 .bk-build-row:hover {
   background: var(--fl-bg-hover);
-}
-
-.bk-build-row--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-build-row--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-build-row--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-build-row--neutral {
-  border-left-color: var(--fl-status-neutral);
 }
 
 .bk-build-row__main {

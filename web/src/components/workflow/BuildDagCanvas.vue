@@ -1311,10 +1311,9 @@ onUnmounted(() => {
   gap: 5px;
   min-width: 158px;
   max-width: 224px;
-  padding: 8px 11px 8px 12px;
+  padding: 8px 12px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
-  border-left-width: 3px;
   background: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
   text-align: left;
@@ -1334,27 +1333,16 @@ onUnmounted(() => {
   transform: translateY(-1px);
 }
 
-.bk-node-card--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
 .bk-node-card--error {
-  border-left-color: var(--fl-status-error);
   background: color-mix(in srgb, var(--fl-status-error) 4%, var(--fl-bg-surface));
 }
 
 .bk-node-card--warn {
-  border-left-color: var(--fl-status-warn);
   background: color-mix(in srgb, var(--fl-status-warn) 4%, var(--fl-bg-surface));
 }
 
 .bk-node-card--info {
-  border-left-color: var(--fl-status-info);
   background: color-mix(in srgb, var(--fl-status-info) 5%, var(--fl-bg-surface));
-}
-
-.bk-node-card--neutral {
-  border-left-color: var(--fl-border-strong);
 }
 
 .bk-node-card--active,

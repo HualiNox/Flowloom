@@ -429,7 +429,6 @@ onUnmounted(() => {
 }
 
 .console-layout__nav-item {
-  position: relative;
   width: 100%;
   height: 34px;
   padding: 0 10px;
@@ -463,17 +462,6 @@ onUnmounted(() => {
 
 .console-layout__nav-item--active .console-layout__nav-leading :deep(svg) {
   color: var(--fl-sidebar-accent);
-}
-
-.console-layout__nav-item--active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background-color: var(--fl-sidebar-accent);
 }
 
 .console-layout__nav-item--disabled {
