@@ -57,6 +57,7 @@ fn first_error_line(err: &clap::Error) -> String {
 #[derive(Debug, Parser, PartialEq, Eq)]
 #[command(
     name = "flowloom",
+    version,
     about = "Flowloom agent CLI",
     arg_required_else_help = true
 )]
@@ -80,6 +81,34 @@ pub enum Command {
     Tag {
         #[command(subcommand)]
         action: TagAction,
+    },
+
+    #[command(
+        visible_alias = "upgrade",
+        about = "Update flowloom and flowloomd from GitHub Releases"
+    )]
+    Update {
+        #[arg(long, help = "Check for updates without downloading or installing")]
+        check: bool,
+
+        #[arg(
+            long,
+            value_name = "VERSION",
+            help = "Install a specific release version (e.g. 1.0.2)"
+        )]
+        version: Option<String>,
+
+        #[arg(
+            long,
+            help = "Reinstall even if already on the target version, or bypass package-manager checks"
+        )]
+        force: bool,
+
+        #[arg(
+            long,
+            help = "Do not restart running flowloomd after replacing binaries"
+        )]
+        no_restart: bool,
     },
 }
 
@@ -149,6 +178,20 @@ impl Args {
                     }
                 }
             },
+            Command::Update { version, .. } => {
+                if let Some(raw) = version {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(ArgsError::EmptyArgument("--version"));
+                    }
+                    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+                        return Err(ArgsError::InvalidArgument(format!(
+                            "invalid version: {raw}"
+                        )));
+                    }
+                    *raw = trimmed.to_string();
+                }
+            }
         }
         Ok(parsed)
     }
@@ -254,6 +297,56 @@ mod tests {
     }
 
     #[test]
+    fn parses_update_command_and_alias() {
+        let default_update = Args::parse(["flowloom", "update"]).unwrap();
+        assert_eq!(
+            default_update,
+            Args {
+                command: Command::Update {
+                    check: false,
+                    version: None,
+                    force: false,
+                    no_restart: false,
+                }
+            }
+        );
+
+        let pinned_upgrade = Args::parse([
+            "flowloom",
+            "upgrade",
+            "--check",
+            "--version",
+            " v1.0.2 ",
+            "--force",
+            "--no-restart",
+        ])
+        .unwrap();
+        assert_eq!(
+            pinned_upgrade,
+            Args {
+                command: Command::Update {
+                    check: true,
+                    version: Some("v1.0.2".to_string()),
+                    force: true,
+                    no_restart: true,
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_update_version() {
+        assert!(matches!(
+            Args::parse(["flowloom", "update", "--version", "   "]),
+            Err(ArgsError::EmptyArgument("--version"))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "update", "--version", "../1.0.1"]),
+            Err(ArgsError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
     fn rejects_invalid_tag_arguments() {
         assert!(matches!(
             Args::parse(["flowloom", "tag", "add"]),
@@ -329,9 +422,13 @@ mod tests {
     }
 
     #[test]
-    fn captures_help_request() {
+    fn captures_help_and_version_requests() {
         assert!(matches!(
             Args::parse(["flowloom", "--help"]),
+            Err(ArgsError::HelpOrVersion(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "--version"]),
             Err(ArgsError::HelpOrVersion(_))
         ));
         assert!(matches!(
@@ -340,6 +437,10 @@ mod tests {
         ));
         assert!(matches!(
             Args::parse(["flowloom", "tag", "--help"]),
+            Err(ArgsError::HelpOrVersion(_))
+        ));
+        assert!(matches!(
+            Args::parse(["flowloom", "update", "--help"]),
             Err(ArgsError::HelpOrVersion(_))
         ));
     }
