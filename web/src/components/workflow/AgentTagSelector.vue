@@ -304,7 +304,7 @@ function pickSuggestion(tag: string): void {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 2.25rem;
   padding: 5px 9px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
@@ -334,7 +334,7 @@ function pickSuggestion(tag: string): void {
   border: 1px solid var(--fl-accent);
   background: var(--fl-accent-soft, rgba(20, 204, 128, 0.12));
   color: var(--fl-accent);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   line-height: 1.4;
 }
@@ -361,7 +361,7 @@ function pickSuggestion(tag: string): void {
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   outline: none;
 }
@@ -378,7 +378,7 @@ function pickSuggestion(tag: string): void {
 }
 
 .bk-tag-suggestions__label {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   margin-right: 2px;
 }
@@ -392,7 +392,7 @@ function pickSuggestion(tag: string): void {
   border: 1px dashed var(--fl-border-default);
   background: transparent;
   color: var(--fl-fg-secondary);
-  font-size: 11px;
+  font-size: 0.6875rem;
   cursor: pointer;
   transition:
     border-color 0.12s ease,
@@ -416,7 +416,7 @@ function pickSuggestion(tag: string): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   line-height: 1.4;
 }
 
@@ -436,7 +436,7 @@ function pickSuggestion(tag: string): void {
 
 .bk-tag-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   line-height: 1.45;
 }

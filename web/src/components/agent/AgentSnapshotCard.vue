@@ -208,7 +208,7 @@ const diskPercent = computed<number>(() =>
 }
 
 .agent-snapshot__title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -246,14 +246,14 @@ const diskPercent = computed<number>(() =>
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
 
 .agent-snapshot__card-value {
   font-family: var(--fl-font-mono);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--fl-fg-primary);
@@ -276,7 +276,7 @@ const diskPercent = computed<number>(() =>
 
 .agent-snapshot__card-sub {
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -300,26 +300,26 @@ const diskPercent = computed<number>(() =>
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
 
 .agent-snapshot__stat-value {
   font-family: var(--fl-font-mono);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
 
 .agent-snapshot__stat-sub {
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
 }
 
 .agent-snapshot__empty {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--fl-fg-muted);
 }
 </style>

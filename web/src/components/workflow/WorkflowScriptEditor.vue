@@ -127,8 +127,8 @@ onMounted(() => {
     minimap: {enabled: false},
     fontFamily:
       "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-    fontSize: 13.5,
-    lineHeight: 22,
+    fontSize: 14.5,
+    lineHeight: 24,
     tabSize: 2,
     insertSpaces: true,
     scrollBeyondLastLine: false,

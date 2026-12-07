@@ -464,7 +464,7 @@ onUnmounted(() => {
 }
 
 .settings-view__title {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
@@ -477,14 +477,14 @@ onUnmounted(() => {
 }
 
 .settings-card__title {
-  font-size: 14.5px;
+  font-size: 0.90625rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--fl-fg-primary);
 }
 
 .settings-card__subtitle {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.5;
   color: var(--fl-fg-secondary);
   max-width: 600px;
@@ -514,7 +514,7 @@ onUnmounted(() => {
 }
 
 .sys-info-row__label {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -530,7 +530,7 @@ onUnmounted(() => {
 
 .sys-info-row__code {
   font-family: var(--fl-font-mono);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -538,7 +538,7 @@ onUnmounted(() => {
 }
 
 .sys-info-row__muted {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-muted);
 }
 
@@ -557,7 +557,7 @@ onUnmounted(() => {
 }
 
 .sys-info-phase__text {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -566,13 +566,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 1.5rem;
   padding: 0 8px;
   border-radius: var(--fl-radius-sm);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;

@@ -359,7 +359,7 @@ function handleSubmit(): void {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border-radius: var(--fl-radius-sm);
   color: var(--fl-fg-muted);
   cursor: pointer;

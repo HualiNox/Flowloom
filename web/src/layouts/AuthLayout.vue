@@ -50,7 +50,7 @@ const {t} = useI18n();
 
 .auth-layout__header {
   width: 100%;
-  max-width: 1120px;
+  max-width: 70rem;
   margin: 0 auto;
   padding: var(--fl-space-4) var(--fl-space-6);
   display: flex;
@@ -75,11 +75,11 @@ const {t} = useI18n();
 }
 
 .auth-layout__stage--sm {
-  max-width: 400px;
+  max-width: 25rem;
 }
 
 .auth-layout__stage--md {
-  max-width: 540px;
+  max-width: 33.75rem;
 }
 
 @media (max-width: 480px) {

@@ -477,13 +477,13 @@ watch(
 
 .bk-step-card__index {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   flex-shrink: 0;
 }
 
 .bk-step-card__title {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
   white-space: nowrap;
@@ -494,7 +494,7 @@ watch(
 .bk-step-card__pill {
   padding: 1px 6px;
   border-radius: var(--fl-radius-full);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -517,7 +517,7 @@ watch(
 }
 
 .bk-step-card__err-preview {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-status-error);
   white-space: nowrap;
   overflow: hidden;
@@ -533,14 +533,14 @@ watch(
 }
 
 .bk-step-card__meta {
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .bk-step-card__duration {
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-secondary);
   font-variant-numeric: tabular-nums;
   min-width: 56px;
@@ -555,7 +555,7 @@ watch(
   background: var(--fl-alert-error-bg);
   border-bottom: 1px solid var(--fl-alert-error-border);
   color: var(--fl-alert-error-fg);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-family: var(--fl-font-mono);
   line-height: 1.5;
   word-break: break-word;
@@ -592,7 +592,7 @@ watch(
   border: none;
   background: transparent;
   color: #e6edf3;
-  font-size: 12px;
+  font-size: 0.75rem;
   outline: none;
   width: 150px;
 }
@@ -603,7 +603,7 @@ watch(
 
 .bk-log-search__count {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: #8b949e;
 }
 
@@ -622,7 +622,7 @@ watch(
   border: 1px solid #30363d;
   background: #21262d;
   color: #c9d1d9;
-  font-size: 11px;
+  font-size: 0.6875rem;
   cursor: pointer;
   transition:
     background var(--fl-transition-fast),
@@ -653,7 +653,7 @@ watch(
 }
 
 .bk-step-output-drawer__label {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -664,7 +664,7 @@ watch(
 .bk-step-output-drawer__code {
   margin: 0;
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   color: #79c0ff;
   white-space: pre-wrap;
@@ -683,7 +683,7 @@ watch(
   overflow: auto;
   padding: 8px 0;
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.58;
   color: #e6edf3;
 }
@@ -691,7 +691,7 @@ watch(
 .bk-terminal__empty {
   padding: 18px 16px;
   color: #7d8590;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .bk-log-line {
@@ -764,7 +764,7 @@ watch(
   border: 1px solid rgba(45, 212, 191, 0.45);
   background: rgba(13, 17, 23, 0.92);
   color: #5eead4;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);

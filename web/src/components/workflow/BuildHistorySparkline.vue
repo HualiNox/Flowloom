@@ -137,7 +137,7 @@ function handleBarClick(event: MouseEvent, slot: SparkSlot): void {
   display: inline-flex;
   align-items: flex-end;
   gap: 2px;
-  height: 28px;
+  height: 1.75rem;
   padding: 2px 0;
 }
 

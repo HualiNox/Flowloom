@@ -315,14 +315,14 @@ onUnmounted(() => {
 }
 
 .login-view__title {
-  font-size: 22px;
+  font-size: 1.375rem;
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--fl-fg-primary);
 }
 
 .login-view__subtitle {
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.5;
   color: var(--fl-fg-secondary);
 }
@@ -347,7 +347,7 @@ onUnmounted(() => {
 }
 
 .login-view__server-label {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -356,7 +356,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   cursor: pointer;
   transition: color var(--fl-transition-fast);
@@ -383,7 +383,7 @@ onUnmounted(() => {
 }
 
 .login-view__server-test-btn {
-  height: 34px;
+  height: 2.125rem;
   flex-shrink: 0;
 }
 

@@ -715,14 +715,14 @@ function handleSubmit(): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
 
 .db-form__fixed-value {
   font-family: var(--fl-font-mono);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-primary);
   word-break: break-all;
 }
@@ -738,7 +738,7 @@ function handleSubmit(): void {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border-radius: var(--fl-radius-sm);
   color: var(--fl-fg-muted);
   cursor: pointer;

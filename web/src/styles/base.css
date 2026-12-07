@@ -8,6 +8,10 @@
   box-sizing: border-box;
 }
 
+html {
+  font-size: 108%;
+}
+
 html,
 body {
   margin: 0;
@@ -16,11 +20,14 @@ body {
   background-color: var(--fl-bg-canvas);
   color: var(--fl-fg-primary);
   font-family: var(--fl-font-sans);
-  font-size: 13.5px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+body {
+  font-size: 0.84375rem;
 }
 
 #app {

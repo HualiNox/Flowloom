@@ -1638,7 +1638,7 @@ onUnmounted(() => {
   padding: 2px 4px;
   border-radius: var(--fl-radius-sm);
   color: var(--fl-fg-muted);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -1654,7 +1654,7 @@ onUnmounted(() => {
 
 .bk-pipe-header__title {
   margin: 0;
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--fl-fg-primary);
 }
@@ -1666,7 +1666,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   color: var(--fl-fg-muted);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 
 .bk-unsaved-pill {
@@ -1675,7 +1675,7 @@ onUnmounted(() => {
   background: var(--fl-status-warn-bg);
   border: 1px solid var(--fl-status-warn-border);
   color: var(--fl-status-warn);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
 }
 
@@ -1695,7 +1695,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .bk-enable-toggle {
@@ -1705,7 +1705,7 @@ onUnmounted(() => {
   padding: 3px 10px;
   border-radius: var(--fl-radius-full);
   border: 1px solid transparent;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -1744,7 +1744,7 @@ onUnmounted(() => {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--fl-fg-muted);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -1768,7 +1768,7 @@ onUnmounted(() => {
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 
 .bk-tab__err {
@@ -1777,7 +1777,7 @@ onUnmounted(() => {
   background: var(--fl-status-error-bg);
   color: var(--fl-status-error);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
 }
 
@@ -1801,7 +1801,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 24px;
+  height: 1.5rem;
   border: none;
   background: transparent;
   color: inherit;
@@ -1846,7 +1846,7 @@ onUnmounted(() => {
 }
 
 .bk-side-block__title {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -1855,7 +1855,7 @@ onUnmounted(() => {
 
 .bk-side-empty {
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1875,7 +1875,7 @@ onUnmounted(() => {
   padding: 5px 8px;
   border-radius: var(--fl-radius-sm);
   background: var(--fl-bg-subtle);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-primary);
 }
 
@@ -1890,7 +1890,7 @@ onUnmounted(() => {
 
 .bk-outline-idx {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1910,7 +1910,7 @@ onUnmounted(() => {
 
 .bk-outline-deps {
   font-family: var(--fl-font-mono);
-  font-size: 10.5px;
+  font-size: 0.65625rem;
   color: var(--fl-fg-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1929,7 +1929,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   text-align: left;
   cursor: pointer;
 }
@@ -1944,7 +1944,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-status-ok);
 }
 
@@ -1961,7 +1961,7 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-family: var(--fl-font-mono);
   color: var(--fl-status-error);
   line-height: 1.4;
@@ -1994,7 +1994,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -2049,7 +2049,7 @@ onUnmounted(() => {
 
 .bk-settings-card__title {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -2071,7 +2071,7 @@ onUnmounted(() => {
 }
 
 .bk-field__label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
@@ -2096,14 +2096,14 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-status-error);
 }
 
 .bk-danger-desc {
   margin: 4px 0 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 
@@ -2160,7 +2160,7 @@ onUnmounted(() => {
   border-radius: calc(var(--fl-radius-sm) - 2px);
   background: transparent;
   color: var(--fl-fg-muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
   transition:

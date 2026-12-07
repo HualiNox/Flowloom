@@ -373,7 +373,7 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   z-index: 30;
-  width: 224px;
+  width: 14rem;
   height: 100svh;
   flex-shrink: 0;
   display: flex;
@@ -388,7 +388,7 @@ onUnmounted(() => {
 }
 
 .console-layout__sidebar-header {
-  height: 48px;
+  height: 3rem;
   padding: 0 14px;
   display: flex;
   align-items: center;
@@ -430,7 +430,7 @@ onUnmounted(() => {
 
 .console-layout__nav-item {
   width: 100%;
-  height: 34px;
+  height: 2.125rem;
   padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid transparent;
@@ -438,7 +438,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-2);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--fl-sidebar-fg-secondary);
   cursor: pointer;
@@ -534,7 +534,7 @@ onUnmounted(() => {
 }
 
 .console-layout__account-name {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   line-height: 1.3;
   color: var(--fl-sidebar-fg);
@@ -544,21 +544,21 @@ onUnmounted(() => {
 }
 
 .console-layout__account-role {
-  font-size: 11px;
+  font-size: 0.6875rem;
   line-height: 1.3;
   color: var(--fl-sidebar-fg-muted);
 }
 
 .console-layout__logout-btn {
   width: 100%;
-  height: 30px;
+  height: 1.875rem;
   padding: 0 10px;
   border-radius: var(--fl-radius-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-sidebar-fg-secondary);
   cursor: pointer;
@@ -588,7 +588,7 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   z-index: 10;
-  height: 48px;
+  height: 3rem;
   padding: 0 var(--fl-space-5);
   border-bottom: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-surface);
@@ -613,7 +613,7 @@ onUnmounted(() => {
 }
 
 .console-layout__topbar-title {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
   overflow: hidden;
@@ -654,7 +654,7 @@ onUnmounted(() => {
 .console-layout__stage {
   position: relative;
   width: 100%;
-  max-width: 1180px;
+  max-width: 74rem;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -671,7 +671,7 @@ onUnmounted(() => {
 
 @media (min-width: 1025px) {
   .console-layout__main--full {
-    min-height: calc(100svh - 48px);
+    min-height: calc(100svh - 3rem);
     overflow-y: auto;
   }
 

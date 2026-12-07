@@ -99,8 +99,8 @@ function handleChange(event: Event): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
   flex-shrink: 0;
   border-radius: 4px;
   border: 1px solid var(--fl-border-default);
@@ -127,7 +127,7 @@ function handleChange(event: Event): void {
 }
 
 .fl-checkbox__label {
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.4;
   color: var(--fl-fg-secondary);
 }

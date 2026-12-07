@@ -138,7 +138,7 @@ function handleInput(event: Event): void {
   display: inline-flex;
   align-items: center;
   gap: var(--fl-space-1);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -147,7 +147,7 @@ function handleInput(event: Event): void {
   display: flex;
   align-items: center;
   gap: var(--fl-space-2);
-  height: 34px;
+  height: 2.125rem;
   padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
@@ -200,7 +200,7 @@ function handleInput(event: Event): void {
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
-  font-size: 13px;
+  font-size: 0.8125rem;
   outline: none;
 }
 
@@ -217,13 +217,13 @@ function handleInput(event: Event): void {
 }
 
 .fl-field__error {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-error);
 }
 
 .fl-field__hint {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 </style>

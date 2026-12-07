@@ -96,14 +96,14 @@
   --fl-radius-full: 9999px;
 
   /* 间距比例 */
-  --fl-space-1: 4px;
-  --fl-space-2: 8px;
-  --fl-space-3: 12px;
-  --fl-space-4: 16px;
-  --fl-space-5: 20px;
-  --fl-space-6: 24px;
-  --fl-space-8: 32px;
-  --fl-space-10: 40px;
+  --fl-space-1: 0.25rem;
+  --fl-space-2: 0.5rem;
+  --fl-space-3: 0.75rem;
+  --fl-space-4: 1rem;
+  --fl-space-5: 1.25rem;
+  --fl-space-6: 1.5rem;
+  --fl-space-8: 2rem;
+  --fl-space-10: 2.5rem;
 
   /* 过渡动效 */
   --fl-transition-fast: 120ms cubic-bezier(0.2, 0, 0, 1);

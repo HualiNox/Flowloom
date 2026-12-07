@@ -49,7 +49,7 @@ const props = withDefaults(defineProps<FlAlertProps>(), {
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-alert-info-border);
   background-color: var(--fl-alert-info-bg);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.5;
   color: var(--fl-fg-primary);
 }

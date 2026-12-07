@@ -745,7 +745,7 @@ onUnmounted(() => {
 }
 
 .dashboard-view__title {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
@@ -803,7 +803,7 @@ onUnmounted(() => {
 }
 
 .ov-summary-cell__label {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -816,7 +816,7 @@ onUnmounted(() => {
 }
 
 .ov-summary-cell__value {
-  font-size: 19px;
+  font-size: 1.1875rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -825,13 +825,13 @@ onUnmounted(() => {
 }
 
 .ov-summary-cell__denom {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 400;
   color: var(--fl-fg-muted);
 }
 
 .ov-summary-cell__sub {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -840,7 +840,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-status-info);
   font-weight: 500;
 }
@@ -854,7 +854,7 @@ onUnmounted(() => {
 }
 
 .ov-panel__header {
-  height: 38px;
+  height: 2.375rem;
   padding: 0 14px;
   border-bottom: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
@@ -871,7 +871,7 @@ onUnmounted(() => {
 }
 
 .ov-panel__title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -880,7 +880,7 @@ onUnmounted(() => {
   padding: 1px 6px;
   border-radius: var(--fl-radius-full);
   background-color: var(--fl-bg-muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--fl-fg-secondary);
@@ -890,7 +890,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-accent);
   cursor: pointer;
@@ -907,7 +907,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-3);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-muted);
 }
 
@@ -919,13 +919,13 @@ onUnmounted(() => {
 .ov-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 
 .ov-table th {
   padding: 7px 14px;
   text-align: left;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
   border-bottom: 1px solid var(--fl-border-subtle);
@@ -968,7 +968,7 @@ onUnmounted(() => {
 
 .ov-cell--mono {
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 
 .ov-cell__sep {
@@ -998,7 +998,7 @@ onUnmounted(() => {
 }
 
 .ov-wf-cell__id {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1007,7 +1007,7 @@ onUnmounted(() => {
   border-radius: var(--fl-radius-sm);
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -1017,7 +1017,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -1035,7 +1035,7 @@ onUnmounted(() => {
 }
 
 .ov-meter__label {
-  font-size: 10.5px;
+  font-size: 0.65625rem;
   font-family: var(--fl-font-mono);
   color: var(--fl-fg-muted);
 }
@@ -1066,7 +1066,7 @@ onUnmounted(() => {
 .ov-meter__num {
   width: 30px;
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-secondary);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -1081,7 +1081,7 @@ onUnmounted(() => {
 .ov-runs-detail {
   margin-left: 5px;
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
 }
 

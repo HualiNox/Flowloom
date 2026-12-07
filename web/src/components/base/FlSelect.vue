@@ -479,7 +479,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--fl-space-1);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-primary);
 }
@@ -489,13 +489,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--fl-space-2);
-  height: 34px;
+  height: 2.125rem;
   padding: 0 10px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
-  font-size: 13px;
+  font-size: 0.8125rem;
   text-align: left;
   cursor: pointer;
   transition:
@@ -594,10 +594,10 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--fl-space-3);
-  min-height: 30px;
+  min-height: 1.875rem;
   padding: 5px 8px;
   border-radius: var(--fl-radius-sm);
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.4;
   color: var(--fl-fg-primary);
   text-align: left;
@@ -659,13 +659,13 @@ onBeforeUnmount(() => {
 }
 
 .fl-field__error {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-error);
 }
 
 .fl-field__hint {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 </style>

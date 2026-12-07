@@ -76,7 +76,7 @@ function toggleExpanded(): void {
   justify-content: space-between;
   gap: var(--fl-space-2);
   padding: var(--fl-space-3) var(--fl-space-4);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
   cursor: pointer;
@@ -107,7 +107,7 @@ function toggleExpanded(): void {
   display: flex;
   flex-direction: column;
   gap: var(--fl-space-3);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--fl-fg-secondary);
 }
@@ -143,7 +143,7 @@ function toggleExpanded(): void {
   border-radius: 4px;
   background-color: var(--fl-bg-muted);
   color: var(--fl-fg-primary);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
 }
 
 .setup-hint__note {

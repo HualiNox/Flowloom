@@ -49,7 +49,7 @@ const props = withDefaults(defineProps<BrandMarkProps>(), {
   align-items: center;
   justify-content: center;
   width: 26px;
-  height: 26px;
+  height: 1.625rem;
   border-radius: var(--fl-radius-sm);
   background-color: var(--fl-bg-inverse);
   color: var(--fl-fg-inverse);
@@ -73,7 +73,7 @@ const props = withDefaults(defineProps<BrandMarkProps>(), {
 }
 
 .brand-mark__name {
-  font-size: 14.5px;
+  font-size: 0.90625rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
@@ -84,7 +84,7 @@ const props = withDefaults(defineProps<BrandMarkProps>(), {
 }
 
 .brand-mark__subtitle {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
 }
 
