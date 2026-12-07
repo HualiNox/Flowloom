@@ -240,7 +240,7 @@ function ensureTerminalInstance(): Terminal {
     scrollback: 5000,
     fontFamily:
       "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 1.35,
     theme: {
       background: '#09090b',
@@ -728,7 +728,7 @@ onUnmounted(() => {
 }
 
 .agent-terminal__title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -802,7 +802,7 @@ onUnmounted(() => {
 
 .agent-terminal__overlay-emblem {
   width: 44px;
-  height: 44px;
+  height: 2.75rem;
   border-radius: var(--fl-radius-md);
   border: 1px solid #27272a;
   background-color: #141417;
@@ -813,14 +813,14 @@ onUnmounted(() => {
 }
 
 .agent-terminal__overlay-title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: #fafafa;
 }
 
 .agent-terminal__overlay-description {
   max-width: 460px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.6;
   color: #a1a1aa;
 }
@@ -837,7 +837,7 @@ onUnmounted(() => {
   border: 1px solid #27272a;
   background-color: rgba(20, 20, 23, 0.9);
   color: #fafafa;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .agent-terminal__spinner {

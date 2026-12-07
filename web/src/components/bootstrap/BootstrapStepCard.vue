@@ -182,13 +182,13 @@ function handleToggle(): void {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 24px;
+  height: 1.5rem;
   flex-shrink: 0;
   border-radius: var(--fl-radius-full);
   border: 1px solid var(--fl-border-default);
   background-color: var(--fl-bg-surface);
   color: var(--fl-fg-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   transition:
     background-color var(--fl-transition-fast),
@@ -215,14 +215,14 @@ function handleToggle(): void {
 }
 
 .step-card__title {
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--fl-fg-primary);
 }
 
 .step-card__hint {
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.45;
   color: var(--fl-fg-secondary);
   overflow: hidden;
@@ -242,7 +242,7 @@ function handleToggle(): void {
 }
 
 .step-card__status {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   white-space: nowrap;
 }

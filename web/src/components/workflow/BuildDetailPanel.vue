@@ -505,7 +505,7 @@ onUnmounted(() => {
 <template>
   <div class="bk-build-detail">
     <!-- 顶部构建头部卡片 -->
-    <header class="bk-build-header" :class="`bk-build-header--${buildTone}`">
+    <header class="bk-build-header">
       <div class="bk-build-header__top">
         <div class="bk-build-header__title-group">
           <button
@@ -723,7 +723,6 @@ onUnmounted(() => {
 
 .bk-build-header {
   border: 1px solid var(--fl-border-subtle);
-  border-left-width: 4px;
   border-radius: var(--fl-radius-lg);
   background: var(--fl-bg-surface);
   padding: 14px 18px;
@@ -731,22 +730,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   box-shadow: var(--fl-shadow-card);
-}
-
-.bk-build-header--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-build-header--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-build-header--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-build-header--neutral {
-  border-left-color: var(--fl-status-neutral);
 }
 
 .bk-build-header__top {
@@ -774,7 +757,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -789,14 +772,14 @@ onUnmounted(() => {
 
 .bk-build-number {
   font-family: var(--fl-font-mono);
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 700;
   color: var(--fl-fg-primary);
 }
 
 .bk-build-message {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -807,7 +790,7 @@ onUnmounted(() => {
   gap: 5px;
   padding: 2px 9px;
   border-radius: var(--fl-radius-full);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   border: 1px solid transparent;
 }
@@ -846,7 +829,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-accent-border);
   color: var(--fl-accent);
   font-family: var(--fl-font-mono);
-  font-size: 10px;
+  font-size: 0.625rem;
   font-weight: 700;
   letter-spacing: 0.05em;
 }
@@ -864,7 +847,7 @@ onUnmounted(() => {
   gap: 16px;
   padding-top: 8px;
   border-top: 1px solid var(--fl-border-subtle);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -915,7 +898,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -924,13 +907,13 @@ onUnmounted(() => {
   border-radius: var(--fl-radius-sm);
   background: rgba(220, 38, 38, 0.14);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
 }
 
 .bk-error-banner__msg {
   margin: 0;
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   word-break: break-word;
 }
@@ -945,7 +928,7 @@ onUnmounted(() => {
   border-radius: var(--fl-radius-lg);
   background: var(--fl-bg-surface);
   color: var(--fl-fg-muted);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .bk-step-stack {
@@ -970,7 +953,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -991,7 +974,7 @@ onUnmounted(() => {
   background: var(--fl-accent-subtle);
   border: 1px solid var(--fl-accent-border);
   color: var(--fl-accent);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
 }
 
@@ -999,7 +982,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -1015,7 +998,7 @@ onUnmounted(() => {
   background: var(--fl-bg-editor);
   color: var(--fl-fg-primary);
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
   overflow: auto;
   max-height: 300px;

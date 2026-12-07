@@ -650,7 +650,6 @@ onUnmounted(() => {
         v-for="item in filteredWorkflows"
         :key="item.definition.id"
         class="bk-pipeline-card"
-        :class="`bk-pipeline-card--${statusTone(item.snapshot.lastRun?.status)}`"
         @click="openPipeline(item.definition.id)"
       >
         <!-- 左列：流水线标识与元信息 -->
@@ -841,7 +840,7 @@ onUnmounted(() => {
 
 .bk-catalog__title {
   margin: 0;
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
@@ -849,7 +848,7 @@ onUnmounted(() => {
 
 .bk-catalog__subtitle {
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--fl-fg-muted);
 }
 
@@ -866,7 +865,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 24px;
+  height: 1.5rem;
   border: none;
   border-radius: var(--fl-radius-sm);
   background: transparent;
@@ -897,7 +896,7 @@ onUnmounted(() => {
 }
 
 .bk-metric-cell__label {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -912,20 +911,20 @@ onUnmounted(() => {
 
 .bk-metric-cell__value {
   font-family: var(--fl-font-mono);
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 700;
   color: var(--fl-fg-primary);
   font-variant-numeric: tabular-nums;
 }
 
 .bk-metric-cell__denom {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
 
 .bk-metric-cell__sub {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 
@@ -973,7 +972,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 7px;
   padding: 0 10px;
-  height: 32px;
+  height: 2rem;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-surface);
@@ -994,7 +993,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   color: var(--fl-fg-primary);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   width: 100%;
   outline: none;
 }
@@ -1013,13 +1012,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 1.625rem;
   padding: 0 9px;
   border: none;
   border-radius: var(--fl-radius-sm);
   background: transparent;
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -1036,7 +1035,7 @@ onUnmounted(() => {
 
 .bk-filter-btn__count {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1048,7 +1047,7 @@ onUnmounted(() => {
 }
 
 .bk-toolbar__tpl-label {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
   margin-right: 2px;
 }
@@ -1057,13 +1056,13 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
+  height: 1.625rem;
   padding: 0 9px;
   border-radius: var(--fl-radius-full);
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);
   color: var(--fl-fg-secondary);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -1098,14 +1097,14 @@ onUnmounted(() => {
 
 .bk-empty-panel__title {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
 
 .bk-empty-panel__desc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   max-width: 440px;
 }
 
@@ -1129,7 +1128,6 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   padding: 14px 16px;
-  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--fl-border-subtle);
   cursor: pointer;
   transition: background var(--fl-transition-fast);
@@ -1141,22 +1139,6 @@ onUnmounted(() => {
 
 .bk-pipeline-card:hover {
   background: var(--fl-bg-hover);
-}
-
-.bk-pipeline-card--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-pipeline-card--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-pipeline-card--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-pipeline-card--neutral {
-  border-left-color: var(--fl-border-default);
 }
 
 .bk-pipeline-card__identity {
@@ -1198,7 +1180,7 @@ onUnmounted(() => {
 }
 
 .bk-pipeline-card__name {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
   white-space: nowrap;
@@ -1213,7 +1195,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   color: var(--fl-fg-muted);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   flex-shrink: 0;
 }
 
@@ -1223,7 +1205,7 @@ onUnmounted(() => {
   gap: 4px;
   padding: 1px 6px;
   border-radius: var(--fl-radius-full);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -1251,7 +1233,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -1315,14 +1297,14 @@ onUnmounted(() => {
 
 .bk-latest-num {
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--fl-fg-primary);
   flex-shrink: 0;
 }
 
 .bk-latest-msg {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -1334,12 +1316,12 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding-left: 19px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
 .bk-latest-empty {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-subtle);
 }
 

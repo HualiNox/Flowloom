@@ -90,21 +90,21 @@ const props = withDefaults(defineProps<FlButtonProps>(), {
 
 /* 紧凑工程化尺寸规格 */
 .fl-button--sm {
-  height: 28px;
+  height: 1.75rem;
   padding: 0 10px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 
 .fl-button--md {
-  height: 32px;
+  height: 2rem;
   padding: 0 12px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 
 .fl-button--lg {
-  height: 38px;
+  height: 2.375rem;
   padding: 0 16px;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
 }
 
 /* 视觉变体 */

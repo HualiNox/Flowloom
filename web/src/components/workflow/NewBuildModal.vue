@@ -514,14 +514,14 @@ function handleBackdropClick(event: MouseEvent): void {
 
 .bk-modal__title {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
 
 .bk-modal__subtitle {
   margin: 2px 0 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 
@@ -530,7 +530,7 @@ function handleBackdropClick(event: MouseEvent): void {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border: 1px solid transparent;
   border-radius: var(--fl-radius-sm);
   background: transparent;
@@ -565,7 +565,7 @@ function handleBackdropClick(event: MouseEvent): void {
 }
 
 .bk-field__label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
@@ -593,7 +593,7 @@ function handleBackdropClick(event: MouseEvent): void {
   border-radius: calc(var(--fl-radius-sm) - 2px);
   background: transparent;
   color: var(--fl-fg-muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -620,7 +620,7 @@ function handleBackdropClick(event: MouseEvent): void {
   border: none;
   background: transparent;
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -644,7 +644,7 @@ function handleBackdropClick(event: MouseEvent): void {
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -664,14 +664,14 @@ function handleBackdropClick(event: MouseEvent): void {
 .bk-env-input {
   width: 100%;
   min-width: 0;
-  height: 32px;
+  height: 2rem;
   padding: 0 9px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-editor);
   color: var(--fl-fg-primary);
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   outline: none;
 }
 
@@ -685,7 +685,7 @@ function handleBackdropClick(event: MouseEvent): void {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border: 1px solid transparent;
   border-radius: var(--fl-radius-sm);
   background: transparent;
@@ -706,7 +706,7 @@ function handleBackdropClick(event: MouseEvent): void {
   background: var(--fl-bg-editor);
   color: var(--fl-fg-primary);
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.5;
   resize: vertical;
   outline: none;
@@ -719,13 +719,13 @@ function handleBackdropClick(event: MouseEvent): void {
 
 .bk-field__hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
 .bk-field__error {
   margin: 0;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-error);
 }
 

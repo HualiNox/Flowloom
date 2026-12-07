@@ -1053,7 +1053,7 @@ onUnmounted(() => {
   border: 1px solid color-mix(in srgb, var(--fl-accent-fg) 26%, var(--fl-border-subtle));
   background: var(--fl-accent-subtle);
   color: var(--fl-accent-fg);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1066,7 +1066,7 @@ onUnmounted(() => {
 
 .bk-step-count-pill {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1085,7 +1085,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 22px;
-  height: 20px;
+  height: 1.25rem;
   border: none;
   border-radius: calc(var(--fl-radius-sm) - 2px);
   background: transparent;
@@ -1102,7 +1102,7 @@ onUnmounted(() => {
   min-width: 36px;
   text-align: center;
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-secondary);
   user-select: none;
 }
@@ -1124,7 +1124,7 @@ onUnmounted(() => {
   border-radius: calc(var(--fl-radius-sm) - 2px);
   background: transparent;
   color: var(--fl-fg-muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
 }
@@ -1150,7 +1150,7 @@ onUnmounted(() => {
   border: none;
   background: transparent;
   padding: 2px 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   cursor: pointer;
 }
@@ -1311,10 +1311,9 @@ onUnmounted(() => {
   gap: 5px;
   min-width: 158px;
   max-width: 224px;
-  padding: 8px 11px 8px 12px;
+  padding: 8px 12px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
-  border-left-width: 3px;
   background: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
   text-align: left;
@@ -1334,27 +1333,16 @@ onUnmounted(() => {
   transform: translateY(-1px);
 }
 
-.bk-node-card--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
 .bk-node-card--error {
-  border-left-color: var(--fl-status-error);
   background: color-mix(in srgb, var(--fl-status-error) 4%, var(--fl-bg-surface));
 }
 
 .bk-node-card--warn {
-  border-left-color: var(--fl-status-warn);
   background: color-mix(in srgb, var(--fl-status-warn) 4%, var(--fl-bg-surface));
 }
 
 .bk-node-card--info {
-  border-left-color: var(--fl-status-info);
   background: color-mix(in srgb, var(--fl-status-info) 5%, var(--fl-bg-surface));
-}
-
-.bk-node-card--neutral {
-  border-left-color: var(--fl-border-strong);
 }
 
 .bk-node-card--active,
@@ -1424,7 +1412,7 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -1432,7 +1420,7 @@ onUnmounted(() => {
 .bk-node-card__right {
   flex-shrink: 0;
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1452,7 +1440,7 @@ onUnmounted(() => {
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-muted);
   font-family: var(--fl-font-mono);
-  font-size: 10px;
+  font-size: 0.625rem;
   line-height: 1.5;
 }
 
@@ -1472,7 +1460,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -1527,7 +1515,7 @@ onUnmounted(() => {
 
 .bk-step-pill__dur {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -1545,7 +1533,7 @@ onUnmounted(() => {
   background: var(--fl-bg-surface);
   color: var(--fl-fg-secondary);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   cursor: pointer;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }

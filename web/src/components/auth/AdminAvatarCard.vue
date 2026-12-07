@@ -359,14 +359,14 @@ async function handleFileChange(event: Event): Promise<void> {
 }
 
 .avatar-card__title {
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--fl-fg-primary);
 }
 
 .avatar-card__subtitle {
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.55;
   color: var(--fl-fg-secondary);
   max-width: 600px;
@@ -454,7 +454,7 @@ async function handleFileChange(event: Event): Promise<void> {
 
 .avatar-card__hint {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.5;
   color: var(--fl-fg-muted);
 }

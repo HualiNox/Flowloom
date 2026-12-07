@@ -129,7 +129,7 @@ function statusClass(status: DatabaseCheckStatus): string {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .db-test-checks__stage {
@@ -141,7 +141,7 @@ function statusClass(status: DatabaseCheckStatus): string {
   padding: 1px 6px;
   border-radius: var(--fl-radius-sm);
   border: 1px solid var(--fl-border-default);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
 }
 

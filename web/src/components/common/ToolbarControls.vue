@@ -51,7 +51,7 @@ const {isDark, toggleTheme} = useTheme();
 }
 
 .toolbar-controls__code {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.02em;
 }

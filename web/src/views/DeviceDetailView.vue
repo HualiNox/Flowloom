@@ -834,7 +834,7 @@ onUnmounted(() => {
 
 .device-detail-view__os-icon {
   width: 40px;
-  height: 40px;
+  height: 2.5rem;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-surface);
@@ -846,7 +846,7 @@ onUnmounted(() => {
 }
 
 .device-detail-view__title {
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
@@ -897,7 +897,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: var(--fl-space-3);
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -920,7 +920,7 @@ onUnmounted(() => {
 }
 
 .device-identity__title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -945,7 +945,7 @@ onUnmounted(() => {
 }
 
 .device-identity__label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
@@ -988,7 +988,7 @@ onUnmounted(() => {
 }
 
 .device-identity__value {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-primary);
   word-break: break-all;
   min-width: 0;
@@ -999,13 +999,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
 
 .device-identity__meta-text {
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--fl-fg-primary);
 }
 
@@ -1024,7 +1024,7 @@ onUnmounted(() => {
 
 .device-detail-empty__emblem {
   width: 44px;
-  height: 44px;
+  height: 2.75rem;
   margin-bottom: var(--fl-space-4);
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-subtle);
@@ -1036,7 +1036,7 @@ onUnmounted(() => {
 }
 
 .device-detail-empty__title {
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--fl-fg-primary);
@@ -1045,7 +1045,7 @@ onUnmounted(() => {
 .device-detail-empty__description {
   margin-top: var(--fl-space-2);
   max-width: 460px;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.6;
   color: var(--fl-fg-secondary);
 }
@@ -1067,12 +1067,12 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 1.75rem;
   padding: 0 var(--fl-space-3);
   border-radius: var(--fl-radius-full);
   border: 1px solid var(--fl-border-subtle);
   background-color: var(--fl-bg-subtle);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 

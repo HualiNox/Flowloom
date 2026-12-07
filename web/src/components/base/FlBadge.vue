@@ -23,10 +23,10 @@ const props = withDefaults(defineProps<FlBadgeProps>(), {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
+  height: 1.25rem;
   padding: 0 7px;
   border-radius: var(--fl-radius-full);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;

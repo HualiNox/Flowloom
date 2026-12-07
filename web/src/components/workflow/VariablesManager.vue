@@ -833,14 +833,14 @@ onUnmounted(() => {
 
 .var-toolbar__title {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--fl-fg-primary);
 }
 
 .var-toolbar__title--card {
-  font-size: 14.5px;
+  font-size: 0.90625rem;
 }
 
 .var-count-pill {
@@ -850,13 +850,13 @@ onUnmounted(() => {
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
 }
 
 .var-toolbar__subtitle {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -882,13 +882,13 @@ onUnmounted(() => {
 
 .var-search__input {
   width: 200px;
-  height: 30px;
+  height: 1.875rem;
   padding: 0 10px 0 28px;
   border-radius: var(--fl-radius-md);
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-surface);
   color: var(--fl-fg-primary);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   outline: none;
   transition:
     border-color var(--fl-transition-fast),
@@ -913,7 +913,7 @@ onUnmounted(() => {
   border: 1px solid var(--fl-border-default);
   background: var(--fl-bg-surface);
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   text-decoration: none;
   transition:
@@ -960,14 +960,14 @@ onUnmounted(() => {
 }
 
 .var-empty-box__title {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
 
 .var-empty-box__desc {
   margin: 0 0 6px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--fl-fg-muted);
   max-width: 440px;
 }
@@ -988,13 +988,13 @@ onUnmounted(() => {
 .var-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 
 .var-table th {
   padding: 9px 16px;
   text-align: left;
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-weight: 600;
   color: var(--fl-fg-muted);
   border-bottom: 1px solid var(--fl-border-subtle);
@@ -1048,7 +1048,7 @@ onUnmounted(() => {
 
 .var-name-text {
   font-family: var(--fl-font-mono);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -1063,7 +1063,7 @@ onUnmounted(() => {
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-muted);
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   cursor: pointer;
   opacity: 0.75;
   transition:
@@ -1083,7 +1083,7 @@ onUnmounted(() => {
 
 .var-desc-sub {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   line-height: 1.4;
 }
@@ -1094,7 +1094,7 @@ onUnmounted(() => {
   background: var(--fl-status-warn-bg);
   border: 1px solid var(--fl-status-warn-border);
   color: var(--fl-status-warn);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
 }
 
@@ -1107,7 +1107,7 @@ onUnmounted(() => {
 
 .var-value-code {
   font-family: var(--fl-font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -1120,7 +1120,7 @@ onUnmounted(() => {
 }
 
 .var-empty-val {
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   font-style: italic;
   color: var(--fl-fg-muted);
 }
@@ -1130,7 +1130,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 24px;
-  height: 24px;
+  height: 1.5rem;
   flex-shrink: 0;
   border-radius: var(--fl-radius-sm);
   border: 1px solid transparent;
@@ -1146,7 +1146,7 @@ onUnmounted(() => {
 
 .var-time-cell {
   font-family: var(--fl-font-mono);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   color: var(--fl-fg-muted);
   white-space: nowrap;
 }
@@ -1163,7 +1163,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border-radius: var(--fl-radius-sm);
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);
@@ -1221,7 +1221,7 @@ onUnmounted(() => {
 
 .var-modal__title {
   margin: 0;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -1231,7 +1231,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border: 1px solid transparent;
   border-radius: var(--fl-radius-sm);
   background: transparent;
@@ -1258,7 +1258,7 @@ onUnmounted(() => {
 }
 
 .var-modal-field__label {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
@@ -1271,7 +1271,7 @@ onUnmounted(() => {
   background: var(--fl-bg-editor);
   color: var(--fl-fg-primary);
   font-family: var(--fl-font-mono);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.5;
   resize: vertical;
   outline: none;

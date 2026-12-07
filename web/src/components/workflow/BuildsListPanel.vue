@@ -250,7 +250,6 @@ function isRunActive(run: ExecutionRun): boolean {
         v-for="run in filteredRuns"
         :key="run.runId"
         class="bk-build-row"
-        :class="`bk-build-row--${statusTone(run.status)}`"
         @click="emit('selectBuild', run.runId)"
       >
         <div class="bk-build-row__main">
@@ -433,7 +432,7 @@ function isRunActive(run: ExecutionRun): boolean {
   border: none;
   background: transparent;
   color: var(--fl-fg-secondary);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -453,7 +452,7 @@ function isRunActive(run: ExecutionRun): boolean {
 
 .bk-filter-tab__count {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
 }
 
@@ -471,14 +470,14 @@ function isRunActive(run: ExecutionRun): boolean {
 }
 
 .bk-builds-empty__title {
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
 
 .bk-builds-empty__desc {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   max-width: 420px;
 }
@@ -499,7 +498,6 @@ function isRunActive(run: ExecutionRun): boolean {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 16px;
-  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--fl-border-subtle);
   cursor: pointer;
   transition: background var(--fl-transition-fast);
@@ -511,22 +509,6 @@ function isRunActive(run: ExecutionRun): boolean {
 
 .bk-build-row:hover {
   background: var(--fl-bg-hover);
-}
-
-.bk-build-row--ok {
-  border-left-color: var(--fl-status-ok);
-}
-
-.bk-build-row--error {
-  border-left-color: var(--fl-status-error);
-}
-
-.bk-build-row--info {
-  border-left-color: var(--fl-status-info);
-}
-
-.bk-build-row--neutral {
-  border-left-color: var(--fl-status-neutral);
 }
 
 .bk-build-row__main {
@@ -568,14 +550,14 @@ function isRunActive(run: ExecutionRun): boolean {
 
 .bk-build-row__num {
   font-family: var(--fl-font-mono);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--fl-fg-primary);
   flex-shrink: 0;
 }
 
 .bk-build-row__msg {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   color: var(--fl-fg-primary);
   white-space: nowrap;
@@ -586,7 +568,7 @@ function isRunActive(run: ExecutionRun): boolean {
 .bk-build-row__badge {
   padding: 1px 7px;
   border-radius: var(--fl-radius-full);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -628,7 +610,7 @@ function isRunActive(run: ExecutionRun): boolean {
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-subtle);
   color: var(--fl-fg-secondary);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   cursor: pointer;
   transition:
@@ -662,7 +644,7 @@ function isRunActive(run: ExecutionRun): boolean {
   margin: 0;
   padding-left: 23px;
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-status-error);
   white-space: nowrap;
   overflow: hidden;
@@ -680,13 +662,13 @@ function isRunActive(run: ExecutionRun): boolean {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-secondary);
 }
 
 .bk-meta-time {
   font-family: var(--fl-font-mono);
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--fl-fg-muted);
   min-width: 68px;
   text-align: right;
@@ -707,7 +689,7 @@ function isRunActive(run: ExecutionRun): boolean {
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 28px;
+  height: 1.75rem;
   border-radius: var(--fl-radius-sm);
   border: 1px solid var(--fl-border-subtle);
   background: var(--fl-bg-surface);

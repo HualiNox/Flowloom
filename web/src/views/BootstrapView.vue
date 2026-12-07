@@ -667,14 +667,14 @@ onMounted(() => {
 }
 
 .bootstrap-view__title {
-  font-size: 22px;
+  font-size: 1.375rem;
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--fl-fg-primary);
 }
 
 .bootstrap-view__subtitle {
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.5;
   color: var(--fl-fg-secondary);
 }
@@ -691,7 +691,7 @@ onMounted(() => {
   justify-content: center;
   gap: var(--fl-space-2);
   padding: var(--fl-space-6) 0;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   color: var(--fl-fg-secondary);
 }
 
@@ -729,7 +729,7 @@ onMounted(() => {
 }
 
 .bootstrap-view__instance-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
   white-space: nowrap;
 }
@@ -739,7 +739,7 @@ onMounted(() => {
   border-radius: 4px;
   background-color: var(--fl-bg-muted);
   color: var(--fl-fg-secondary);
-  font-size: 11.5px;
+  font-size: 0.71875rem;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 240px;
@@ -756,7 +756,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   width: 36px;
-  height: 36px;
+  height: 2.25rem;
   margin-bottom: var(--fl-space-1);
   border-radius: var(--fl-radius-full);
   background-color: var(--fl-bg-inverse);

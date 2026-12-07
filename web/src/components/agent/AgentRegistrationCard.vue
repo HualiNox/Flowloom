@@ -329,14 +329,14 @@ onUnmounted(() => {
 }
 
 .reg-card__title {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--fl-fg-primary);
 }
 
 .reg-card__subtitle {
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.5;
   color: var(--fl-fg-secondary);
 }
@@ -375,7 +375,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-secondary);
 }
@@ -384,7 +384,7 @@ onUnmounted(() => {
   margin: 0;
   padding: var(--fl-space-3) var(--fl-space-4);
   overflow-x: auto;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.6;
   color: var(--fl-fg-primary);
   word-break: break-all;
@@ -405,7 +405,7 @@ onUnmounted(() => {
 }
 
 .reg-card__field-title {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--fl-fg-muted);
 }
@@ -422,7 +422,7 @@ onUnmounted(() => {
 }
 
 .reg-card__value {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -441,7 +441,7 @@ onUnmounted(() => {
 }
 
 .reg-card__protocol-title {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 600;
   color: var(--fl-fg-primary);
 }
@@ -452,7 +452,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   line-height: 1.55;
   color: var(--fl-fg-secondary);
 }
@@ -469,7 +469,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--fl-fg-muted);
 }
 
