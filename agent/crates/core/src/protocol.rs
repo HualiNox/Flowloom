@@ -22,6 +22,8 @@ pub enum IpcRequest {
     Register { url: String, token: String },
     /// 修改 `{home}/config.toml` 中的设备标签列表。
     UpdateTags { op: TagOperation, tags: Vec<String> },
+    /// 触发 `flowloomd` 优雅退出并使用磁盘上的新二进制重新拉起自身（用于自更新后热重启）。
+    Restart,
 }
 
 /// `flowloomd` 守护进程返回给 CLI 的单行 JSON 响应。
@@ -45,6 +47,8 @@ pub enum IpcResponse {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
     },
+    /// `flowloomd` 已接受重启指令并正在重新拉起自身。
+    Restarting { pid: u32 },
     /// 请求执行失败。
     Error { error: String },
 }
@@ -92,6 +96,22 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<IpcResponse>(&encoded_unchanged).unwrap(),
             unchanged_resp
+        );
+    }
+
+    #[test]
+    fn roundtrips_restart_messages() {
+        let req = IpcRequest::Restart;
+        let encoded = serde_json::to_string(&req).unwrap();
+        assert_eq!(encoded, r#"{"cmd":"restart"}"#);
+        assert_eq!(serde_json::from_str::<IpcRequest>(&encoded).unwrap(), req);
+
+        let resp = IpcResponse::Restarting { pid: 4242 };
+        let encoded_resp = serde_json::to_string(&resp).unwrap();
+        assert_eq!(encoded_resp, r#"{"status":"restarting","pid":4242}"#);
+        assert_eq!(
+            serde_json::from_str::<IpcResponse>(&encoded_resp).unwrap(),
+            resp
         );
     }
 }

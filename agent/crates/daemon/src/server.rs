@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use agent_core::{IpcAddr, IpcListener, IpcRequest, IpcResponse, IpcStream, TagOperation};
+use agent_core::{
+    IpcAddr, IpcError, IpcListener, IpcRequest, IpcResponse, IpcStream, TagOperation,
+};
 use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
 use thiserror::Error;
@@ -37,6 +41,8 @@ const WS_PING_INTERVAL: Duration = Duration::from_secs(20);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const WS_RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_MAX_BACKOFF_SECS: u64 = 30;
+const RESTART_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const RESTART_WAIT_IPC_ENV: &str = "FLOWLOOM_RESTART_WAIT_IPC";
 
 #[derive(Debug, Error)]
 enum DaemonError {
@@ -82,6 +88,12 @@ enum ReconnectWait {
     Reconfigure,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DaemonExit {
+    Shutdown,
+    Restart,
+}
+
 struct DaemonState {
     home: PathBuf,
     /// 串行化配置与密钥文件的读写，保证注册、WS 隧道与心跳读取到一致的磁盘快照。
@@ -96,10 +108,12 @@ struct DaemonState {
     active_ws: RwLock<Option<ActiveWsHandle>>,
     /// 递增生成 WS 帧关联 ID。
     next_frame_id: Arc<AtomicU64>,
+    /// 收到 `IpcRequest::Restart` 后触发守护进程优雅停机并用新二进制重启。
+    restart_tx: watch::Sender<bool>,
 }
 
 impl DaemonState {
-    fn new(home: PathBuf) -> Self {
+    fn new(home: PathBuf, restart_tx: watch::Sender<bool>) -> Self {
         let (ws_generation_tx, _) = watch::channel(0u64);
         Self {
             home,
@@ -109,6 +123,7 @@ impl DaemonState {
             ws_generation_tx,
             active_ws: RwLock::new(None),
             next_frame_id: Arc::new(AtomicU64::new(1)),
+            restart_tx,
         }
     }
 
@@ -149,18 +164,116 @@ pub async fn run() -> ExitCode {
 
 async fn start() -> anyhow::Result<()> {
     let args = Args::parse(env::args_os()).context("failed to parse CLI arguments")?;
+    let startup_exe = resolve_startup_exe()?;
+    let startup_args: Vec<OsString> = env::args_os().skip(1).collect();
+    if let Some(install_dir) = startup_exe.parent() {
+        cleanup_stale_update_files(install_dir);
+    }
+
     let addr = IpcAddr::resolve_default();
-    let listener = IpcListener::bind(&addr)
+    let wait_for_restart = env::var_os(RESTART_WAIT_IPC_ENV).is_some();
+    let listener = bind_listener(&addr, wait_for_restart)
         .await
         .with_context(|| format!("failed to bind IPC address {addr}"))?;
 
     tracing::info!("flowloomd started");
-    serve(listener, args.home).await
+    match serve(listener, args.home).await? {
+        DaemonExit::Shutdown => Ok(()),
+        DaemonExit::Restart => exec_or_respawn_daemon(&startup_exe, &startup_args),
+    }
 }
 
-/// 运行守护进程监听循环、WS 主连接隧道与后台心跳任务，直到收到退出信号。
-pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<()> {
-    let state = Arc::new(DaemonState::new(home));
+fn resolve_startup_exe() -> anyhow::Result<PathBuf> {
+    let exe = env::current_exe().context("failed to resolve current executable path")?;
+    Ok(normalize_exe_path(exe))
+}
+
+fn normalize_exe_path(exe: PathBuf) -> PathBuf {
+    let raw = exe.to_string_lossy();
+    if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+        PathBuf::from(stripped)
+    } else {
+        exe
+    }
+}
+
+fn cleanup_stale_update_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let is_stale_backup = (name_str.starts_with(".flowloom.")
+            || name_str.starts_with(".flowloomd."))
+            && (name_str.contains(".old.") || name_str.ends_with(".tmp"));
+        if is_stale_backup {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+async fn bind_listener(addr: &IpcAddr, wait_for_restart: bool) -> Result<IpcListener, IpcError> {
+    if !wait_for_restart {
+        return IpcListener::bind(addr).await;
+    }
+
+    for attempt in 0..30 {
+        match IpcListener::bind(addr).await {
+            Ok(listener) => return Ok(listener),
+            Err(IpcError::AlreadyInUse(_)) if attempt < 29 => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    IpcListener::bind(addr).await
+}
+
+fn exec_or_respawn_daemon(exe: &Path, args: &[OsString]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let err = std::process::Command::new(exe).args(args).exec();
+        Err(anyhow::Error::new(err)).with_context(|| {
+            format!(
+                "failed to re-exec updated flowloomd binary at {}",
+                exe.display()
+            )
+        })
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args)
+            .env(RESTART_WAIT_IPC_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        cmd.spawn().with_context(|| {
+            format!(
+                "failed to spawn updated flowloomd binary at {}",
+                exe.display()
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// 运行守护进程监听循环、WS 主连接隧道与后台心跳任务，直到收到退出或重启信号。
+async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<DaemonExit> {
+    let (restart_tx, mut restart_rx) = watch::channel(false);
+    let state = Arc::new(DaemonState::new(home, restart_tx));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let ws_handle = tokio::spawn(run_ws_loop(Arc::clone(&state), shutdown_rx.clone()));
     let heartbeat_handle = tokio::spawn(run_heartbeat_loop(Arc::clone(&state), shutdown_rx));
@@ -168,11 +281,17 @@ pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<(
     let shutdown = wait_for_shutdown();
     tokio::pin!(shutdown);
 
-    loop {
+    let exit_action = loop {
         tokio::select! {
             _ = &mut shutdown => {
                 tracing::info!("shutting down flowloomd");
-                break;
+                break DaemonExit::Shutdown;
+            }
+            changed = restart_rx.changed() => {
+                if changed.is_ok() && *restart_rx.borrow() {
+                    tracing::info!("restarting flowloomd with updated binary");
+                    break DaemonExit::Restart;
+                }
             }
             accepted = listener.accept() => {
                 match accepted {
@@ -190,12 +309,14 @@ pub async fn serve(mut listener: IpcListener, home: PathBuf) -> anyhow::Result<(
                 }
             }
         }
-    }
+    };
 
+    // 先关闭并释放 IPC 监听器，避免在 WS/心跳收尾期间旧实例继续截留客户端探测请求或占住管道。
+    drop(listener);
     let _ = shutdown_tx.send(true);
-    let _ = ws_handle.await;
-    let _ = heartbeat_handle.await;
-    Ok(())
+    let _ = tokio::time::timeout(RESTART_SHUTDOWN_TIMEOUT, ws_handle).await;
+    let _ = tokio::time::timeout(RESTART_SHUTDOWN_TIMEOUT, heartbeat_handle).await;
+    Ok(exit_action)
 }
 
 async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow::Result<()> {
@@ -204,6 +325,7 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
 
     while let Some(line) = lines.next_line().await? {
         let trimmed = line.trim();
+        let mut trigger_restart = false;
         let reply = if trimmed == "ping" {
             "pong".to_string()
         } else {
@@ -215,6 +337,12 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
                 Ok(IpcRequest::UpdateTags { op, tags }) => {
                     handle_update_tags(&state, op, tags).await
                 }
+                Ok(IpcRequest::Restart) => {
+                    trigger_restart = true;
+                    IpcResponse::Restarting {
+                        pid: std::process::id(),
+                    }
+                }
                 Err(err) => IpcResponse::Error {
                     error: format!("invalid IPC command: {err}"),
                 },
@@ -225,6 +353,13 @@ async fn handle_connection(stream: IpcStream, state: Arc<DaemonState>) -> anyhow
         writer.write_all(reply.as_bytes()).await?;
         writer.write_all(b"\n").await?;
         writer.flush().await?;
+
+        if trigger_restart {
+            drop(writer);
+            drop(lines);
+            let _ = state.restart_tx.send(true);
+            break;
+        }
     }
 
     Ok(())
@@ -993,5 +1128,95 @@ async fn wait_for_shutdown() {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_deleted_linux_exe_suffix_and_cleans_stale_backups() {
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/flowloomd (deleted)")),
+            PathBuf::from("/usr/local/bin/flowloomd")
+        );
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/flowloomd")),
+            PathBuf::from("/usr/local/bin/flowloomd")
+        );
+
+        let dir = env::temp_dir().join(format!("flowloom-daemon-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let keep_cli = dir.join("flowloom");
+        let keep_daemon = dir.join("flowloomd");
+        let keep_other = dir.join("other.old.1");
+        let stale_old = dir.join(".flowloomd.old.1234");
+        let stale_tmp = dir.join(".flowloom.update.1234.tmp");
+
+        for p in [&keep_cli, &keep_daemon, &keep_other, &stale_old, &stale_tmp] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        cleanup_stale_update_files(&dir);
+
+        assert!(keep_cli.exists());
+        assert!(keep_daemon.exists());
+        assert!(keep_other.exists());
+        assert!(!stale_old.exists());
+        assert!(!stale_tmp.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ipc_restart_acknowledges_pid_and_exits_serve_with_restart() {
+        let dir = env::temp_dir().join(format!("flowloom-daemon-restart-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        #[cfg(unix)]
+        let addr = IpcAddr::UnixSocket(dir.join("daemon.sock"));
+        #[cfg(windows)]
+        let addr = IpcAddr::NamedPipe(format!(
+            r"\\.\pipe\flowloom-daemon-test-{}",
+            std::process::id()
+        ));
+
+        let listener = IpcListener::bind(&addr).await.unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let server_task = tokio::spawn(serve(listener, home));
+
+        let mut client = IpcStream::connect(&addr).await.unwrap();
+        let req = serde_json::to_string(&IpcRequest::Restart).unwrap();
+        client.write_all(req.as_bytes()).await.unwrap();
+        client.write_all(b"\n").await.unwrap();
+        client.flush().await.unwrap();
+
+        let mut line = String::new();
+        BufReader::new(&mut client)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let resp: IpcResponse = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            resp,
+            IpcResponse::Restarting {
+                pid: std::process::id()
+            }
+        );
+
+        let exit = server_task.await.unwrap().unwrap();
+        assert_eq!(exit, DaemonExit::Restart);
+
+        #[cfg(unix)]
+        if let IpcAddr::UnixSocket(sock) = &addr {
+            assert!(!sock.exists());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
