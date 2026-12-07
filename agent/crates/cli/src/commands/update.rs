@@ -2701,8 +2701,9 @@ mod tests {
         let daemon_task = tokio::spawn(async move {
             let stream = old_listener.accept().await.unwrap();
             let (reader, mut writer) = tokio::io::split(stream);
+            let mut reader = BufReader::new(reader);
             let mut line = String::new();
-            BufReader::new(reader).read_line(&mut line).await.unwrap();
+            reader.read_line(&mut line).await.unwrap();
             let req: IpcRequest = serde_json::from_str(line.trim()).unwrap();
             assert_eq!(req, IpcRequest::Restart);
 
@@ -2711,9 +2712,23 @@ mod tests {
             writer.write_all(b"\n").await.unwrap();
             writer.flush().await.unwrap();
             drop(writer);
+            drop(reader);
             drop(old_listener);
 
-            let mut new_listener = IpcListener::bind(&server_addr).await.unwrap();
+            // Windows 命名管道需等客户端读取响应并关闭句柄后才能以 first_pipe_instance 重新绑定。
+            let mut new_listener = {
+                let mut attempt = 0usize;
+                loop {
+                    match IpcListener::bind(&server_addr).await {
+                        Ok(listener) => break listener,
+                        Err(agent_core::IpcError::AlreadyInUse(_)) if attempt < 49 => {
+                            attempt += 1;
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        Err(err) => panic!("failed to rebind IPC listener: {err}"),
+                    }
+                }
+            };
             let stream = new_listener.accept().await.unwrap();
             let (reader, mut writer) = tokio::io::split(stream);
             let mut line = String::new();
