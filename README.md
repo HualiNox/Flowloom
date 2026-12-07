@@ -5,6 +5,21 @@
 
 Flowloom 是一个面向跨平台主机设备编排、远程终端与声明式流水线执行的轻量级控制系统，包含 **Core 控制端（Kotlin / Spring Boot）**、**Agent 终端代理与 CLI（Rust）** 以及 **Web 管理控制台（Vue 3 / TypeScript）**。
 
+## 快速下载
+
+> 最新版本的所有安装包、镜像与校验文件均可在 [GitHub Releases（Latest）](https://github.com/HualiNox/Flowloom/releases/latest) 获取（含 [SHA256SUMS.txt](https://github.com/HualiNox/Flowloom/releases/latest/download/SHA256SUMS.txt)）。
+
+| 组件 / 平台                               | 架构 / 形式              | 下载与获取方式                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Web 管理控制台**                        | 在线托管 / 容器 / 静态包 | [打开 GitHub Pages 控制台](https://hualinox.github.io/Flowloom/) · `ghcr.io/hualinox/flowloom-web:latest` · [flowloom-web-\<version\>.tar.gz](https://github.com/HualiNox/Flowloom/releases/latest)                                                                                                                                                |
+| **Core 控制端**                           | 容器 / Java 25 JAR       | `ghcr.io/hualinox/flowloom-core:latest` · [flowloom-core-\<version\>.jar](https://github.com/HualiNox/Flowloom/releases/latest)                                                                                                                                                                                                                    |
+| **Agent · Linux (Debian / Ubuntu)**       | `amd64` / `arm64`        | [flowloom-agent\_\<version\>-1\_amd64.deb](https://github.com/HualiNox/Flowloom/releases/latest) · [flowloom-agent\_\<version\>-1\_arm64.deb](https://github.com/HualiNox/Flowloom/releases/latest)                                                                                                                                                |
+| **Agent · Linux (RHEL / Fedora / Rocky)** | `x86_64` / `aarch64`     | [flowloom-agent-\<version\>-1.x86\_64.rpm](https://github.com/HualiNox/Flowloom/releases/latest) · [flowloom-agent-\<version\>-1.aarch64.rpm](https://github.com/HualiNox/Flowloom/releases/latest)                                                                                                                                                |
+| **Agent · Linux (Arch)**                  | `x86_64` / `aarch64`     | [flowloom-agent-\<version\>-1-x86\_64.pkg.tar.zst](https://github.com/HualiNox/Flowloom/releases/latest) · [flowloom-agent-\<version\>-1-aarch64.pkg.tar.zst](https://github.com/HualiNox/Flowloom/releases/latest) · [PKGBUILD](https://github.com/HualiNox/Flowloom/releases/latest/download/PKGBUILD)                                           |
+| **Agent · Linux (通用二进制 / 容器)**     | `x86_64` / `arm64`       | [linux-x86\_64.tar.gz](https://github.com/HualiNox/Flowloom/releases/latest) · [linux-arm64.tar.gz](https://github.com/HualiNox/Flowloom/releases/latest) · `ghcr.io/hualinox/flowloom-agent:latest`                                                                                                                                               |
+| **Agent · macOS**                         | Apple Silicon / Intel    | `brew install HualiNox/tap/flowloom-agent` · [macos-arm64.tar.gz](https://github.com/HualiNox/Flowloom/releases/latest) · [macos-x86\_64.tar.gz](https://github.com/HualiNox/Flowloom/releases/latest) · [flowloom-agent.rb](https://github.com/HualiNox/Flowloom/releases/latest/download/flowloom-agent.rb)                                      |
+| **Agent · Windows**                       | `x86_64`                 | [windows-x86\_64.msi](https://github.com/HualiNox/Flowloom/releases/latest) · [windows-x86\_64.zip](https://github.com/HualiNox/Flowloom/releases/latest) · [Scoop (flowloom-agent.json)](https://github.com/HualiNox/Flowloom/releases/latest/download/flowloom-agent.json) · [WinGet 清单](https://github.com/HualiNox/Flowloom/releases/latest) |
+
 ## Docker 快速部署（Core 控制端）
 
 仓库根目录的 [docker-compose.yml](./docker-compose.yml) 仅用于启动 **Flowloom Core 控制端**（数据库类型选择与连接、管理员初始化及 Agent 注册均在启动后通过控制台引导完成，无需预先配置数据库服务）。
@@ -60,36 +75,84 @@ docker exec flowloom-core sh -c 'cat /data/secrets/initialAdminPassword && echo'
 1. **打开 Web 控制台**：可直接使用托管在 GitHub Pages 的静态控制台（`https://hualinox.github.io/Flowloom/`），在底部「API 地址」填入 Core 的访问地址（如 `http://localhost:8080` 或反向代理后的 HTTPS 域名）完成引导与登录；如需自托管前端，也可单独运行 `ghcr.io/hualinox/flowloom-web:latest`（通过 `CORE_UPSTREAM` 指向 Core 地址）。
 2. **接入 Agent 节点**：在目标主机按下方方式安装并注册 Agent；如需以容器运行 Agent，也可使用 `ghcr.io/hualinox/flowloom-agent:latest`（支持通过 `FLOWLOOM_CORE_URL`、`FLOWLOOM_REGISTER_TOKEN`、`FLOWLOOM_AGENT_TAGS` 自动注册并绑定标签）。
 
-## Agent 安装与守护进程管理
+## Setup
 
-每次发布均会在 GitHub Release 提供多平台压缩包与包管理器产物（含 `SHA256SUMS.txt`）。
-
-### Linux（systemd 发行版：`amd64` / `arm64`）
-
-提供 `.deb`（Debian / Ubuntu）、`.rpm`（RHEL / Fedora / CentOS / Rocky）、`.pkg.tar.zst`（Arch Linux）与 `PKGBUILD`，安装包内置 `flowloomd.service` 并通过 `systemd` 自动启用与托管 `flowloomd`（数据目录 `/var/lib/flowloom`，配置文件 `/etc/default/flowloom`）：
+每次发布均会在 [GitHub Releases](https://github.com/HualiNox/Flowloom/releases) 提供多平台压缩包、系统安装包、包管理器清单与 `SHA256SUMS.txt` 校验文件。安装 Agent 前可先选定下载**最新版**或**指定历史版本**：
 
 ```bash
-# Debian / Ubuntu
-sudo apt install ./flowloom-agent_<version>_amd64.deb
+# Linux / macOS：方式 A —— 获取最新版版本号
+VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}\n' https://github.com/HualiNox/Flowloom/releases/latest | sed 's|.*/tag/v||')
 
-# Fedora / RHEL / Rocky
-sudo dnf install ./flowloom-agent-<version>-1.x86_64.rpm
+# Linux / macOS：方式 B —— 指定历史版本（全部版本见 Releases 页面，例如 1.0.1）
+# VERSION=1.0.1
 
-# Arch Linux
-sudo pacman -U ./flowloom-agent-<version>-1-x86_64.pkg.tar.zst
+# 可选：下载校验文件并在下载安装包后核对 SHA256
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/SHA256SUMS.txt"
+```
 
-# 查看服务状态并注册到 Core
+```powershell
+# Windows (PowerShell)：方式 A —— 获取最新版版本号
+$VERSION = (Invoke-RestMethod https://api.github.com/repos/HualiNox/Flowloom/releases/latest).tag_name.TrimStart('v')
+
+# Windows (PowerShell)：方式 B —— 指定历史版本（例如 1.0.1）
+# $VERSION = "1.0.1"
+```
+
+### Linux（systemd 发行版 / 通用二进制：`amd64` / `arm64`）
+
+提供 `.deb`（Debian / Ubuntu）、`.rpm`（RHEL / Fedora / CentOS / Rocky）、`.pkg.tar.zst`（Arch Linux）与通用 `.tar.gz` 二进制包。系统安装包内置 `flowloomd.service`，安装后自动通过 `systemd` 启用与托管 `flowloomd`（数据目录 `/var/lib/flowloom`，配置文件 `/etc/default/flowloom`）：
+
+```bash
+# 1. 下载并安装对应发行版软件包（使用上方已设置的 $VERSION，支持最新版与历史版本）
+# Debian / Ubuntu（amd64 / arm64）
+ARCH=$(dpkg --print-architecture)
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent_${VERSION}-1_${ARCH}.deb"
+sudo apt install "./flowloom-agent_${VERSION}-1_${ARCH}.deb"
+
+# Fedora / RHEL / Rocky（x86_64 / aarch64）
+ARCH=$(uname -m)
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent-${VERSION}-1.${ARCH}.rpm"
+sudo dnf install "./flowloom-agent-${VERSION}-1.${ARCH}.rpm"
+
+# Arch Linux（x86_64 / aarch64）
+ARCH=$(uname -m)
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent-${VERSION}-1-${ARCH}.pkg.tar.zst"
+sudo pacman -U "./flowloom-agent-${VERSION}-1-${ARCH}.pkg.tar.zst"
+
+# 通用二进制压缩包（适用于非 systemd 环境或手动部署至 /usr/local/bin）
+ARCH=$(uname -m | sed 's/aarch64/arm64/')
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent-${VERSION}-linux-${ARCH}.tar.gz"
+tar -xzf "flowloom-agent-${VERSION}-linux-${ARCH}.tar.gz"
+sudo install -m 0755 flowloom flowloomd /usr/local/bin/
+
+# 2. 可选：校验下载产物 SHA256
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
+# 3. 查看服务状态并注册到 Core
 sudo systemctl status flowloomd
 sudo flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
 ```
 
-### macOS（Homebrew Tap：Apple Silicon & Intel）
+### macOS（Homebrew Tap / 二进制包：Apple Silicon & Intel）
 
-macOS 通过 Homebrew Tap 分发双架构产物并使用 `brew services` 管理守护进程（Release 同时附带生成的 `flowloom-agent.rb`；在仓库 Secrets 配置 `HOMEBREW_TAP_TOKEN` 后会在发布时自动同步至 `HualiNox/homebrew-tap`）：
+macOS 支持通过 Homebrew Tap 安装并由 `brew services` 管理守护进程（在仓库 Secrets 配置 `HOMEBREW_TAP_TOKEN` 后会在发布时自动同步至 `HualiNox/homebrew-tap`），也可直接下载最新版或历史版本的 `flowloom-agent.rb` 与 `.tar.gz` 压缩包：
 
 ```bash
+# 方式 1：通过 Homebrew Tap 安装最新版
 brew tap HualiNox/tap
 brew install flowloom-agent
+
+# 方式 2：通过指定版本 Release 中的 Formula 安装（支持最新版或历史版本，先设置 $VERSION）
+# brew install "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent.rb"
+
+# 方式 3：下载 .tar.gz 二进制包手动安装（arm64 / x86_64，支持最新版与历史版本）
+ARCH=$(uname -m)
+curl -fsSLO "https://github.com/HualiNox/Flowloom/releases/download/v${VERSION}/flowloom-agent-${VERSION}-macos-${ARCH}.tar.gz"
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt # 可选校验（需先下载 SHA256SUMS.txt）
+tar -xzf "flowloom-agent-${VERSION}-macos-${ARCH}.tar.gz"
+sudo install -m 0755 flowloom flowloomd /usr/local/bin/
+
+# 通过 Homebrew 托管守护进程并注册到 Core
 brew services start flowloom-agent
 flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
 ```
@@ -97,18 +160,46 @@ flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
 ### Windows（`.msi` / `.zip` / Scoop / WinGet）
 
 - **安装包 / 压缩包**：提供 `flowloom-agent-<version>-windows-x86_64.msi`（自动安装至 `C:\Program Files\Flowloom` 并加入系统 `PATH`）与便携版 `.zip`。
-- **包管理器清单**：Release 附件自动生成 `flowloom-agent.json`（Scoop）与 `HualiNox.FlowloomAgent*.yaml`（WinGet Portable）清单，可直接用于本地安装或同步至对应软件源。
-- **后台运行建议**：可通过计划任务在当前用户登录时静默拉起 `flowloomd`，再在同一用户终端执行注册：
+- **包管理器清单**：Release 附件自动生成 `flowloom-agent.json`（Scoop）与 `HualiNox.FlowloomAgent*.yaml`（WinGet Portable）清单，支持安装最新版或指定历史版本。
+- **下载、安装与后台守护进程配置**：
 
 ```powershell
-# 注册登录后后台自动启动的计划任务（也可先直接启动测试）
+# 1. 下载并安装 MSI（使用上方已设置的 $VERSION，支持最新版与历史版本）
+Invoke-WebRequest "https://github.com/HualiNox/Flowloom/releases/download/v$VERSION/flowloom-agent-$VERSION-windows-x86_64.msi" -OutFile "flowloom-agent-$VERSION.msi"
+Start-Process msiexec.exe -ArgumentList "/i `"$PWD\flowloom-agent-$VERSION.msi`"" -Wait
+
+# 或下载便携版 ZIP 并解压
+# Invoke-WebRequest "https://github.com/HualiNox/Flowloom/releases/download/v$VERSION/flowloom-agent-$VERSION-windows-x86_64.zip" -OutFile "flowloom-agent-$VERSION.zip"
+# Expand-Archive "flowloom-agent-$VERSION.zip" -DestinationPath "$env:LOCALAPPDATA\Flowloom\bin" -Force
+
+# 或使用 Scoop 安装（最新版 / 指定历史版本）
+# scoop install https://github.com/HualiNox/Flowloom/releases/latest/download/flowloom-agent.json
+# scoop install "https://github.com/HualiNox/Flowloom/releases/download/v$VERSION/flowloom-agent.json"
+
+# 2. 注册登录后后台自动启动的计划任务（也可先直接启动测试）
 $action = New-ScheduledTaskAction -Execute "flowloomd.exe" -Argument "--home `"$env:LOCALAPPDATA\Flowloom`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 Register-ScheduledTask -TaskName "FlowloomAgent" -Action $action -Trigger $trigger
 Start-ScheduledTask -TaskName "FlowloomAgent"
 
-# 注册到 Flowloom Core
+# 3. 注册到 Flowloom Core
 flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
+```
+
+### Docker（容器运行 Agent）
+
+如需以容器方式接入主机或测试环境，可直接拉取最新版（`:latest`）或指定历史版本标签（如 `:1.0.1`）：
+
+```bash
+# 拉取最新版或历史版本镜像
+docker pull ghcr.io/hualinox/flowloom-agent:latest
+# docker pull ghcr.io/hualinox/flowloom-agent:1.0.1
+
+docker run -d --name flowloom-agent \
+  -v flowloom_agent_data:/data \
+  -e FLOWLOOM_CORE_URL=<CORE_URL> \
+  -e FLOWLOOM_REGISTER_TOKEN=<REGISTER_TOKEN> \
+  ghcr.io/hualinox/flowloom-agent:latest
 ```
 
 ## 文档目录
