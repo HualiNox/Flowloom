@@ -110,7 +110,9 @@ function formatVariableDocs(item: WorkflowEditorVariableEntry): string {
 }
 
 function formatBuiltinEnvDocs(item: WorkflowBuiltinEnvDescriptor): string {
-  const tag = item.optional ? '**[runtimeEnv · 可选]**' : '**[runtimeEnv · 内置]**';
+  const tag = item.optional
+    ? '**[runtimeEnv · 可选]**'
+    : '**[runtimeEnv · 内置]**';
   return `${tag}\n\n${item.description}`;
 }
 
@@ -133,7 +135,9 @@ function findMatchedStringArgAtColumn(
   colIndex: number,
   pattern: RegExp,
 ): {key: string; startCol: number; endCol: number} | null {
-  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const flags = pattern.flags.includes('g')
+    ? pattern.flags
+    : `${pattern.flags}g`;
   const globalRegex = new RegExp(pattern.source, flags);
   let match: RegExpExecArray | null = globalRegex.exec(lineText);
   while (match !== null) {
@@ -231,7 +235,9 @@ function registerWorkflowLanguageProviders(): void {
 
       // 3. triggerTask('...') / ctx.triggerTask('...')
       const triggerMatch =
-        /(?:^|[^\w$])(?:ctx\.)?triggerTask\(\s*(['"])([^'"]*)$/.exec(linePrefix);
+        /(?:^|[^\w$])(?:ctx\.)?triggerTask\(\s*(['"])([^'"]*)$/.exec(
+          linePrefix,
+        );
       if (triggerMatch) {
         const typed = triggerMatch[2] ?? '';
         const range: monaco.IRange = {
@@ -482,9 +488,22 @@ export function ensureMonacoSetup(): void {
       'editorIndentGuide.activeBackground1': '#8c959f',
       'editorSuggestWidget.background': '#ffffff',
       'editorSuggestWidget.border': '#d7dfdc',
-      'editorSuggestWidget.selectedBackground': '#f3f4f6',
+      'editorSuggestWidget.foreground': '#1f2328',
+      'editorSuggestWidget.selectedBackground': '#e6f2f0',
+      'editorSuggestWidget.selectedForeground': '#111414',
+      'editorSuggestWidget.selectedIconForeground': '#0f766e',
+      'editorSuggestWidget.highlightForeground': '#0f766e',
+      'editorSuggestWidget.focusHighlightForeground': '#115e59',
+      'editorSuggestWidget.focusOutline': '#0f766e38',
+      'editorSuggestWidgetStatus.foreground': '#646e6e',
+      'list.hoverBackground': '#f1f3f2',
+      'list.hoverForeground': '#111414',
       'editorHoverWidget.background': '#ffffff',
       'editorHoverWidget.border': '#d7dfdc',
+      'editorHoverWidget.foreground': '#1f2328',
+      'editorHoverWidget.statusBarBackground': '#f1f3f2',
+      'editorHoverWidget.highlightForeground': '#0f766e',
+      'widget.shadow': '#1118181a',
     },
   });
 
@@ -541,9 +560,22 @@ export function ensureMonacoSetup(): void {
       'editorIndentGuide.activeBackground1': '#4c575c',
       'editorSuggestWidget.background': '#15181a',
       'editorSuggestWidget.border': '#2b3236',
-      'editorSuggestWidget.selectedBackground': '#1f2629',
+      'editorSuggestWidget.foreground': '#e6edf3',
+      'editorSuggestWidget.selectedBackground': '#1b3130',
+      'editorSuggestWidget.selectedForeground': '#f3f5f4',
+      'editorSuggestWidget.selectedIconForeground': '#2dd4bf',
+      'editorSuggestWidget.highlightForeground': '#2dd4bf',
+      'editorSuggestWidget.focusHighlightForeground': '#5eead4',
+      'editorSuggestWidget.focusOutline': '#2dd4bf40',
+      'editorSuggestWidgetStatus.foreground': '#8a9594',
+      'list.hoverBackground': '#1f2427',
+      'list.hoverForeground': '#f3f5f4',
       'editorHoverWidget.background': '#15181a',
       'editorHoverWidget.border': '#2b3236',
+      'editorHoverWidget.foreground': '#e6edf3',
+      'editorHoverWidget.statusBarBackground': '#1b2022',
+      'editorHoverWidget.highlightForeground': '#2dd4bf',
+      'widget.shadow': '#00000080',
     },
   });
 }
