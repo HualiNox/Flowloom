@@ -227,6 +227,23 @@ Start-ScheduledTask -TaskName "FlowloomAgent"
 flowloom register --url <CORE_URL> --token <REGISTER_TOKEN>
 ```
 
+### 自更新（CLI 与守护进程）
+
+已安装的 Agent 可直接通过 `flowloom update`（别名 `upgrade`）从 GitHub Releases 自动下载对应平台的二进制包、校验 `SHA256SUMS.txt` 并原子替换 `flowloom` / `flowloomd`，随后热重启运行中的守护进程：
+
+```bash
+# 仅检查是否有可用新版本
+flowloom update --check
+
+# 更新至最新稳定版并自动重启运行中的 flowloomd
+flowloom update
+
+# 切换或固定到指定版本（支持升级与降级；安装至系统目录时需使用 sudo / 管理员终端）
+flowloom update --version 1.0.2
+```
+
+> 通过 Homebrew（`brew upgrade flowloom-agent`）、Scoop（`scoop update flowloom-agent`）或 Docker 容器安装的节点默认会提示使用对应升级方式（如需强行原地替换可附加 `--force`）。
+
 ### Docker（容器运行 Agent）
 
 **拉取并启动最新版**：

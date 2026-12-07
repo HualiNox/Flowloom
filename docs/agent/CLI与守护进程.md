@@ -8,15 +8,15 @@
 
 Flowloom Agent 采用 Rust 2024 Edition（`resolver = "3"`）单工作区多 Crate 组织，位于 [agent/Cargo.toml](../../agent/Cargo.toml)（统一版本 `1.0.0`）：
 
-| Crate 目录 | 包名 (`package.name`) | 库 / 二进制产物 | 核心职责 |
-| :--- | :--- | :--- | :--- |
-| `crates/core` | `core` | 库 `agent_core` | 共享本地 IPC 协议模型（`IpcRequest` / `IpcResponse`）、跨平台 IPC 地址解析与异步传输抽象（Unix Domain Socket / Windows Named Pipe）、`IpcError` |
-| `crates/cli` | `cli` | 二进制 `flowloom`（及内部库） | 用户命令行入口：解析 `register` 与 `tag` 子命令，连接本地 `flowloomd` 并打印结果 |
-| `crates/daemon` | `daemon` | 二进制 `flowloomd`（及内部库） | 常驻守护进程：维护本地 Home 目录与设备密钥对、监听本地 IPC 服务、维持加密 WS 主通道、提供 OS 原生鉴权远程终端，并运行内嵌 Boa JS / 多线程 DAG 工作流与 `shell` 执行引擎 |
+| Crate 目录      | 包名 (`package.name`) | 库 / 二进制产物                | 核心职责                                                                                                                                                                |
+| :-------------- | :-------------------- | :----------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/core`   | `core`                | 库 `agent_core`                | 共享本地 IPC 协议模型（`IpcRequest` / `IpcResponse`）、跨平台 IPC 地址解析与异步传输抽象（Unix Domain Socket / Windows Named Pipe）、`IpcError`                         |
+| `crates/cli`    | `cli`                 | 二进制 `flowloom`（及内部库）  | 用户命令行入口：解析 `register`、`tag` 与 `update` 子命令，连接本地 `flowloomd` 或 GitHub Releases 并输出结果                                                           |
+| `crates/daemon` | `daemon`              | 二进制 `flowloomd`（及内部库） | 常驻守护进程：维护本地 Home 目录与设备密钥对、监听本地 IPC 服务、维持加密 WS 主通道、提供 OS 原生鉴权远程终端，并运行内嵌 Boa JS / 多线程 DAG 工作流与 `shell` 执行引擎 |
 
 ```mermaid
 flowchart LR
-    User["运维人员 / 脚本"] -->|"flowloom register / tag"| CLI["flowloom (crates/cli)"]
+    User["运维人员 / 脚本"] -->|"flowloom register / tag / update"| CLI["flowloom (crates/cli)"]
     CLI -->|"本地 IPC (行分隔 JSON)"| Daemon["flowloomd (crates/daemon)"]
     CoreLib["agent_core (crates/core)"] -.->|"IPC 协议与传输抽象"| CLI
     CoreLib -.->|"IPC 协议与传输抽象"| Daemon
@@ -28,7 +28,7 @@ flowchart LR
 
 ## 2. `flowloom` CLI 命令行接口
 
-入口定义在 [main.rs](../../agent/crates/cli/src/main.rs)、[lib.rs](../../agent/crates/cli/src/lib.rs) 与 [args.rs](../../agent/crates/cli/src/args.rs)，支持以下子命令：
+入口定义在 [main.rs](../../agent/crates/cli/src/main.rs)、[lib.rs](../../agent/crates/cli/src/lib.rs) 与 [args.rs](../../agent/crates/cli/src/args.rs)，支持 `--version` 以及以下子命令：
 
 ### 2.1 设备注册：`flowloom register`
 
@@ -64,6 +64,32 @@ flowloom tag replace <TAG>...
   - `set` / `replace` 要求至少传入一个标签，或显式指定 `--clear`（`--clear` 与位置参数互斥）。
 - **执行流程**（[tag.rs](../../agent/crates/cli/src/commands/tag.rs)）：构造 `IpcRequest::UpdateTags { op, tags }` 发送至 `flowloomd`，并根据返回的新标签列表及变更集合 `changed` 输出语义化提示。
 
+### 2.3 自更新与守护进程热重启：`flowloom update`
+
+```bash
+# 仅检查是否有可用新版本
+flowloom update --check
+
+# 更新至最新稳定版本，并热重启运行中的 flowloomd（别名 upgrade）
+flowloom update
+flowloom upgrade
+
+# 切换或固定到指定版本（支持升级与降级）
+flowloom update --version 1.0.2
+
+# 强制重装当前版本或跳过包管理器/容器保护检查；或更新后暂不重启守护进程
+flowloom update --force --no-restart
+```
+
+- **版本解析与校验**（[update.rs](../../agent/crates/cli/src/commands/update.rs)）：
+  - 默认优先请求 GitHub Releases API（`releases/latest`），失败时自动回退至 `releases/latest` 重定向解析；支持 `--version` 指定特定版本。
+  - 强制下载对应版本的 `SHA256SUMS.txt` 并对目标平台压缩包（Linux/macOS `.tar.gz`、Windows `.zip`）执行 SHA-256 校验，拒绝校验缺失或不匹配的产物。
+- **安装环境保护**：
+  - 检测到容器环境（`/.dockerenv` 或 `FLOWLOOM_AGENT_IN_DOCKER`）、Homebrew Cellar 或 Scoop 目录时默认提示使用对应升级方式并退出；传入 `--force` 可显式覆盖。
+- **原子替换与热重启**：
+  - 在同目录写入 `.flowloom*.tmp` 临时文件后原子替换 `flowloom` 与同目录的 `flowloomd`（失败时回滚；Windows 通过 `.old.<pid>` 改名交换以绕过运行中可执行文件占用锁）。
+  - 替换完成后（未传入 `--no-restart`）发送 `IpcRequest::Restart` 触发运行中的 `flowloomd` 热重启，并轮询 `IpcRequest::Ping` 等待新实例就绪。
+
 ---
 
 ## 3. `flowloomd` 守护进程运行机制
@@ -82,7 +108,7 @@ flowloomd --home <DIR>
 
 ### 3.2 并发模型、WS 主通道与状态同步策略
 
-`flowloomd` 启动后绑定本地 IPC 监听地址并协作运行：
+`flowloomd` 启动后记录初始可执行文件路径与启动参数（去除 Linux 覆盖替换后 `/proc/self/exe` 可能附带的 ` (deleted)` 后缀），并清理同目录残留的 `.flowloom*.old.*` / `.tmp` 更新文件，随后绑定本地 IPC 监听地址并协作运行：
 
 1. **IPC Server Loop**：接受来自 `flowloom` CLI 的本地连接，串行处理单条行分隔请求。为避免并发修改本地配置或产生竞态，守护进程内部使用 `Arc<Mutex<()>>`（`config_lock`）保护本地注册与配置写入。
 2. **加密 WebSocket 主通道（[api/ws.rs](../../agent/crates/daemon/src/api/ws.rs)）**：
@@ -92,7 +118,7 @@ flowloomd --home <DIR>
    - 借助 `tokio::sync::Notify` 实现**即时唤醒**：当设备注册成功或 `tag` 更新导致本地标签变化时立即同步。
    - **磁盘为权威来源（Authoritative Source）**：每次读取 `{home}/config.toml` 与 `{home}/keys/`；若尚未注册则跳过上报等待唤醒。
    - **系统监控状态复用**：`SystemMonitor`（基于 `sysinfo`）在守护进程生命周期内持久化复用，以便连续计算 CPU 使用率增量与网卡收发速率。
-   - **优雅退出**：监听 `Ctrl+C`（及 Unix `SIGTERM`），清理连接并在 `IpcListener::Drop` 中移除本地 Socket 文件。
+   - **优雅退出与热重启**：监听 `Ctrl+C`（及 Unix `SIGTERM`）实现优雅停机并在 `IpcListener::Drop` 中移除本地 Socket 文件；收到 `IpcRequest::Restart` 后先响应 `Restarting { pid }` 并立即关闭 IPC 监听、在最多 5 秒内收尾 WS 与心跳任务，随后在 Unix 通过 `exec()` 原地替换进程映像（保持 PID 不变以兼容 `systemd` / `brew services`），在 Windows 以无窗口后台分离进程重新拉起并通过 `FLOWLOOM_RESTART_WAIT_IPC` 重试绑定命名管道。
 
 ---
 
@@ -122,11 +148,11 @@ flowloomd --home <DIR>
 
 由 [`IpcAddr::resolve_default()`](../../agent/crates/core/src/ipc/addr.rs) 自动解析当前用户会话隔离的本地地址，无需用户手工指定 `--socket`：
 
-| 平台 | 默认路径 / 命名管道 | 回退策略 |
-| :--- | :--- | :--- |
-| **Linux** | `$XDG_RUNTIME_DIR/flowloom/flowloomd.sock` | `/tmp/flowloom-<user>/flowloomd.sock` |
-| **macOS** | `$TMPDIR/flowloom/flowloomd.sock` | `/tmp/flowloom-<user>/flowloomd.sock` |
-| **Windows** | `\\.\pipe\flowloom-<user>-flowloomd` | `<user>` 依次读取 `USERNAME` / `USER`，经安全字符清洗，缺失时回退 `"user"` |
+| 平台        | 默认路径 / 命名管道                        | 回退策略                                                                   |
+| :---------- | :----------------------------------------- | :------------------------------------------------------------------------- |
+| **Linux**   | `$XDG_RUNTIME_DIR/flowloom/flowloomd.sock` | `/tmp/flowloom-<user>/flowloomd.sock`                                      |
+| **macOS**   | `$TMPDIR/flowloom/flowloomd.sock`          | `/tmp/flowloom-<user>/flowloomd.sock`                                      |
+| **Windows** | `\\.\pipe\flowloom-<user>-flowloomd`       | `<user>` 依次读取 `USERNAME` / `USER`，经安全字符清洗，缺失时回退 `"user"` |
 
 - **Unix 权限与残留清理**（[transport.rs](../../agent/crates/core/src/ipc/transport.rs)）：父目录 `0700`、Socket `0600`；若残留孤立 `.sock` 文件无法连接则自动清理后再绑定。
 - **Windows Named Pipe**：首实例启用 `first_pipe_instance(true)` 防止双开冲突；客户端遇 `ERROR_PIPE_BUSY (231)` 在约 2 秒内指数退避重试。
@@ -135,11 +161,12 @@ flowloomd --home <DIR>
 
 定义于 [protocol.rs](../../agent/crates/core/src/protocol.rs)，采用 **单行 JSON + 换行符 `\n`** 格式：
 
-| `cmd` | 字段 | 说明 |
-| :--- | :--- | :--- |
-| `ping` | 无 | 探活请求（兼容纯文本 `"ping"`） |
-| `register` | `url: String`, `token: String` | 触发守护进程向 Core 完成设备注册并持久化配置与密钥 |
-| `update_tags` | `op: "add" \| "remove" \| "replace"`, `tags: Vec<String>` | 修改本地 `config.toml` 中的设备标签并触发即时同步 |
+| `cmd`         | 字段                                                      | 说明                                                                                     |
+| :------------ | :-------------------------------------------------------- | :--------------------------------------------------------------------------------------- |
+| `ping`        | 无                                                        | 探活请求（兼容纯文本 `"ping"`）                                                          |
+| `register`    | `url: String`, `token: String`                            | 触发守护进程向 Core 完成设备注册并持久化配置与密钥                                       |
+| `update_tags` | `op: "add" \| "remove" \| "replace"`, `tags: Vec<String>` | 修改本地 `config.toml` 中的设备标签并触发即时同步                                        |
+| `restart`     | 无                                                        | 触发 `flowloomd` 优雅停机并使用磁盘上的新二进制重新拉起自身（返回 `Restarting { pid }`） |
 
 ---
 
